@@ -336,6 +336,36 @@ pub fn distance_to(inside: &[bool], w: usize) -> Vec<f32> {
     out
 }
 
+/// Spread a mask by `r` pixels in every direction.
+pub fn grow(mask: &[bool], w: usize, r: f32) -> Vec<bool> {
+    let h = mask.len() / w;
+    // Pixels to the nearest set one in the same row; then each row looks a few rows up and down.
+    let mut near = vec![u16::MAX; mask.len()];
+    near.par_chunks_exact_mut(w).zip(mask.par_chunks_exact(w)).for_each(|(n, m)| {
+        let mut run = u16::MAX;
+        for x in 0..w {
+            run = if m[x] { 0 } else { run.saturating_add(1) };
+            n[x] = run;
+        }
+        run = u16::MAX;
+        for x in (0..w).rev() {
+            run = if m[x] { 0 } else { run.saturating_add(1) };
+            n[x] = n[x].min(run);
+        }
+    });
+    let reach = r.floor() as usize;
+    let mut out = vec![false; mask.len()];
+    out.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
+        for j in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+            let half = (r * r - (j as f32 - y as f32).powi(2)).max(0.0).sqrt() as u16;
+            for (o, n) in row.iter_mut().zip(&near[j * w..]) {
+                *o |= *n <= half;
+            }
+        }
+    });
+    out
+}
+
 /// The white border of a die-cut sticker, as a mask over a square sheet.
 pub fn die_cut(sheet: &RgbaImage, border_px: f32) -> RgbaImage {
     let w = sheet.width() as usize;
@@ -358,6 +388,16 @@ pub fn die_cut(sheet: &RgbaImage, border_px: f32) -> RgbaImage {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn growing_matches_the_exact_distance() {
+        let w = 41;
+        let mask: Vec<bool> = (0..w * 37).map(|i| i % 97 == 5 || i == 700).collect();
+        for r in [1.0, 2.5, 4.0] {
+            let exact: Vec<bool> = distance_to(&mask, w).iter().map(|d| *d <= r + 1e-4).collect();
+            assert_eq!(grow(&mask, w, r), exact, "{r}");
+        }
+    }
 
     fn over(p: Rgba<u8>, fabric: [u8; 3]) -> [f32; 3] {
         let a = f32::from(p[3]) / 255.0;

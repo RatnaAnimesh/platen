@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 pub const NATIVE: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff", "svg"];
 
 /// Previews are sharp enough at this size; print files always use the full original.
-pub const PREVIEW_MAX: u32 = 4096;
+pub const PREVIEW_MAX: u32 = 3000;
 
 pub static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
     std::array::from_fn(|i| {

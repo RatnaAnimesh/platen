@@ -1,7 +1,11 @@
 pub mod art;
+pub mod link;
 pub mod mesh;
+pub mod pdf;
 pub mod prep;
+pub mod print;
 pub mod products;
 pub mod project;
 pub mod render;
+pub mod shelf;
 pub mod study;
