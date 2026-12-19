@@ -1,4 +1,5 @@
 pub mod art;
+pub mod export;
 pub mod link;
 pub mod mesh;
 pub mod pdf;

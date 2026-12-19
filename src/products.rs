@@ -2,6 +2,7 @@
 
 use crate::mesh::Mesh;
 use glam::{Vec2, vec2};
+use std::sync::OnceLock;
 
 pub const INCH: f32 = 2.54;
 
@@ -382,8 +383,11 @@ pub fn find(id: &str) -> Option<&'static Product> {
 }
 
 impl Product {
-    pub fn mesh(&self) -> Mesh {
-        Mesh::from_bytes(self.mesh).expect("embedded meshes are checked by a test")
+    /// Unpacked on first use, then kept.
+    pub fn mesh(&self) -> &'static Mesh {
+        static OPEN: [OnceLock<Mesh>; 16] = [const { OnceLock::new() }; 16];
+        let i = PRODUCTS.iter().position(|p| p.id == self.id).expect("products live in the catalogue");
+        OPEN[i].get_or_init(|| Mesh::from_bytes(self.mesh).expect("embedded meshes are checked by a test"))
     }
 
     pub fn area(&self, name: &str) -> Option<&'static Area> {

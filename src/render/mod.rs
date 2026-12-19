@@ -118,7 +118,7 @@ pub struct Texture {
 struct Model {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    panels: Vec<crate::mesh::Panel>,
+    panels: &'static [crate::mesh::Panel],
     low: Vec3,
     high: Vec3,
 }
@@ -432,7 +432,7 @@ impl Renderer {
             Model {
                 vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
                 indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
-                panels: mesh.panels,
+                panels: &mesh.panels,
                 low,
                 high,
             }

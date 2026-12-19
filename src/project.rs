@@ -90,6 +90,12 @@ impl Item {
         products::find(&self.product).unwrap_or(&products::PRODUCTS[0])
     }
 
+    /// What the ink lands on: the product's colour, except where only its frame is coloured.
+    pub fn ground(&self, dye: &Dye) -> [u8; 3] {
+        let p = self.product();
+        if p.dyed.is_empty() { dye.rgb } else { p.fixed }
+    }
+
     pub fn scale(&self) -> Vec2 {
         let p = self.product();
         p.scale(p.size_index(&self.size))
@@ -218,6 +224,10 @@ impl Project {
                 new.prep = l.prep.clone();
                 if product.methods.contains(&l.method) {
                     new.method = l.method;
+                }
+                if new.method.limits().translucent {
+                    // Dots and gaps are for cloth; these surfaces print fades as they are.
+                    (new.prep.edges, new.prep.knockout) = (Edges::Keep, false);
                 }
                 item.layers.push(new);
             }
@@ -404,6 +414,18 @@ mod tests {
         p.show(products::find("hoodie").unwrap(), |_| ALL);
         assert!(p.item().layers.is_empty(), "going back must not undo what was done there");
         assert_eq!(p.items.len(), 3);
+    }
+
+    #[test]
+    fn cloth_tricks_stay_on_cloth() {
+        let mut p = Project::sample();
+        p.item_mut().layers[0].prep = Prep { knockout: true, edges: Edges::Halftone, ..Default::default() };
+        p.show(products::find("tote").unwrap(), |_| ALL);
+        assert!(p.item().layers[0].prep.knockout);
+        p.show(products::find("poster").unwrap(), |_| ALL);
+        assert!(p.item().layers[0].prep.is_plain());
+        let i = p.item();
+        assert_eq!(i.ground(&i.color), i.product().fixed, "a black frame does not make black paper");
     }
 
     #[test]

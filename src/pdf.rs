@@ -88,17 +88,13 @@ impl Pdf {
         Image(id)
     }
 
-    /// A one-bit stencil: ink where `mask` is true, in whatever colour it is drawn with.
-    pub fn stencil(&mut self, mask: &[bool], width: usize) -> Image {
-        let mut bits = Vec::with_capacity(mask.len() / 8 + mask.len() / width);
-        for row in mask.chunks_exact(width) {
-            bits.extend(row.chunks(8).map(|c| c.iter().enumerate().fold(0_u8, |b, (i, m)| b | u8::from(*m) << (7 - i))));
-        }
+    /// A one-bit stencil: ink where bits are set, in whatever colour it is drawn with. Rows are whole bytes.
+    pub fn stencil(&mut self, bits: &[u8], width: usize) -> Image {
         let head = format!(
             "/Type/XObject/Subtype/Image/ImageMask true/Decode[1 0]/Width {width}/Height {}/BitsPerComponent 1/Filter/FlateDecode",
-            mask.len() / width
+            bits.len() / width.div_ceil(8)
         );
-        let id = self.add(&head, &deflate(&bits));
+        let id = self.add(&head, &deflate(bits));
         self.images.push(id);
         Image(id)
     }
@@ -205,7 +201,7 @@ mod tests {
     #[test]
     fn every_cross_reference_points_at_its_object() {
         let mut pdf = Pdf::default();
-        let a = pdf.stencil(&[true, false, true, false, true, false, true, false, true], 3);
+        let a = pdf.stencil(&[0xA0, 0x40, 0xA0], 3);
         let b = pdf.picture(&RgbImage::new(4, 4));
         let mut page = Page::new(10.0, 5.0);
         page.image(a, 1.0, 1.0, 3.0, 3.0, [0; 3]);

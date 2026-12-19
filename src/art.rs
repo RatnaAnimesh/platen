@@ -69,11 +69,15 @@ fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, St
     let height = ((size.height() * scale).round() as u32).clamp(1, 20_000);
     let mut map = tiny_skia::Pixmap::new(width.max(1), height).ok_or("too large to draw")?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut map.as_mut());
-    let pixels = map.pixels().iter().flat_map(|p| {
-        let c = p.demultiply();
-        [c.red(), c.green(), c.blue(), c.alpha()]
+    let (w, h) = (map.width(), map.height());
+    let mut data = map.take();
+    data.par_chunks_exact_mut(4).with_min_len(4096).filter(|p| p[3] > 0 && p[3] < 255).for_each(|p| {
+        let a = u32::from(p[3]);
+        for c in 0..3 {
+            p[c] = ((u32::from(p[c]) * 255 + a / 2) / a).min(255) as u8;
+        }
     });
-    Ok(RgbaImage::from_raw(map.width(), map.height(), pixels.collect()).expect("same size"))
+    Ok(RgbaImage::from_raw(w, h, data).expect("same size"))
 }
 
 /// Crop away fully transparent margins. `None` when nothing is visible.

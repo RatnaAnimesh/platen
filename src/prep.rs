@@ -147,13 +147,10 @@ impl Histogram {
         (1..most)
             .find(|&n| {
                 let inks: Vec<Vec3> = self.palette(n).into_iter().map(oklab).collect();
-                let close: f32 = self
-                    .bins
-                    .iter()
-                    .filter(|(_, lab, _)| inks.iter().any(|i| i.distance(*lab) < 0.07))
-                    .map(|b| b.2)
-                    .sum();
-                close > 0.965
+                let off = |lab: Vec3| inks.iter().map(|i| i.distance(lab)).fold(f32::MAX, f32::min);
+                let close: f32 = self.bins.iter().filter(|(_, lab, _)| off(*lab) < 0.07).map(|b| b.2).sum();
+                // A small patch of a very different colour is usually the point of the design.
+                close > 0.965 && self.bins.iter().all(|(_, lab, w)| *w < 0.004 || off(*lab) < 0.12)
             })
             .unwrap_or(most)
     }
@@ -232,9 +229,8 @@ pub fn separate(img: &RgbaImage, inks: Vec<[u8; 3]>, blend: bool, px_per_cm: f32
 }
 
 /// Apply a placement's preparation. `px_per_cm` is the picture's printed resolution.
-pub fn apply(img: &RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 3], px_per_cm: f32) -> RgbaImage {
-    let mut out = img.clone();
-    let w = img.width() as usize;
+pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 3], px_per_cm: f32) -> RgbaImage {
+    let w = out.width() as usize;
     if prep.knockout {
         let k = fabric.map(|v| LINEAR[v as usize]);
         out.par_chunks_mut(4096).for_each(|chunk| {
@@ -259,13 +255,10 @@ pub fn apply(img: &RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 3],
     // Spot inks are opaque, so a separated design has no soft edges left either way.
     let edges = if prep.inks > 0 && prep.edges == Edges::Keep { Edges::Harden } else { prep.edges };
     if edges != Edges::Keep {
-        let src = out.clone();
+        let src: Vec<u8> = out.par_chunks_exact(4).map(|p| p[3]).collect();
+        let h = i64::from(out.height());
         let alpha = |x: i64, y: i64| {
-            if x < 0 || y < 0 || x >= w as i64 || y >= i64::from(src.height()) {
-                0
-            } else {
-                src.as_raw()[(y as usize * w + x as usize) * 4 + 3]
-            }
+            if x < 0 || y < 0 || x >= w as i64 || y >= h { 0 } else { src[y as usize * w + x as usize] }
         };
         out.par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
             for (x, p) in row.chunks_exact_mut(4).enumerate().filter(|(_, p)| p[3] > 0 && p[3] < 255) {
@@ -368,26 +361,40 @@ pub fn grow(mask: &[bool], w: usize, r: f32) -> Vec<bool> {
 
 /// The white border of a die-cut sticker, as a mask over a square sheet.
 pub fn die_cut(sheet: &RgbaImage, border_px: f32) -> RgbaImage {
-    let w = sheet.width() as usize;
-    let ink: Vec<bool> = sheet.pixels().map(|p| p[3] > 100).collect();
-    let any = ink.iter().any(|i| *i);
     // Out past the border and back in again, so the knife never follows a narrow notch.
-    let notch = border_px * 1.6;
-    let grown: Vec<bool> = distance_to(&ink, w).iter().map(|d| any && *d < border_px + notch).collect();
-    let outside: Vec<bool> = grown.iter().map(|g| !g).collect();
-    let back = distance_to(&outside, w);
-    let mut out = RgbaImage::new(sheet.width(), sheet.height());
-    for (p, d) in out.pixels_mut().zip(back) {
-        let v = ((d - notch + 1.0) / 2.0).clamp(0.0, 1.0);
-        p.0 = [encode(v), 0, 0, 255];
+    let notch = border_px * 4.0;
+    // Room to go out past the sheet itself, or its edge would count as more sticker.
+    let pad = (border_px + notch).ceil() as usize + 2;
+    let side = sheet.width() as usize;
+    let (w, h) = (side + pad * 2, sheet.height() as usize + pad * 2);
+    let mut ink = vec![false; w * h];
+    for (x, y, p) in sheet.enumerate_pixels() {
+        ink[(y as usize + pad) * w + x as usize + pad] = p[3] > 100;
     }
-    out
+    let any = ink.iter().any(|i| *i);
+    let outside: Vec<bool> = distance_to(&ink, w).iter().map(|d| !any || *d >= border_px + notch).collect();
+    let back = distance_to(&outside, w);
+    RgbaImage::from_fn(sheet.width(), sheet.height(), |x, y| {
+        let d = back[(y as usize + pad) * w + x as usize + pad];
+        image::Rgba([encode(((d - notch + 1.0) / 2.0).clamp(0.0, 1.0)), 0, 0, 255])
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn a_small_accent_gets_its_own_ink_but_blends_do_not() {
+        let img = RgbaImage::from_fn(100, 100, |x, y| match (x, y) {
+            (40..50, 40..50) => Rgba([250, 245, 230, 255]),      // 1%: snow on the peaks
+            (0..30, 50) => Rgba([160, 105, 60, 255]),            // a smoothed edge
+            (_, 0..50) => Rgba([240, 180, 60, 255]),
+            _ => Rgba([30, 110, 120, 255]),
+        });
+        assert_eq!(Histogram::new(&img).inks_needed(8), 3);
+    }
 
     #[test]
     fn growing_matches_the_exact_distance() {
@@ -410,14 +417,14 @@ mod tests {
         let prep = Prep { knockout: true, ..Default::default() };
         for c in [[26, 26, 28], [200, 30, 40], [90, 90, 90], [255, 255, 255], [10, 60, 200]] {
             let img = RgbaImage::from_pixel(1, 1, Rgba([c[0], c[1], c[2], 255]));
-            let out = *apply(&img, &prep, &[], black, 118.0).get_pixel(0, 0);
+            let out = *apply(img.clone(), &prep, &[], black, 118.0).get_pixel(0, 0);
             let (seen, want) = (over(out, black), over(*img.get_pixel(0, 0), black));
             for i in 0..3 {
                 assert!((seen[i] - want[i]).abs() < 0.03, "{c:?} became {out:?}");
             }
         }
         let img = RgbaImage::from_pixel(1, 1, Rgba([26, 26, 28, 255]));
-        assert_eq!(apply(&img, &prep, &[], black, 118.0).get_pixel(0, 0)[3], 0, "black on black needs no ink");
+        assert_eq!(apply(img.clone(), &prep, &[], black, 118.0).get_pixel(0, 0)[3], 0, "black on black needs no ink");
     }
 
     #[test]
@@ -425,7 +432,7 @@ mod tests {
         let prep = Prep { edges: Edges::Halftone, ..Default::default() };
         for alpha in [40_u8, 77, 128, 200] {
             let img = RgbaImage::from_pixel(400, 400, Rgba([255, 0, 0, alpha]));
-            let out = apply(&img, &prep, &[], [0; 3], 118.0);
+            let out = apply(img.clone(), &prep, &[], [0; 3], 118.0);
             assert!(out.pixels().all(|p| p[3] == 0 || p[3] == 255));
             let ink = out.pixels().filter(|p| p[3] == 255).count() as f32 / 160_000.0;
             assert!((ink - f32::from(alpha) / 255.0).abs() < 0.03, "alpha {alpha} covers {ink}");
@@ -435,7 +442,7 @@ mod tests {
     #[test]
     fn smooth_outlines_do_not_grow_dots() {
         let img = RgbaImage::from_fn(60, 60, |x, _| Rgba([0, 0, 0, if x < 30 { 255 } else if x == 30 { 120 } else { 0 }]));
-        let out = apply(&img, &Prep { edges: Edges::Halftone, ..Default::default() }, &[], [255; 3], 118.0);
+        let out = apply(img.clone(), &Prep { edges: Edges::Halftone, ..Default::default() }, &[], [255; 3], 118.0);
         let column: Vec<u8> = (0..60).map(|y| out.get_pixel(30, y)[3]).collect();
         assert!(column.iter().all(|a| *a == column[0]));
     }
@@ -466,7 +473,7 @@ mod tests {
         let inks = Histogram::new(&img).palette(3);
         let red = inks.iter().position(|c| c[0] == 200).unwrap() as u8;
         let prep = Prep { inks: 3, swaps: [(red, [0, 255, 0])].into(), ..Default::default() };
-        let out = apply(&img, &prep, &inks, [0; 3], 118.0);
+        let out = apply(img.clone(), &prep, &inks, [0; 3], 118.0);
         assert_eq!(out.get_pixel(5, 5).0, [0, 255, 0, 255]);
         assert_eq!(out.get_pixel(80, 5).0, [20, 40, 120, 255]);
     }

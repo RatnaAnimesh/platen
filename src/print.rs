@@ -25,7 +25,8 @@ pub fn layers<'a>(item: &'a Item, area: &Area) -> impl Iterator<Item = &'a Layer
 pub fn compose(item: &Item, area: &Area, dye: &Dye, shelf: &mut Shelf, dpi: f32) -> Result<RgbaImage, String> {
     let px = dpi / INCH;
     let room = area.size(item.large);
-    let mut out = RgbaImage::new((room.x * px).round() as u32, (room.y * px).round() as u32);
+    let size = ((room.x * px).round() as u32, (room.y * px).round() as u32);
+    let mut out: Option<RgbaImage> = None;
     for layer in layers(item, area) {
         let known = shelf.get(&layer.file)?;
         let want = ((layer.width * px).round() as u32).clamp(1, 20_000);
@@ -33,14 +34,18 @@ pub fn compose(item: &Item, area: &Area, dye: &Dye, shelf: &mut Shelf, dpi: f32)
         if img.width() > want {
             img = art::resize(&img, want, ((want as f32 * layer.aspect).round() as u32).max(1));
         }
-        let mut placed = stamp(&img, layer, out.dimensions(), px);
+        let mut placed = stamp(&img, layer, size, px);
+        drop(img); // these are big
         let prep = layer.prep_for(&known.study);
         if !prep.is_plain() {
-            placed = prep::apply(&placed, &prep, &known.palette(layer), dye.rgb, px);
+            placed = prep::apply(placed, &prep, &known.palette(layer), item.ground(dye), px);
         }
-        over(&mut out, &placed);
+        match &mut out {
+            Some(o) => over(o, &placed),
+            None => out = Some(placed),
+        }
     }
-    Ok(out)
+    Ok(out.unwrap_or_else(|| RgbaImage::new(size.0, size.1)))
 }
 
 /// Draw `img` where the layer puts it, on an otherwise empty print area.
@@ -126,7 +131,8 @@ pub fn write_png(path: &Path, img: &RgbaImage, dpi: f32) -> Result<(), String> {
 pub struct Film {
     pub name: String,
     pub ink: [u8; 3],
-    pub mask: Vec<bool>,
+    /// One bit a pixel, rows padded to whole bytes, as the PDF stores them.
+    pub bits: Vec<u8>,
     /// Share of the print area that takes ink.
     pub cover: f32,
 }
@@ -146,7 +152,7 @@ const CHOKE: f32 = 0.02;
 const TRAP: f32 = 0.015;
 
 /// Split a composed, spot-ink print area into films, in printing order.
-pub fn films(img: &RgbaImage, fabric: [u8; 3], dots: bool, dpi: f32) -> Vec<Film> {
+pub fn films(img: RgbaImage, fabric: [u8; 3], dots: bool, dpi: f32) -> Vec<Film> {
     let w = img.width() as usize;
     let px = dpi / INCH;
     let mut inks: Vec<[u8; 3]> = vec![];
@@ -163,15 +169,21 @@ pub fn films(img: &RgbaImage, fabric: [u8; 3], dots: bool, dpi: f32) -> Vec<Film
             }) as u8
         })
         .collect();
+    drop(img);
     let mut order: Vec<usize> = (0..inks.len()).collect();
     order.sort_by(|&a, &b| oklab(inks[b]).x.total_cmp(&oklab(inks[a]).x));
-    let cover = |m: &[bool]| m.iter().filter(|m| **m).count() as f32 / m.len().max(1) as f32;
+    let film = |name: String, ink: [u8; 3], mask: &[bool]| Film {
+        name,
+        ink,
+        cover: mask.iter().filter(|m| **m).count() as f32 / mask.len().max(1) as f32,
+        bits: pack(mask, w),
+    };
     let mut out = vec![];
     if needs_underbase(fabric) && !inks.is_empty() {
         let bare: Vec<bool> = map.par_iter().map(|i| *i == 255).collect();
         // Pulling in a fine dot would erase it, so halftones keep their full base.
         let mask: Vec<bool> = if dots { bare } else { grow(&bare, w, CHOKE * px) }.iter().map(|b| !b).collect();
-        out.push(Film { name: "Underbase white".into(), ink: [255; 3], cover: cover(&mask), mask });
+        out.push(film("Underbase white".into(), [255; 3], &mask));
     }
     for (n, &i) in order.iter().enumerate() {
         let mut mask: Vec<bool> = map.par_iter().map(|m| *m as usize == i).collect();
@@ -179,9 +191,14 @@ pub fn films(img: &RgbaImage, fabric: [u8; 3], dots: bool, dpi: f32) -> Vec<Film
             let later: Vec<bool> = (0..256).map(|m| order[n + 1..].contains(&m)).collect();
             mask = grow(&mask, w, TRAP * px).iter().zip(&mask).zip(&map).map(|((g, m), o)| *m || (*g && later[*o as usize])).collect();
         }
-        out.push(Film { name: hex(inks[i]), ink: inks[i], cover: cover(&mask), mask });
+        out.push(film(hex(inks[i]), inks[i], &mask));
     }
     out
+}
+
+fn pack(mask: &[bool], w: usize) -> Vec<u8> {
+    let byte = |c: &[bool]| c.iter().enumerate().fold(0_u8, |b, (i, m)| b | u8::from(*m) << (7 - i));
+    mask.chunks_exact(w).flat_map(|row| row.chunks(8).map(byte)).collect()
 }
 
 /// Film positives: black on clear, true size, one page per screen.
@@ -190,7 +207,7 @@ pub fn film_pdf(films: &[Film], width: usize, room: Vec2, title: &str) -> Vec<u8
     const K: [u8; 3] = [0; 3];
     let mut pdf = Pdf::default();
     for (n, f) in films.iter().enumerate() {
-        let img = pdf.stencil(&f.mask, width);
+        let img = pdf.stencil(&f.bits, width);
         let (w, h) = (room.x + M * 2.0, room.y + M * 2.0);
         let mut p = Page::new(w, h);
         p.image(img, M, M, room.x, room.y, K);
@@ -220,8 +237,9 @@ pub fn film_set(item: &Item, area: &Area, dye: &Dye, shelf: &mut Shelf, title: &
     screens.layers.retain(|l| l.method == Method::Screen);
     let dots = layers(&screens, area).any(|l| l.prep.blend || l.prep.edges == prep::Edges::Halftone);
     let img = compose(&screens, area, dye, shelf, FILM_DPI)?;
-    let films = films(&img, dye.rgb, dots, FILM_DPI);
-    let pdf = film_pdf(&films, img.width() as usize, area.size(item.large), title);
+    let width = img.width() as usize;
+    let films = films(img, item.ground(dye), dots, FILM_DPI);
+    let pdf = film_pdf(&films, width, area.size(item.large), title);
     Ok(Some((films, pdf)))
 }
 
@@ -294,8 +312,8 @@ mod tests {
             (150..250, 50..150) => Rgba([10, 10, 10, 255]),
             _ => Rgba([0; 4]),
         });
-        let on = |f: &Film, x: usize, y: usize| f.mask[y * 300 + x];
-        let dark = films(&img, [20, 25, 40], false, 600.0);
+        let on = |f: &Film, x: usize, y: usize| f.bits[y * 38 + x / 8] >> (7 - x % 8) & 1 == 1;
+        let dark = films(img.clone(), [20, 25, 40], false, 600.0);
         assert_eq!(dark.len(), 3);
         assert_eq!(dark[0].name, "Underbase white");
         assert!(on(&dark[0], 60, 100) && !on(&dark[0], 51, 100), "base is pulled in");
@@ -303,7 +321,7 @@ mod tests {
         assert!(on(&dark[1], 151, 100), "red runs under black");
         assert!(!on(&dark[1], 48, 100), "but never onto bare cloth");
         assert!(!on(&dark[2], 149, 100));
-        assert_eq!(films(&img, [250, 250, 245], false, 600.0).len(), 2, "white shirts need no base");
+        assert_eq!(films(img, [250, 250, 245], false, 600.0).len(), 2, "white shirts need no base");
         let pdf = film_pdf(&dark, 300, vec2(30.48, 40.64), "t");
         let pages = pdf.windows(11).filter(|w| w == b"/Type/Page/").count();
         assert_eq!(pages, 3);

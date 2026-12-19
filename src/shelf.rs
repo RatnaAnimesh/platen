@@ -50,7 +50,7 @@ impl Art {
     }
 
     /// Identifies how a layer looks: same key, same picture.
-    pub fn key(&self, layer: &Layer, dye: &Dye) -> u64 {
+    pub fn key(&self, layer: &Layer, ground: [u8; 3]) -> u64 {
         let prep = layer.prep_for(&self.study);
         let mut h = DefaultHasher::new();
         self.stamp.hash(&mut h);
@@ -58,19 +58,19 @@ impl Art {
             format!("{prep:?}").hash(&mut h);
             let dots = prep.blend || prep.edges == prep::Edges::Halftone;
             ((dots as u32) * (layer.width * 10.0) as u32).hash(&mut h);
-            prep.knockout.then_some(dye.rgb).hash(&mut h);
+            prep.knockout.then_some(ground).hash(&mut h);
         }
         h.finish()
     }
 
     /// The layer as it will look in print, ready for the renderer.
-    pub fn texture(&self, layer: &Layer, dye: &Dye) -> Texture {
+    pub fn texture(&self, layer: &Layer, ground: [u8; 3]) -> Texture {
         let prep = layer.prep_for(&self.study);
         if prep.is_plain() {
             return art::texture(&self.image);
         }
         let px = self.image.width() as f32 / layer.width;
-        art::texture(&prep::apply(&self.image, &prep, &self.palette(layer), dye.rgb, px))
+        art::texture(&prep::apply(self.image.clone(), &prep, &self.palette(layer), ground, px))
     }
 }
 
@@ -101,11 +101,12 @@ impl Shelf {
     /// Hand the renderer everything an item needs, and say which texture belongs to which layer.
     pub fn dress(&mut self, r: &mut Renderer, item: &Item, dye: &Dye) -> Result<HashMap<String, u64>, String> {
         let mut keys = HashMap::new();
+        let ground = item.ground(dye);
         for l in item.layers.iter().filter(|l| !l.hidden) {
             let art = self.get(&l.file)?;
-            let key = art.key(l, dye);
+            let key = art.key(l, ground);
             if !r.has_art(key) {
-                r.set_art(key, &art.texture(l, dye));
+                r.set_art(key, &art.texture(l, ground));
             }
             keys.insert(id(l), key);
         }

@@ -164,7 +164,7 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     }
 
     if product.is_cloth() {
-        let shows = study.histogram.shows_on(dye.rgb);
+        let shows = study.histogram.shows_on(item.ground(dye));
         let lost = 1.0 - shows;
         let on = &dye.name;
         if shows < 0.35 {
