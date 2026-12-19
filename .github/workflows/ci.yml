@@ -1,8 +1,8 @@
+# Checks every pull request, and once more what is about to be released.
 name: CI
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 permissions:
   contents: read
 env:

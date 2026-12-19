@@ -260,6 +260,18 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
 }
 
 #[test]
+fn an_update_that_was_installed_offers_to_restart() {
+    let mut d = Desk::new("update");
+    assert!(d.ui.query_by_label("Restart to update").is_none());
+    d.ui.state().post.send(Msg::Updated("9.0.0".into(), d.dir.join("no such program")));
+    d.until("it is offered", |a| a.newer.is_some());
+    d.press("Restart to update");
+    if !cfg!(target_os = "macos") {
+        assert!(d.ui.state().toast.as_ref().is_some_and(|t| t.bad), "a restart that fails says so and stays open");
+    }
+}
+
+#[test]
 fn artwork_sent_to_a_project_that_was_left_goes_nowhere() {
     let mut d = Desk::new("left");
     let art = Art::new(image::RgbaImage::from_pixel(9, 9, image::Rgba([1, 2, 3, 255])), false, 7);

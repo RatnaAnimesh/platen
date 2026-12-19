@@ -14,6 +14,7 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/print.rs`](../src/print.rs), [`src/pdf.rs`](../src/pdf.rs), [`src/export.rs`](../src/export.rs) | Print files, films, spec sheets, mockups |
 | [`src/render/`](../src/render) | The renderer: [wgpu](https://wgpu.rs) and one [shader](../src/render/cloth.wgsl) |
 | [`src/link.rs`](../src/link.rs) | PhotoCraft and VectorCraft |
+| [`src/update.rs`](../src/update.rs) | Replacing an installed Platen with the newest release |
 | [`src/app/`](../src/app) | The window, in [egui](https://github.com/emilk/egui) |
 | [`examples/sew/`](../examples/sew) | The tailor: turns patterns into garments. Not part of the program |
 
@@ -62,7 +63,18 @@ saving over anything.
   already running, Platen opens the file in it and watches for saves.
 - Other formats are read with the editors’ own `photocraft-cli` and `vectorcraft-cli`.
 
-Nothing in Platen uses the internet.
+## Updates
+
+The one thing Platen uses the internet for is looking for a new version of itself, on GitHub and nowhere else. It sends
+nothing about you or your projects.
+
+It reads `SHA256SUMS` of the latest release, which names the files and with them the version. If that is newer, Platen downloads
+the file for this system, compares its checksum, unpacks it next to the installed copy, starts it once to see that it runs here,
+and swaps the two. Any step that fails leaves the old version where it was. Downloading and unpacking are done by `curl`, `tar`
+and, on a Mac, `hdiutil`, which the systems include.
+
+Releases are not signed with a key of their own: whoever can merge into `main` decides what every installed copy becomes. Copies
+built from source have no release number and never update themselves.
 
 ## Speed
 
@@ -98,4 +110,8 @@ same for PhotoCraft. `shot` and `film` draw the pictures in this documentation; 
 
 ## Releasing
 
-Change `version` in `Cargo.toml`, update `docs/release-notes.md`, and push a tag such as `v0.2.1`. GitHub builds, packs and publishes it.
+Merge a pull request into `main`. If it changes the program, GitHub tests it again, builds it for every system, tries each
+package, and publishes it. Installed copies pick it up within the hour. The titles of the merged pull requests become the release notes,
+so write them for the people who use Platen.
+
+The last number of the version counts up by itself. For a bigger step, change `version` in `Cargo.toml` in the same pull request.

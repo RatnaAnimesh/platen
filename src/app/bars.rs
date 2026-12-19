@@ -146,6 +146,13 @@ impl App {
                     ui.label(small(&look, "Your own colour"));
                 });
             });
+            if let Some((version, place)) = self.newer.clone() {
+                let r = word(ui, &look, "Restart to update", strong(14.5), true);
+                let about = format!("Platen {version} is installed. It starts now, or the next time you open Platen.");
+                if r.on_hover_text(about).clicked() {
+                    self.restart(&place);
+                }
+            }
         });
     }
 

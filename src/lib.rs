@@ -11,3 +11,4 @@ pub mod render;
 pub mod seams;
 pub mod shelf;
 pub mod study;
+pub mod update;

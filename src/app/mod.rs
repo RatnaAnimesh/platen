@@ -19,6 +19,7 @@ use platen::products::{Area, Product};
 use platen::project::{Dye, History, Item, Layer, Project, art_path, free_name, scene};
 use platen::render::{Camera, Canvas, Renderer, Scene, Texture};
 use platen::shelf::{self, Art, Shelf};
+use platen::update;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,6 +138,7 @@ enum Msg {
     Progress(f32, String),
     Exported(Result<(PathBuf, usize), String>),
     Saved(PathBuf),
+    Updated(String, PathBuf),
     Failed(String),
 }
 
@@ -236,6 +238,8 @@ pub struct App {
     want: Want,
     export: Option<(f32, String, Arc<AtomicBool>)>,
     toast: Option<Toast>,
+    /// A newer version that is already installed, and where: it starts next time.
+    newer: Option<(String, PathBuf)>,
     look: Look,
     painted: [u8; 3],
     bench: Option<Instant>,
@@ -284,12 +288,16 @@ impl App {
             want: Want::default(),
             export: None,
             toast: None,
+            newer: None,
             look,
             bench: start.bench,
             saw: None,
             frames: 0,
         };
         app.look_for_editors();
+        if app.bench.is_none() {
+            app.stay_up_to_date();
+        }
         app.enter(start.dir);
         for file in start.early {
             app.art.entry(file).or_default().loading = true;
@@ -299,6 +307,39 @@ impl App {
             app.add(vec![path], spot);
         }
         app
+    }
+
+    /// Look for a new release now and every hour. A copy that is not a released one stays as it is.
+    fn stay_up_to_date(&self) {
+        let (Some(have), Some(place)) = (update::RELEASED, update::place()) else { return };
+        let (post, mut have) = (self.post.clone(), have.to_string());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2)); // the window comes first
+            loop {
+                match update::update(&have, &place) {
+                    Ok(Some(new)) => {
+                        have.clone_from(&new);
+                        post.send(Msg::Updated(new, place.clone()));
+                    }
+                    Ok(None) => {}
+                    Err(e) => return post.send(Msg::Failed(e)),
+                }
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        });
+    }
+
+    fn restart(&mut self, place: &Path) {
+        self.save();
+        let mac = cfg!(target_os = "macos");
+        let mut c = std::process::Command::new(if mac { "/usr/bin/open".as_ref() } else { place });
+        if mac {
+            c.arg("-n").arg(place);
+        }
+        match c.spawn() {
+            Ok(_) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.fail(format!("Could not start Platen again: {e}. Quit it and open it yourself.")),
+        }
     }
 
     // --- Projects ------------------------------------------------------------------------------
@@ -876,6 +917,7 @@ impl App {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     self.say(format!("Saved {name}"), Some(path));
                 }
+                Msg::Updated(version, place) => self.newer = Some((version, place)),
                 Msg::Failed(e) => self.fail(e),
             }
         }
