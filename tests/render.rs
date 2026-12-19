@@ -1,0 +1,143 @@
+//! Draws real products on a real graphics device and looks at the pixels.
+
+use glam::{Vec2, vec2};
+use image::{Rgba, RgbaImage};
+use platen::products::{Method, PRODUCTS, find};
+use platen::render::{Camera, Decal, Renderer, Scene};
+
+fn scene(id: &str) -> Scene {
+    let product = find(id).unwrap();
+    Scene {
+        product,
+        size: product.base,
+        color: [255, 255, 255],
+        heather: false,
+        decals: vec![],
+        camera: Camera::default(),
+        unfold: 0.0,
+        focus: product.areas[0].panel,
+        backdrop: Some([226, 224, 219]),
+        guides: None,
+        cut: None,
+    }
+}
+
+fn solid(r: &mut Renderer, key: u64, c: [u8; 4]) {
+    r.set_art(key, &platen::art::texture(&RgbaImage::from_pixel(64, 64, Rgba(c))));
+}
+
+fn print(scene: &Scene, area: &str, art: u64, size: Vec2, method: Method) -> Decal {
+    let a = scene.product.area(area).unwrap();
+    let rect = a.rect(scene.product.scale(scene.size), false);
+    Decal {
+        art,
+        panel: a.panel,
+        centre: (rect.0 + rect.1) / 2.0,
+        half: size / 2.0,
+        angle: 0.0,
+        method,
+        inside: a.inside,
+        area: rect,
+    }
+}
+
+/// Share of the picture close to a colour.
+fn share(img: &RgbaImage, like: impl Fn(&Rgba<u8>) -> bool) -> f32 {
+    img.pixels().filter(|p| like(p)).count() as f32 / (img.width() * img.height()) as f32
+}
+
+fn red(p: &Rgba<u8>) -> bool {
+    p[0] > 90 && p[1] < 60 && p[2] < 60
+}
+
+#[test]
+fn prints_appear_where_they_were_placed() {
+    let mut r = Renderer::headless().unwrap();
+    solid(&mut r, 1, [220, 10, 10, 255]);
+    for p in PRODUCTS.iter().filter(|p| p.id != "sticker") {
+        let area = &p.areas[0];
+        let mut s = scene(p.id);
+        s.camera.yaw = area.yaw;
+        let blank = r.image(&s, 400, 400).unwrap();
+        assert_eq!(share(&blank, red), 0.0, "{}", p.id);
+        s.decals.push(print(&s, area.name, 1, area.size(false) * 0.6, p.methods[0]));
+        let printed = r.image(&s, 400, 400).unwrap();
+        assert!(share(&printed, red) > 0.01, "{}: no ink visible", p.id);
+        if p.id == "mug" {
+            continue; // its print really does go round the back
+        }
+        // Turn it round: the print must not show through the back.
+        s.camera.yaw += std::f32::consts::PI;
+        let behind = r.image(&s, 400, 400).unwrap();
+        assert!(share(&behind, red) < 0.002, "{}: ink shows from behind", p.id);
+    }
+}
+
+#[test]
+fn ink_outside_the_print_area_is_cut_off() {
+    let mut r = Renderer::headless().unwrap();
+    solid(&mut r, 1, [220, 10, 10, 255]);
+    let mut s = scene("tee");
+    let area = s.product.area("Front").unwrap();
+    s.decals.push(print(&s, "Front", 1, area.size(false), Method::Dtf));
+    let full = share(&r.image(&s, 500, 500).unwrap(), red);
+    s.decals[0].half *= 3.0;
+    let huge = share(&r.image(&s, 500, 500).unwrap(), red);
+    assert!(full > 0.05 && (full - huge).abs() < 0.003, "{full} then {huge}");
+}
+
+#[test]
+fn a_print_looks_smaller_on_a_bigger_shirt() {
+    let mut r = Renderer::headless().unwrap();
+    solid(&mut r, 1, [220, 10, 10, 255]);
+    let mut shares = vec![];
+    for size in ["S", "3XL"] {
+        let mut s = scene("tee");
+        s.size = s.product.size_index(size);
+        s.decals.push(print(&s, "Front", 1, vec2(20.0, 20.0), Method::Dtf));
+        shares.push(share(&r.image(&s, 500, 500).unwrap(), red));
+    }
+    assert!(shares[0] > shares[1] * 1.15, "{shares:?}");
+}
+
+#[test]
+fn colours_are_true() {
+    let mut r = Renderer::headless().unwrap();
+    // Lit straight on, a print should read as the colour that was designed.
+    for c in [[200, 60, 40], [40, 90, 160], [240, 200, 60], [128, 128, 128]] {
+        solid(&mut r, 1, [c[0], c[1], c[2], 255]);
+        let mut s = scene("poster");
+        s.decals.push(print(&s, "Print", 1, vec2(40.0, 40.0), Method::Print));
+        let img = r.image(&s, 300, 300).unwrap();
+        let p = img.get_pixel(150, 130);
+        for i in 0..3 {
+            assert!((i32::from(p[i]) - i32::from(c[i])).abs() < 22, "designed {c:?}, shown {p:?}");
+        }
+    }
+}
+
+#[test]
+fn transparent_export_has_clear_corners_and_a_solid_product() {
+    let mut r = Renderer::headless().unwrap();
+    let mut s = scene("tee");
+    s.backdrop = None;
+    let img = r.image(&s, 300, 300).unwrap();
+    assert_eq!(img.get_pixel(2, 2)[3], 0);
+    assert_eq!(img.get_pixel(150, 150)[3], 255);
+}
+
+#[test]
+fn clicking_the_cloth_finds_the_pattern() {
+    let mut r = Renderer::headless().unwrap();
+    let mut s = scene("tee");
+    let (panel, at) = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    assert_eq!(panel, "front");
+    assert!(at.x.abs() < 3.0 && (20.0..55.0).contains(&at.y), "{at}");
+    assert!(r.pick(&s, 1.0, vec2(0.01, 0.01)).is_none());
+    s.camera.yaw = std::f32::consts::PI;
+    assert_eq!(r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap().0, "back");
+    s.unfold = 1.0;
+    let (panel, at) = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    assert_eq!(panel, "front");
+    assert!(at.distance(vec2(0.0, 38.0)) < 0.5, "{at}");
+}

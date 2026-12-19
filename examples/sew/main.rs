@@ -73,8 +73,8 @@ fn drape_top(t: &Top, fabric: Fabric, spacing: f32) -> Mesh {
     m
 }
 
-const JERSEY: Fabric = Fabric { stretch: 2e-7, bend: 6e-6, thickness: 0.35, gravity: 981.0, touches: true };
-const FLEECE: Fabric = Fabric { stretch: 2e-7, bend: 1.2e-6, thickness: 0.6, gravity: 981.0, touches: true };
+const JERSEY: Fabric = Fabric { stretch: 2e-7, bend: 7e-7, thickness: 0.35, gravity: 981.0, touches: true };
+const FLEECE: Fabric = Fabric { stretch: 2e-7, bend: 5e-7, thickness: 0.6, gravity: 981.0, touches: true };
 const CANVAS: Fabric = Fabric { stretch: 3e-8, bend: 2e-7, thickness: 0.2, gravity: 981.0, touches: true };
 
 fn tote() -> Mesh {

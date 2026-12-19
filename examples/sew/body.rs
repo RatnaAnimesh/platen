@@ -1,6 +1,6 @@
 //! The invisible mannequin: a signed distance field, in the garment's frame (y = 0 at the shoulder).
 
-use crate::pattern::{ARM_ANGLE, SHOULDER_JOINT};
+use crate::pattern::{SHOULDER_JOINT, UPPER_ARM, arm_axes};
 use glam::{Vec3, vec3};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,10 +72,9 @@ impl Form {
             Form::Contents => ellipsoid(p - vec3(0.0, -25.0, 0.0), vec3(17.0, 19.5, 4.2)),
             Form::Person { head } => {
                 let m = vec3(p.x.abs(), p.y, p.z);
-                let axis = vec3(ARM_ANGLE.sin(), -ARM_ANGLE.cos(), 0.0);
-                let elbow = SHOULDER_JOINT + axis * 29.0;
-                // The forearm swings slightly forward, as a relaxed arm does.
-                let wrist = elbow + (axis + vec3(-0.12, 0.0, 0.22)).normalize() * 26.0;
+                let [upper, fore] = arm_axes();
+                let elbow = SHOULDER_JOINT + upper * UPPER_ARM;
+                let wrist = elbow + fore * 26.0;
                 let arm = capsule(m, SHOULDER_JOINT, elbow, 6.2, 4.6).min(capsule(m, elbow, wrist, 4.6, 3.2));
                 let mut d = smooth_min(torso(p), arm, 3.5);
                 d = d.min(capsule(p, vec3(0.0, 0.0, -1.0), vec3(0.0, 12.0, 0.5), 6.0, 5.8));

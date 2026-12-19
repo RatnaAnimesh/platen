@@ -173,7 +173,7 @@ pub fn top(t: &Top) -> Garment {
                 let rise = if y > -22.0 { (1.0 - ((y + 22.0) / 22.0).powi(2)).max(0.0).sqrt() } else { 1.0 };
                 Vec3::new(p.x * sign, y, sign * 15.0 * round * rise)
             }),
-            flat: Vec2::ZERO,
+            flat: vec2(-sign * (half + 3.0), 0.0),
         }
     };
     let mut pieces = vec![torso("front", t.neck_front, 1.0), torso("back", t.neck_back, -1.0)];
@@ -218,7 +218,7 @@ pub fn top(t: &Top) -> Garment {
                 edge(mirror(&under), Finish::Seam),
             ],
             place: Box::new(move |p| around_arm(p, side, reach, |v| wrist + (w - wrist) * (v / (sleeve - cap)).clamp(0.0, 1.0))),
-            flat: vec2(side * (half + w + 9.0), t.length - t.shoulder_drop - sleeve),
+            flat: vec2(side * (t.chest + w + 9.0), t.length - t.shoulder_drop - sleeve),
         });
         // Seen from outside, the wearer's left sleeve has its front half on the left.
         let (front_arm, back_arm, front_cap, back_cap) =
@@ -236,7 +236,7 @@ pub fn top(t: &Top) -> Garment {
                 band,
                 true,
                 Box::new(move |p| around_arm(vec2((p.x - cw) / cw * wrist, p.y - band), side, reach, |_| wrist * 0.8)),
-                vec2(side * (half + w + 9.0) - cw, t.length - t.shoulder_drop - sleeve - band - 2.0),
+                vec2(side * (t.chest + w + 9.0) - cw, t.length - t.shoulder_drop - sleeve - band - 2.0),
             ));
             seams.push(((i, 0), (c, 2)));
             seams.push(((c, 1), (c, 3)));
@@ -294,15 +294,31 @@ pub fn top(t: &Top) -> Garment {
     Garment { pieces, seams }
 }
 
+/// Shoulder to elbow, cm.
+pub const UPPER_ARM: f32 = 29.0;
+
+/// The left arm's directions: upper arm, then a forearm that swings slightly forward, as a relaxed one does.
+pub fn arm_axes() -> [Vec3; 2] {
+    let upper = Vec3::new(ARM_ANGLE.sin(), -ARM_ANGLE.cos(), 0.0);
+    [upper, (upper + Vec3::new(-0.12, 0.0, 0.22)).normalize()]
+}
+
 /// Wrap a sleeve point round the arm. `reach` is how far down the arm the sleeve's hem (v = 0) sits.
 fn around_arm(p: Vec2, side: f32, reach: f32, half_width: impl Fn(f32) -> f32) -> Vec3 {
-    let axis = Vec3::new(ARM_ANGLE.sin() * side, -ARM_ANGLE.cos(), 0.0);
-    let out = Vec3::new(ARM_ANGLE.cos() * side, ARM_ANGLE.sin(), 0.0);
+    let [upper, fore] = arm_axes();
+    let down = reach - p.y;
+    // Ease round the elbow so that the cloth starts without a crease.
+    let k = ((down - UPPER_ARM) / 12.0 + 0.5).clamp(0.0, 1.0);
+    let axis = upper.lerp(fore, k * k * (3.0 - 2.0 * k)).normalize();
+    let origin = SHOULDER_JOINT + upper * down.min(UPPER_ARM) + fore * (down - UPPER_ARM).max(0.0);
+    let front = (Vec3::Z - axis * axis.z).normalize();
+    let out = axis.cross(front) * -1.0;
     let hw = half_width(p.y);
-    let a = p.x / hw * std::f32::consts::PI;
-    let origin = Vec3::new(SHOULDER_JOINT.x * side, SHOULDER_JOINT.y, 0.0);
-    let r = (hw / std::f32::consts::PI).max(5.2);
-    origin + axis * (reach - p.y) + out * a.cos() * r + Vec3::Z * (-side * a.sin() * r)
+    // Seen from outside, the wearer's left sleeve has its back on the right; the right sleeve is mirrored.
+    let a = p.x * side / hw * std::f32::consts::PI;
+    let r = (hw / std::f32::consts::PI).max(5.4);
+    let q = origin + out * a.cos() * r - front * a.sin() * r;
+    Vec3::new(q.x * side, q.y, q.z)
 }
 
 /// A straight band. Its sewn side is split into `runs`; edges go bottom, right, top, left.

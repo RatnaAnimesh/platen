@@ -99,7 +99,7 @@ pub fn pocket(m: &mut Mesh, lift: f32) {
                 line([-bottom, 6.0], [-bottom, y0], Finish::Seam),
             ],
             place: Box::new(|p| p.extend(0.0)),
-            flat: Vec2::new(0.0, -34.0),
+            flat: Vec2::ZERO,
         }],
         seams: vec![],
     };
@@ -127,7 +127,7 @@ pub fn pocket(m: &mut Mesh, lift: f32) {
     let (base, first) = (m.vertices.len() as u32, m.indices.len() as u32);
     m.vertices.extend(patch.vertices);
     m.indices.extend(patch.indices.iter().map(|i| i + base));
-    finish_panel(m, "pocket", front.material, first, Vec2::new(0.0, -34.0));
+    finish_panel(m, "pocket", front.material, first, front.flat + Vec2::new(0.0, -36.0));
 }
 
 // --- Ambient occlusion -------------------------------------------------------------------------

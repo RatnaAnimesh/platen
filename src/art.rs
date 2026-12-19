@@ -1,0 +1,269 @@
+//! Reading artwork and getting its pixels ready for the cloth.
+
+use crate::render::Texture;
+use image::RgbaImage;
+use rayon::prelude::*;
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// Formats read without any other program.
+pub const NATIVE: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff", "svg"];
+
+/// Previews are sharp enough at this size; print files always use the full original.
+pub const PREVIEW_MAX: u32 = 4096;
+
+pub static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let v = i as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    })
+});
+
+static ENCODE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    (0..=u16::MAX)
+        .map(|i| {
+            let v = f32::from(i) / 65535.0;
+            let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            (s * 255.0 + 0.5) as u8
+        })
+        .collect()
+});
+
+/// Linear 0..1 to an sRGB byte.
+pub fn encode(v: f32) -> u8 {
+    ENCODE[(v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize]
+}
+
+pub fn extension(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Read a PNG, JPEG, WebP, TIFF or SVG. Vector art is drawn `width` pixels across.
+pub fn read_native(path: &Path, width: u32) -> Result<RgbaImage, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if extension(path) == "svg" {
+        let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+        return read_svg(&data, path.parent(), width).map_err(|e| format!("{name}: {e}"));
+    }
+    let mut reader = image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| format!("{name}: {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(4 << 30); // 20,000 × 20,000 px, the largest file printers accept
+    reader.limits(limits);
+    Ok(reader.decode().map_err(|e| format!("{name}: {e}"))?.into_rgba8())
+}
+
+fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, String> {
+    use resvg::{tiny_skia, usvg};
+    let options = usvg::Options { resources_dir: dir.map(Into::into), ..Default::default() };
+    let mut resolvers = usvg::Resolvers::default();
+    // Finding every installed font is slow, so only do it for art that has live text.
+    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
+    if data.windows(5).any(|w| w == b"<text") {
+        resolvers.font = &*FONTS;
+    }
+    let tree = usvg::Tree::from_data(data, &options, &resolvers).map_err(|e| e.to_string())?;
+    let size = tree.size();
+    let scale = width as f32 / size.width();
+    let height = ((size.height() * scale).round() as u32).clamp(1, 20_000);
+    let mut map = tiny_skia::Pixmap::new(width.max(1), height).ok_or("too large to draw")?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut map.as_mut());
+    let pixels = map.pixels().iter().flat_map(|p| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    });
+    Ok(RgbaImage::from_raw(map.width(), map.height(), pixels.collect()).expect("same size"))
+}
+
+/// Crop away fully transparent margins. `None` when nothing is visible.
+pub fn trim(img: &RgbaImage) -> Option<RgbaImage> {
+    let (w, h) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (y, row) in img.as_raw().chunks_exact(w as usize * 4).enumerate() {
+        let mut seen = row.chunks_exact(4).enumerate().filter(|(_, p)| p[3] > 0).map(|(x, _)| x as u32);
+        if let Some(first) = seen.next() {
+            let last = seen.next_back().unwrap_or(first);
+            (x0, x1) = (x0.min(first), x1.max(last));
+            (y0, y1) = (y0.min(y as u32), y as u32);
+        }
+    }
+    (x0 <= x1 && y0 <= y1).then(|| image::imageops::crop_imm(img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
+}
+
+/// Shrink to fit `max` on the longer side, averaging in linear light with alpha weighting.
+pub fn fit(img: &RgbaImage, max: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max {
+        return img.clone();
+    }
+    let k = f64::from(max) / f64::from(w.max(h));
+    resize(img, ((f64::from(w) * k).round() as u32).max(1), ((f64::from(h) * k).round() as u32).max(1))
+}
+
+/// Area-average when shrinking, bilinear when growing; never bleeds colour out of transparent pixels.
+pub fn resize(img: &RgbaImage, nw: u32, nh: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if (w, h) == (nw, nh) {
+        return img.clone();
+    }
+    // Weights of the source pixels under each destination pixel, one axis at a time.
+    let spans = |from: u32, to: u32| -> Vec<(usize, Vec<f32>)> {
+        let ratio = from as f32 / to as f32;
+        let reach = ratio.max(1.0);
+        (0..to)
+            .map(|i| {
+                let mid = (i as f32 + 0.5) * ratio;
+                let first = (mid - reach).floor().max(0.0) as usize;
+                let last = ((mid + reach).ceil() as usize).min(from as usize);
+                let mut k: Vec<f32> =
+                    (first..last).map(|x| (1.0 - ((x as f32 + 0.5 - mid) / reach).abs()).max(0.0)).collect();
+                let sum: f32 = k.iter().sum();
+                k.iter_mut().for_each(|v| *v /= sum.max(1e-9));
+                (first, k)
+            })
+            .collect()
+    };
+    let (cols, rows) = (spans(w, nw), spans(h, nh));
+    let lin = &*LINEAR;
+    let mut wide = vec![[0.0_f32; 4]; nw as usize * h as usize];
+    wide.par_chunks_exact_mut(nw as usize).zip(img.as_raw().par_chunks_exact(w as usize * 4)).for_each(|(out, src)| {
+        for (o, (first, k)) in out.iter_mut().zip(&cols) {
+            for (p, k) in src[first * 4..].chunks_exact(4).zip(k) {
+                let a = f32::from(p[3]) / 255.0 * k;
+                for c in 0..3 {
+                    o[c] += lin[p[c] as usize] * a;
+                }
+                o[3] += a;
+            }
+        }
+    });
+    let mut out = RgbaImage::new(nw, nh);
+    out.par_chunks_exact_mut(nw as usize * 4).zip(&rows).for_each(|(line, (first, k))| {
+        for (x, px) in line.chunks_exact_mut(4).enumerate() {
+            let mut s = [0.0_f32; 4];
+            for (j, k) in k.iter().enumerate() {
+                let p = wide[(first + j) * nw as usize + x];
+                for c in 0..4 {
+                    s[c] += p[c] * k;
+                }
+            }
+            if s[3] > 0.0 {
+                for c in 0..3 {
+                    px[c] = encode(s[c] / s[3]);
+                }
+                px[3] = (s[3] * 255.0 + 0.5) as u8;
+            }
+        }
+    });
+    out
+}
+
+/// Premultiply in linear light and build mipmaps, as the renderer samples them.
+pub fn texture(img: &RgbaImage) -> Texture {
+    let lin = &*LINEAR;
+    let (mut w, mut h) = img.dimensions();
+    let mut top = img.as_raw().clone();
+    top.par_chunks_mut(4096).for_each(|chunk| {
+        for p in chunk.chunks_exact_mut(4).filter(|p| p[3] < 255) {
+            let a = f32::from(p[3]) / 255.0;
+            for c in 0..3 {
+                p[c] = encode(lin[p[c] as usize] * a);
+            }
+        }
+    });
+    let mut levels = vec![(w, h, top)];
+    while w.max(h) > 1 {
+        let (pw, ph) = (w as usize, h as usize);
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        let prev = &levels.last().unwrap().2;
+        let mut next = vec![0_u8; (w * h * 4) as usize];
+        next.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, line)| {
+            let rows = [(y * 2).min(ph - 1), (y * 2 + 1).min(ph - 1)];
+            for (x, px) in line.chunks_exact_mut(4).enumerate() {
+                let cols = [(x * 2).min(pw - 1), (x * 2 + 1).min(pw - 1)];
+                let mut s = [0.0_f32; 4];
+                for r in rows {
+                    for c in cols {
+                        let p = &prev[(r * pw + c) * 4..][..4];
+                        for i in 0..3 {
+                            s[i] += lin[p[i] as usize];
+                        }
+                        s[3] += f32::from(p[3]);
+                    }
+                }
+                for i in 0..3 {
+                    px[i] = encode(s[i] / 4.0);
+                }
+                px[3] = (s[3] / 4.0 + 0.5) as u8;
+            }
+        });
+        levels.push((w, h, next));
+    }
+    Texture { levels }
+}
+
+/// Undo [`texture`]'s premultiplication for images rendered on transparency.
+pub fn unpremultiply(data: &mut [u8]) {
+    let lin = &*LINEAR;
+    data.par_chunks_mut(4096).for_each(|chunk| {
+        for p in chunk.chunks_exact_mut(4).filter(|p| p[3] > 0 && p[3] < 255) {
+            let a = f32::from(p[3]) / 255.0;
+            for c in 0..3 {
+                p[c] = encode(lin[p[c] as usize] / a);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn encoding_is_the_inverse_of_decoding() {
+        for i in 0..=255_u8 {
+            assert_eq!(encode(LINEAR[i as usize]), i);
+        }
+    }
+
+    #[test]
+    fn trimming_keeps_exactly_the_visible_part() {
+        let mut img = RgbaImage::new(40, 30);
+        assert!(trim(&img).is_none());
+        img.put_pixel(5, 7, Rgba([1, 2, 3, 255]));
+        assert_eq!(trim(&img).unwrap().dimensions(), (1, 1));
+        img.put_pixel(20, 28, Rgba([9, 9, 9, 1]));
+        assert_eq!(trim(&img).unwrap().dimensions(), (16, 22));
+    }
+
+    /// Red art on clear must shrink to red, not to a dark or white fringe.
+    #[test]
+    fn resizing_does_not_pull_colour_from_clear_pixels() {
+        let img = RgbaImage::from_fn(64, 64, |x, _| if x < 33 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 255, 0, 0]) });
+        for p in resize(&img, 15, 15).pixels().chain(resize(&img, 150, 150).pixels()) {
+            assert!(p[3] == 0 || (p[0] >= 254 && p[1] == 0), "{p:?}");
+        }
+        assert_eq!(resize(&img, 64, 64), img);
+        assert_eq!(fit(&img, 32).dimensions(), (32, 32));
+    }
+
+    #[test]
+    fn mipmaps_end_at_the_average() {
+        let img = RgbaImage::from_fn(8, 8, |x, y| if (x + y) % 2 == 0 { Rgba([255; 4]) } else { Rgba([0, 0, 0, 255]) });
+        let t = texture(&img);
+        assert_eq!(t.levels.len(), 4);
+        // Half the light, not half the sRGB value.
+        assert_eq!(t.levels[3].2, vec![188, 188, 188, 255]);
+    }
+
+    #[test]
+    fn svg_draws_at_the_asked_width() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="10" fill="#f00"/></svg>"##;
+        let img = read_svg(svg, None, 200).unwrap();
+        assert_eq!(img.dimensions(), (200, 100));
+        assert_eq!(img.get_pixel(50, 50).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(150, 50).0[3], 0);
+    }
+}
