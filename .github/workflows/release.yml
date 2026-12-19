@@ -32,7 +32,7 @@ jobs:
         run: |
           mkdir try && cd try
           case "$RUNNER_OS" in
-            macOS) hdiutil attach -quiet -nobrowse -mountpoint disk ../dist/*.dmg && cp -R disk/Platen.app . && hdiutil detach -quiet disk
+            macOS) hdiutil attach -quiet -nobrowse -mountpoint disk ../dist/*.dmg && cp -R disk/Platen.app .
               platen=Platen.app/Contents/MacOS/platen ;;
             Linux) tar xzf ../dist/*.tar.gz && platen-*/install.sh && desktop-file-validate ~/.local/share/applications/platen.desktop
               platen="xvfb-run -a $HOME/.local/bin/platen" ;;

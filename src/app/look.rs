@@ -102,6 +102,7 @@ impl Look {
             let v = &mut s.visuals;
             v.dark_mode = look.ink.r() > 128;
             v.override_text_color = Some(look.ink);
+            v.hyperlink_color = look.ink;
             v.window_fill = look.tag;
             v.panel_fill = paper;
             v.window_stroke = Stroke::new(1.0, look.line);

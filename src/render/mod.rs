@@ -367,7 +367,8 @@ impl Renderer {
             mag_filter: linear,
             min_filter: linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            // Mesa's software renderer scatters stray pixels when asked for this, and is slow at it.
+            anisotropy_clamp: if device.adapter_info().device_type == wgpu::DeviceType::Cpu { 1 } else { 8 },
             ..Default::default()
         });
         let blank =

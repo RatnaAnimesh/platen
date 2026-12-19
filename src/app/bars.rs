@@ -188,8 +188,8 @@ impl App {
             if !self.has(e) {
                 ui.horizontal(|ui| {
                     ui.label(small(&look, format!("{} not found.", e.name)));
-                    ui.hyperlink_to("Get it free", SITE);
-                    if ui.link("Locate…").clicked() {
+                    ui.hyperlink_to(RichText::new("Get it free").underline(), SITE);
+                    if ui.link(RichText::new("Locate…").underline()).clicked() {
                         self.pick_editor(e);
                     }
                 });

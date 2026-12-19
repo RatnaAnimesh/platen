@@ -128,8 +128,8 @@ impl App {
 
     fn missing(&mut self, ui: &mut Ui, e: &'static Editor) {
         ui.horizontal_wrapped(|ui| {
-            ui.hyperlink_to(format!("Get {}, it is free", e.name), SITE);
-            if ui.link("or locate it").clicked() {
+            ui.hyperlink_to(RichText::new(format!("Get {}, it is free", e.name)).underline(), SITE);
+            if ui.link(RichText::new("or locate it").underline()).clicked() {
                 self.pick_editor(e);
             }
         });
@@ -440,7 +440,7 @@ impl App {
                 mark(ui, &look, Level::Warn);
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(format!("Also hard to see on {}", others.join(", "))).wrap());
-                    if ui.link("Compare colours").clicked() {
+                    if ui.link(RichText::new("Compare colours").underline()).clicked() {
                         self.view = View::Colours;
                     }
                 });
