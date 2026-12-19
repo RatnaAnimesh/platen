@@ -97,9 +97,12 @@ impl Desk {
 }
 
 fn open(dir: PathBuf, project: Project, scale: f32) -> Harness<'static, App> {
+    window(Start::new(dir, project, Settings::default()), scale)
+}
+
+fn window(start: Start, scale: f32) -> Harness<'static, App> {
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.device_descriptor = Arc::new(platen::render::device_descriptor);
-    let start = Start::new(dir, project, Settings::default());
     Harness::builder()
         .with_size([1360.0, 860.0])
         .with_pixels_per_point(scale)
@@ -227,7 +230,7 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
     let name = link::VECTOR.name;
     let red = |shade: u8| image::RgbaImage::from_pixel(600, 700, image::Rgba([shade, 0, 0, 255]));
     let shown = |a: &App| a.known(SAMPLE.0).unwrap().image.get_pixel(50, 50).0[0];
-    let tell = |d: &Desk, e: Event| d.ui.state().tx.send(Msg::Link(name, e)).unwrap();
+    let tell = |d: &Desk, e: Event| d.ui.state().post.send(Msg::Link(name, e));
     let clean = d.ui.state().known(SAMPLE.0).unwrap().stamp;
 
     tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(200) });
@@ -235,7 +238,7 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
     tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(210) });
     d.until("the next one replaces it", |a| shown(a) == 210);
     // Something else touches the file: the newer, unsaved work stays up.
-    d.ui.state().tx.send(Msg::Changed(SAMPLE.0.into())).unwrap();
+    d.ui.state().post.send(Msg::Changed(SAMPLE.0.into()));
     d.ui.run_steps(40);
     assert_eq!(shown(d.ui.state()), 210);
     // Closed without saving: back to what the file says.
@@ -251,10 +254,26 @@ fn artwork_sent_to_a_project_that_was_left_goes_nowhere() {
     let made = home::create("Other");
     d.ui.state_mut().open_project(made);
     d.ui.run_steps(5);
-    d.ui.state().tx.send(Msg::Added { file: "art/late.png".into(), art, spot }).unwrap();
+    d.ui.state().post.send(Msg::Added { file: "art/late.png".into(), art, spot });
     d.ui.run_steps(5);
     assert!(d.ui.state().item().layers.is_empty());
     assert!(d.ui.query_by_label_contains("Nothing printed here yet").is_some());
+}
+
+/// Artwork is read while the window is still opening, and a big file may take longer than that.
+#[test]
+fn news_wakes_a_window_that_has_come_to_rest() {
+    let root = std::env::temp_dir().join(format!("platen-ui-news-{}", std::process::id()));
+    home::TEST_ROOT.set(root.clone());
+    let (dir, project) = home::resume(None).unwrap();
+    let start = Start::new(dir, project, Settings::default());
+    let reader = start.post.clone();
+    let mut ui = window(start, 1.0);
+    ui.run_steps(150);
+    assert!(!ui.ctx.has_requested_repaint());
+    reader.send(Msg::Changed(SAMPLE.0.into()));
+    assert!(ui.ctx.has_requested_repaint());
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

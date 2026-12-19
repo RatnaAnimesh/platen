@@ -316,8 +316,7 @@ impl App {
             }
         }
         let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
-        let _ = self.tx.send(Msg::Picked { paths, spot });
-        ui.ctx().request_repaint();
+        self.post.send(Msg::Picked { paths, spot });
     }
 
     // --- Pictures ------------------------------------------------------------------------------

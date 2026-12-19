@@ -22,7 +22,7 @@ use platen::shelf::{self, Art, Shelf};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 pub struct Start {
@@ -34,8 +34,32 @@ pub struct Start {
     /// Print the time from launch to a finished frame, then quit.
     bench: Option<Instant>,
     early: Vec<String>,
-    tx: mpsc::Sender<Msg>,
+    post: Post,
     rx: mpsc::Receiver<Msg>,
+}
+
+/// How other threads tell the window something. Sending always wakes it, or the news would sit there until
+/// the pointer next moves.
+#[derive(Clone)]
+struct Post {
+    tx: mpsc::Sender<Msg>,
+    /// Empty until the window opens. Its first frame looks for news anyway.
+    window: Arc<OnceLock<egui::Context>>,
+}
+
+impl Post {
+    fn send(&self, m: Msg) {
+        let _ = self.tx.send(m);
+        if let Some(w) = self.window.get() {
+            w.request_repaint();
+        }
+    }
+
+    /// Have the pool do some work and send the answer.
+    fn later(&self, work: impl FnOnce() -> Msg + Send + 'static) {
+        let post = self.clone();
+        rayon::spawn(move || post.send(work()));
+    }
 }
 
 impl Start {
@@ -52,6 +76,7 @@ impl Start {
     /// Opening a window takes the system a while. Meanwhile, read what it is going to show.
     pub fn new(dir: PathBuf, project: Project, settings: Settings) -> Self {
         let (tx, rx) = mpsc::channel();
+        let post = Post { tx, window: Arc::default() };
         let product = project.item().product();
         rayon::spawn(move || _ = product.mesh());
         let mut early: Vec<String> =
@@ -59,13 +84,10 @@ impl Start {
         early.sort();
         early.dedup();
         for file in early.clone() {
-            let (tx, path) = (tx.clone(), art_path(&dir, &file));
-            rayon::spawn(move || {
-                let art = read(path.as_deref());
-                let _ = tx.send(Msg::Art { file, draft: false, art });
-            });
+            let path = art_path(&dir, &file);
+            post.later(move || Msg::Art { file, draft: false, art: read(path.as_deref()) });
         }
-        Self { dir, project, art: None, settings, bench: None, early, tx, rx }
+        Self { dir, project, art: None, settings, bench: None, early, post, rx }
     }
 }
 
@@ -195,7 +217,7 @@ pub struct App {
     busy: HashSet<u64>,
     cut: (u64, Option<u64>),
     inks: HashMap<(u64, u8), Vec<[u8; 3]>>,
-    tx: mpsc::Sender<Msg>,
+    post: Post,
     rx: mpsc::Receiver<Msg>,
     ctx: egui::Context,
     watcher: Option<notify::RecommendedWatcher>,
@@ -219,17 +241,9 @@ pub struct App {
     frames: u32,
 }
 
-/// Send work to the pool and its answer back to the window.
-fn later(tx: &mpsc::Sender<Msg>, ctx: &egui::Context, work: impl FnOnce() -> Msg + Send + 'static) {
-    let (tx, ctx) = (tx.clone(), ctx.clone());
-    rayon::spawn(move || {
-        let _ = tx.send(work());
-        ctx.request_repaint();
-    });
-}
-
 impl App {
     pub fn new(cc: &eframe::CreationContext, start: Start) -> Self {
+        let _ = start.post.window.set(cc.egui_ctx.clone());
         cc.egui_ctx.set_fonts(look::fonts());
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let gpu = cc.wgpu_render_state.clone().expect("the window is drawn with wgpu");
@@ -252,7 +266,7 @@ impl App {
             busy: HashSet::new(),
             cut: (0, None),
             inks: HashMap::new(),
-            tx: start.tx,
+            post: start.post,
             rx: start.rx,
             ctx: cc.egui_ctx.clone(),
             watcher: None,
@@ -302,13 +316,12 @@ impl App {
         (self.camera, self.goal) = (self.goal.unwrap_or_default(), None);
         self.settings.last = Some(self.dir.clone());
         self.settings.save();
-        let (tx, ctx, art) = (self.tx.clone(), self.ctx.clone(), self.dir.join("art"));
+        let (post, art) = (self.post.clone(), self.dir.join("art"));
         let _ = std::fs::create_dir_all(&art);
         let watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
             for p in e.into_iter().filter(|e| !e.kind.is_access()).flat_map(|e| e.paths) {
                 if let Some(n) = p.file_name() {
-                    let _ = tx.send(Msg::Changed(format!("art/{}", n.to_string_lossy())));
-                    ctx.request_repaint();
+                    post.send(Msg::Changed(format!("art/{}", n.to_string_lossy())));
                 }
             }
         });
@@ -398,8 +411,7 @@ impl App {
                 self.fail(format!("{name} is not a kind of artwork Platen can open"));
                 continue;
             }
-            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-            later(&tx, &ctx, move || {
+            self.post.later(move || {
                 let art_dir = spot.project.join("art");
                 let inside = path.parent().and_then(|p| p.canonicalize().ok()) == art_dir.canonicalize().ok();
                 let to = if inside {
@@ -427,7 +439,7 @@ impl App {
     fn paste(&mut self, image: &egui::ColorImage) {
         let (spot, [w, h]) = (self.spot(), image.resolution());
         let data: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
-        later(&self.tx, &self.ctx, move || {
+        self.post.later(move || {
             let path = free_name(&spot.project.join("art"), "Pasted artwork", "png");
             let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, data) else {
                 return Msg::Failed("The clipboard picture is damaged".into());
@@ -510,7 +522,7 @@ impl App {
         let wait = if slot.art.is_some() { 60 } else { 0 };
         (slot.loading, slot.again) = (true, false);
         let file = file.to_string();
-        later(&self.tx, &self.ctx, move || {
+        self.post.later(move || {
             std::thread::sleep(Duration::from_millis(wait));
             Msg::Art { file, draft: false, art: read(path.as_deref()) }
         });
@@ -544,7 +556,7 @@ impl App {
                     self.looks.insert(spot, key);
                 } else if self.busy.len() < 3 && self.busy.insert(key) {
                     let l = l.clone();
-                    later(&self.tx, &self.ctx, move || Msg::Texture { key, texture: art.texture(&l, ground) });
+                    self.post.later(move || Msg::Texture { key, texture: art.texture(&l, ground) });
                 }
             }
             keys.push(self.looks.get(&spot).copied());
@@ -574,7 +586,7 @@ impl App {
             let art: HashMap<String, Arc<Art>> =
                 item.layers.iter().filter_map(|l| Some((l.file.clone(), self.known(&l.file)?.clone()))).collect();
             let item = item.clone();
-            later(&self.tx, &self.ctx, move || {
+            self.post.later(move || {
                 let cut = export::sticker_cut(&item, |l| art.get(&l.file).cloned());
                 Msg::Cut { key, texture: platen::art::texture(&cut) }
             });
@@ -610,10 +622,9 @@ impl App {
         {
             return;
         }
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let post = self.post.clone();
         let tell = move |e| {
-            let _ = tx.send(Msg::Link(editor.name, e));
-            ctx.request_repaint();
+            post.send(Msg::Link(editor.name, e));
         };
         match Live::start(editor, &self.dir, Path::new(file), tell) {
             Ok(live) => {
@@ -628,7 +639,7 @@ impl App {
         let spot = self.spot();
         let room = self.area().size(self.item().large);
         let name = format!("{} {}", self.project.name, spot.area.to_lowercase());
-        later(&self.tx, &self.ctx, move || {
+        self.post.later(move || {
             let path = free_name(&spot.project.join("art"), &name, editor.native);
             match editor.create(&path, room).and_then(|()| Art::open(&path)) {
                 Ok(art) => Msg::Made {
@@ -659,11 +670,7 @@ impl App {
                 static DRAFTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let stamp = DRAFTS.fetch_add(1, Ordering::Relaxed);
                 let vector = link::is_vector(Path::new(&file));
-                later(&self.tx, &self.ctx, move || Msg::Art {
-                    file,
-                    draft: true,
-                    art: Ok(Art::new(image, vector, stamp)),
-                });
+                self.post.later(move || Msg::Art { file, draft: true, art: Ok(Art::new(image, vector, stamp)) });
             }
             Event::Settled { file } => self.settle(&file),
             Event::Closed => {
@@ -690,28 +697,26 @@ impl App {
         self.save();
         let stop = Arc::new(AtomicBool::new(false));
         self.export = Some((0.0, "Starting".into(), stop.clone()));
-        let (tx, ctx, gpu) = (self.tx.clone(), self.ctx.clone(), self.gpu.clone());
+        let (post, gpu) = (self.post.clone(), self.gpu.clone());
         let (project, dir, want) = (self.project.clone(), self.dir.clone(), self.want);
         std::thread::spawn(move || {
             let out = free_name(&dir.join("Exports"), &project.name, "");
             let mut r = Renderer::new(&gpu.device, &gpu.queue);
             let mut step = |done: f32, what: &str| {
-                let _ = tx.send(Msg::Progress(done, what.into()));
-                ctx.request_repaint();
+                post.send(Msg::Progress(done, what.into()));
                 !stop.load(Ordering::Relaxed)
             };
             let files = export::run(&project, &mut Shelf::new(&dir), &mut r, want, &out, &mut step);
             if files.is_err() {
                 let _ = std::fs::remove_dir_all(&out); // half an export is worse than none
             }
-            let _ = tx.send(Msg::Exported(files.map(|f| (out, f.len()))));
-            ctx.request_repaint();
+            post.send(Msg::Exported(files.map(|f| (out, f.len()))));
         });
     }
 
     fn fill_psd(&mut self) {
         let (dir, item, area, name) = (self.dir.clone(), self.item().clone(), self.area(), self.project.name.clone());
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let post = self.post.clone();
         // Not on the pool: the dialog stays up as long as the person likes.
         std::thread::spawn(move || {
             let Some(psd) = rfd::FileDialog::new()
@@ -730,46 +735,42 @@ impl App {
                 link::fill_psd(&psd, None, &design, &out)?;
                 Ok(out)
             };
-            let _ = tx.send(filled().map_or_else(Msg::Failed, Msg::Saved));
-            ctx.request_repaint();
+            post.send(filled().map_or_else(Msg::Failed, Msg::Saved));
         });
         self.say("Filling the mockup. It is saved with your exports.".into(), None);
     }
 
     /// Ask for files without holding up the window.
     fn pick(&self, title: &str, spot: Spot) {
-        let (tx, ctx, title) = (self.tx.clone(), self.ctx.clone(), title.to_string());
+        let (post, title) = (self.post.clone(), title.to_string());
         std::thread::spawn(move || {
             let many = spot.replace.is_none();
             let d = rfd::FileDialog::new().set_title(title).add_filter("Artwork", &link::extensions());
             let paths = if many { d.pick_files() } else { d.pick_file().map(|f| vec![f]) };
             if let Some(paths) = paths {
-                let _ = tx.send(Msg::Picked { paths, spot });
-                ctx.request_repaint();
+                post.send(Msg::Picked { paths, spot });
             }
         });
     }
 
     fn pick_project(&self) {
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let post = self.post.clone();
         std::thread::spawn(move || {
             if let Some(d) = rfd::FileDialog::new()
                 .set_title("Choose a Platen project folder")
                 .set_directory(home::root())
                 .pick_folder()
             {
-                let _ = tx.send(Msg::OpenProject(d));
-                ctx.request_repaint();
+                post.send(Msg::OpenProject(d));
             }
         });
     }
 
     fn pick_editor(&self, editor: &'static Editor) {
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let post = self.post.clone();
         std::thread::spawn(move || {
             if let Some(p) = rfd::FileDialog::new().set_title(format!("Where is {}?", editor.name)).pick_file() {
-                let _ = tx.send(Msg::Located(editor, p));
-                ctx.request_repaint();
+                post.send(Msg::Located(editor, p));
             }
         });
     }
