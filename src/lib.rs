@@ -8,5 +8,6 @@ pub mod print;
 pub mod products;
 pub mod project;
 pub mod render;
+pub mod seams;
 pub mod shelf;
 pub mod study;

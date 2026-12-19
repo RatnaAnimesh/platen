@@ -155,6 +155,8 @@ pub enum Fix {
     Width(f32),
     /// Move and shrink back inside the print area.
     Fit,
+    /// Print it on the cloth before sewing, where there is no box to fit in.
+    AllOver,
     Inks(u8),
 }
 
@@ -163,7 +165,8 @@ pub struct Finding {
     pub level: Level,
     pub title: String,
     pub detail: String,
-    pub fix: Option<(&'static str, Fix)>,
+    /// What can be done about it, best first.
+    pub fix: Vec<(&'static str, Fix)>,
 }
 
 fn percent(v: f32) -> String {
@@ -175,29 +178,30 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     let product: &Product = item.product();
     let thing = product.name.to_lowercase().replace("t-shirt", "shirt");
     let mut out = vec![];
-    let mut say = |level, title: String, detail: String, fix| out.push(Finding { level, title, detail, fix });
+    let mut say = |level, title: String, detail: String, fix: Vec<_>| out.push(Finding { level, title, detail, fix });
     let limits = layer.method.limits();
     let prep = layer.prep_for(study);
 
     if study.histogram.bins.is_empty() {
-        say(Level::Stop, "Nothing to print".into(), "The artwork is completely transparent.".into(), None);
+        say(Level::Stop, "Nothing to print".into(), "The artwork is completely transparent.".into(), vec![]);
         return out;
     }
 
     if !study.missing_fonts.is_empty() {
         let detail = "Not on this computer, so the lettering is drawn in another font. \
                       Turn the text into outlines in your editor, or install the font.";
-        say(Level::Warn, format!("Missing font: {}", study.missing_fonts.join(", ")), detail.into(), None);
+        say(Level::Warn, format!("Missing font: {}", study.missing_fonts.join(", ")), detail.into(), vec![]);
     }
 
     if study.vector {
-        say(Level::Good, "Sharp at any size".into(), "Vector artwork has no resolution to run out of.".into(), None);
+        say(Level::Good, "Sharp at any size".into(), "Vector artwork has no resolution to run out of.".into(), vec![]);
     } else {
         let dpi = study.dpi(layer.width);
         let best = study.width as f32 / 150.0 * INCH;
-        let fix = (best < layer.width && best > 2.0).then_some(("Shrink to 150 DPI", Fix::Width(best)));
+        let fix =
+            (best < layer.width && best > 2.0).then_some(("Shrink to 150 DPI", Fix::Width(best))).into_iter().collect();
         if dpi >= 149.0 {
-            say(Level::Good, format!("{dpi:.0} DPI"), "Sharp at this size.".into(), None);
+            say(Level::Good, format!("{dpi:.0} DPI"), "Sharp at this size.".into(), vec![]);
         } else {
             let level = if dpi < 90.0 { Level::Stop } else { Level::Warn };
             let detail = "Printers ask for 150 to 300 at final size. This will look soft or blocky.".into();
@@ -211,9 +215,13 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     let (s, k) = (angle.sin().abs(), angle.cos().abs());
     let reach = glam::vec2(half.x * k + half.y * s, half.x * s + half.y * k);
     let over = (lo - (c - reach)).max(c + reach - hi).max_element();
-    if over > 0.05 {
+    if over > 0.05 && !item.all_over(layer) {
+        let mut fix = vec![("Fit inside", Fix::Fit)];
+        if product.methods.contains(&Method::AllOver) && !area.inside {
+            fix.push(("Print all over", Fix::AllOver));
+        }
         let detail = format!("{over:.1} cm runs past the {} print area and will be cut off.", area.name.to_lowercase());
-        say(Level::Stop, "Outside the print area".into(), detail, Some(("Fit inside", Fix::Fit)));
+        say(Level::Stop, "Outside the print area".into(), detail, fix);
     }
 
     if product.is_cloth() {
@@ -225,10 +233,10 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
                 Level::Stop,
                 format!("Hard to see on {on}"),
                 format!("{} of the design is close to the colour of the {thing}.", percent(lost)),
-                None,
+                vec![],
             );
-        } else if lost > 0.06 {
-            let fix = (!prep.knockout).then_some(("Let the fabric show", Fix::Knockout));
+        } else if lost > 0.06 && !item.all_over(layer) {
+            let fix = (!prep.knockout).then_some(("Let the fabric show", Fix::Knockout)).into_iter().collect();
             let detail = if prep.knockout {
                 format!(
                     "{} of the design is the colour of the {thing}; the fabric itself will show there.",
@@ -255,7 +263,7 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
         } else {
             format!("{} is see-through", percent(soft))
         };
-        say(Level::Warn, title, detail, Some(("Turn into halftone dots", Fix::Edges(Edges::Halftone))));
+        say(Level::Warn, title, detail, vec![("Turn into halftone dots", Fix::Edges(Edges::Halftone))]);
     }
 
     let thin = study.thinner_than(limits.line, layer.width);
@@ -267,7 +275,7 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
             percent(thin),
             layer.method.name()
         );
-        say(level, "Very fine lines".into(), detail, None);
+        say(level, "Very fine lines".into(), detail, vec![]);
     }
 
     if let Some(most) = limits.max_colors {
@@ -276,9 +284,9 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
         let s = if n == 1 { "" } else { "s" };
         if n > most {
             let detail = format!("Most shops stop at {most}. Each one adds setup cost.");
-            say(Level::Warn, format!("{n} {what}s"), detail, Some(("Reduce", Fix::Inks(most as u8))));
+            say(Level::Warn, format!("{n} {what}s"), detail, vec![("Reduce", Fix::Inks(most as u8))]);
         } else {
-            say(Level::Good, format!("{n} {what}{s}"), "Within what most shops run.".into(), None);
+            say(Level::Good, format!("{n} {what}{s}"), "Within what most shops run.".into(), vec![]);
         }
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.level));
@@ -297,6 +305,7 @@ pub fn repair(fix: &Fix, study: &Study, layer: &mut Layer, item: &Item) {
         }
         Fix::Width(w) => layer.width = *w,
         Fix::Inks(n) => layer.prep.inks = *n,
+        Fix::AllOver => layer.method = Method::AllOver,
         Fix::Fit => {
             let Some(area) = item.product().area(&layer.area) else {
                 return;
@@ -362,7 +371,7 @@ mod tests {
         let (s, i, mut l) = setup(&disc(600, [200, 30, 40], false), 28.0);
         let f = check(&s, &l, &i, &dye([255; 3]));
         assert_eq!(f[0].level, Level::Stop);
-        repair(&f[0].fix.as_ref().unwrap().1, &s, &mut l, &i);
+        repair(&f[0].fix[0].1, &s, &mut l, &i);
         assert_eq!(worst(&check(&s, &l, &i, &dye([255; 3]))), Level::Good);
     }
 
@@ -371,7 +380,7 @@ mod tests {
         let (s, i, mut l) = setup(&disc(1800, [200, 30, 40], true), 25.0);
         let find = |l: &Layer| check(&s, l, &i, &dye([255; 3])).into_iter().find(|f| f.title.contains("see-through"));
         let f = find(&l).expect("a fade should be reported");
-        repair(&f.fix.unwrap().1, &s, &mut l, &i);
+        repair(&f.fix[0].1, &s, &mut l, &i);
         assert!(find(&l).is_none());
     }
 
@@ -403,12 +412,16 @@ mod tests {
         l.x = 14.0;
         let off = |l: &Layer| check(&s, l, &i, &dye([255; 3])).into_iter().find(|f| f.title.contains("Outside"));
         let f = off(&l).unwrap();
-        repair(&f.fix.unwrap().1, &s, &mut l, &i);
+        repair(&f.fix[0].1, &s, &mut l, &i);
         assert!(off(&l).is_none());
         assert_eq!(l.width, 20.0, "moving was enough");
         l.width = 60.0;
+        let mut free = l.clone();
         repair(&Fix::Fit, &s, &mut l, &i);
         assert!(off(&l).is_none());
+        let all_over = off(&free).unwrap().fix.pop().unwrap().1;
+        repair(&all_over, &s, &mut free, &i);
+        assert!(off(&free).is_none() && free.width == 60.0, "printed before sewing, there is no box to leave");
     }
 
     #[test]

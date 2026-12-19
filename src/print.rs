@@ -16,36 +16,113 @@ pub const DPI: f32 = 300.0;
 /// Film is looked at through a loupe; its edges should be finer than the mesh they expose.
 pub const FILM_DPI: f32 = 600.0;
 
+/// What is printed in an area's box. All-over prints have none: see [`pieces`].
 pub fn layers<'a>(item: &'a Item, area: &Area) -> impl Iterator<Item = &'a Layer> {
     let name = area.name;
-    item.layers.iter().filter(move |l| !l.hidden && l.area == name)
+    item.layers.iter().filter(move |l| !l.hidden && l.area == name && !item.all_over(l))
+}
+
+pub fn all_over(item: &Item) -> impl Iterator<Item = &Layer> {
+    item.layers.iter().filter(|l| !l.hidden && item.all_over(l))
 }
 
 /// One print area of one garment colour, exactly as large as the platen it goes on.
 pub fn compose(item: &Item, area: &Area, dye: &Dye, shelf: &mut Shelf, dpi: f32) -> Result<RgbaImage, String> {
     let px = dpi / INCH;
-    let room = area.size(item.large);
-    let size = ((room.x * px).round() as u32, (room.y * px).round() as u32);
+    let size = pixels(area.size(item.large), px);
     let mut out: Option<RgbaImage> = None;
     for layer in layers(item, area) {
-        let known = shelf.get(&layer.file)?;
-        let want = ((layer.width * px).round() as u32).clamp(1, 20_000);
-        let mut img = link::read(&shelf.path(&layer.file)?, want)?;
-        if img.width() > want {
-            img = art::resize(&img, want, ((want as f32 * layer.aspect).round() as u32).max(1));
-        }
-        let mut placed = stamp(&img, layer, size, px);
+        let img = original(layer, shelf, px)?;
+        let placed = stamp(&img, layer, size, px);
         drop(img); // these are big
-        let prep = layer.prep_for(&known.study);
-        if !prep.is_plain() {
-            placed = prep::apply(placed, &prep, &known.palette(layer), item.ground(dye), px);
-        }
+        let placed = prepared(placed, item, layer, dye, shelf, px)?;
         match &mut out {
             Some(o) => over(o, &placed),
             None => out = Some(placed),
         }
     }
     Ok(out.unwrap_or_else(|| RgbaImage::new(size.0, size.1)))
+}
+
+/// Cloth to spare around each piece, so that no white shows if it is cut or sewn a little off.
+pub const BLEED: f32 = 1.5;
+/// What shops ask for when the whole cloth is printed.
+pub const CLOTH_DPI: f32 = 150.0;
+
+/// The artwork on every piece of an all-over garment, cut for the size on show, each a full rectangle.
+/// Cloth shows wherever the result is see-through: it is to be laid over the garment's colour.
+pub fn pieces(item: &Item, shelf: &mut Shelf, dpi: f32) -> Result<Vec<(String, RgbaImage)>, String> {
+    let (px, scale, product) = (dpi / INCH, item.scale(), item.product());
+    let mut out: Vec<(String, RgbaImage)> = vec![];
+    let panels = &product.mesh().panels;
+    for p in panels {
+        let (w, h) = pixels((p.uv_max - p.uv_min) * scale + BLEED * 2.0, px);
+        out.push((p.name.clone(), RgbaImage::new(w, h)));
+    }
+    for layer in all_over(item) {
+        let Some(area) = product.area(&layer.area) else { continue };
+        let img = original(layer, shelf, px)?;
+        let (centre, _, angle) = layer.outline([0.0, 0.0, 1.0, 1.0], area.top * scale);
+        for piece in item.pieces(layer) {
+            let Some(n) = panels.iter().position(|p| p.name == piece.panel) else { continue };
+            let (lo, hi) = (panels[n].uv_min * scale - BLEED, panels[n].uv_max * scale + BLEED);
+            let at = piece.onto(centre);
+            let moved = Layer {
+                x: at.x - (lo.x + hi.x) / 2.0,
+                y: hi.y - at.y,
+                angle: (piece.turn - angle).to_degrees(),
+                ..layer.clone()
+            };
+            let cloth = &mut out[n].1;
+            let mut placed = stamp(&img, &moved, cloth.dimensions(), px);
+            let w = placed.width() as usize;
+            let column = |x: f32| (((x - lo.x) * px).round().max(0.0) as usize).min(w);
+            let (from, to) = (column(piece.clip.0.x), column(piece.clip.1.x));
+            for row in placed.chunks_exact_mut(w * 4) {
+                row[..from * 4].fill(0);
+                row[to * 4..].fill(0);
+            }
+            over(cloth, &prepared(placed, item, layer, &item.color, shelf, px)?);
+        }
+    }
+    Ok(out)
+}
+
+/// A picture as it looks printed on white cloth together with the garment's colour.
+pub fn on_colour(img: &RgbaImage, [r, g, b]: [u8; 3]) -> RgbaImage {
+    let mut out = RgbaImage::from_pixel(img.width(), img.height(), image::Rgba([r, g, b, 255]));
+    over(&mut out, img);
+    out
+}
+
+fn pixels(cm: Vec2, px: f32) -> (u32, u32) {
+    ((cm.x * px).round() as u32, (cm.y * px).round() as u32)
+}
+
+/// A layer's artwork with as many pixels as it will be printed with, or all it has.
+fn original(layer: &Layer, shelf: &Shelf, px: f32) -> Result<RgbaImage, String> {
+    let want = ((layer.width * px).round() as u32).clamp(1, 20_000);
+    let img = link::read(&shelf.path(&layer.file)?, want)?;
+    if img.width() <= want {
+        return Ok(img);
+    }
+    Ok(art::resize(&img, want, ((want as f32 * layer.aspect).round() as u32).max(1)))
+}
+
+fn prepared(
+    img: RgbaImage,
+    item: &Item,
+    layer: &Layer,
+    dye: &Dye,
+    shelf: &mut Shelf,
+    px: f32,
+) -> Result<RgbaImage, String> {
+    let known = shelf.get(&layer.file)?;
+    let prep = layer.prep_for(&known.study);
+    if prep.is_plain() {
+        return Ok(img);
+    }
+    Ok(prep::apply(img, &prep, &known.palette(layer), item.ground(dye), px))
 }
 
 /// Draw `img` where the layer puts it, on an otherwise empty print area.
@@ -348,5 +425,46 @@ mod tests {
         let pdf = film_pdf(&dark, 300, vec2(30.48, 40.64), "t");
         let pages = pdf.windows(11).filter(|w| w == b"/Type/Page/").count();
         assert_eq!(pages, 3);
+    }
+
+    #[test]
+    fn pieces_join_up_where_they_are_sewn() {
+        // Colour says where on the artwork a pixel came from.
+        let art = RgbaImage::from_fn(256, 256, |x, y| Rgba([x as u8, y as u8, 60, 255]));
+        let (mut shelf, mut item) = setup("pieces", &art, 20.0);
+        item.wrap(0, [0.0, 0.0, 1.0, 1.0]);
+        let cut = pieces(&item, &mut shelf, 20.0).unwrap();
+        let mesh = item.product().mesh();
+        assert_eq!(cut.len(), mesh.panels.len());
+        let px = 20.0 / INCH;
+        let seen = |panel: &str, uv: Vec2| {
+            let (n, p) = (cut.iter().position(|c| c.0 == panel).unwrap(), mesh.panel(panel).unwrap());
+            let at = (uv - p.uv_min * item.scale() + BLEED) * px;
+            *cut[n].1.get_pixel(at.x as u32, cut[n].1.height() - 1 - at.y as u32)
+        };
+        // Just either side of the front of the left armhole.
+        for piece in item.pieces(&item.layers[0]).iter().skip(1).take(2) {
+            let body = piece.back(vec2(0.0, 0.0));
+            let toward = vec2(body.x.signum() * 23.5, 60.0);
+            let (a, b) = (seen("front", toward), seen(piece.panel, piece.onto(toward)));
+            assert!(a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) < 6), "{}: {a:?} against {b:?}", piece.panel);
+        }
+        assert_eq!(seen("front", Vec2::ZERO).0[2], 60);
+    }
+
+    #[test]
+    fn cloth_around_an_all_over_print_takes_the_garment_colour() {
+        let (mut shelf, mut item) = setup("cloth", &RgbaImage::from_pixel(40, 40, Rgba([255, 0, 0, 255])), 10.0);
+        item.layers[0].method = Method::AllOver;
+        let area = &item.product().areas[0];
+        assert_eq!(layers(&item, area).count(), 0, "it is not in the box file as well");
+        let blue = |(name, img): (String, RgbaImage)| (name, on_colour(&img, [10, 20, 200]));
+        let cut: Vec<_> = pieces(&item, &mut shelf, 20.0).unwrap().into_iter().map(blue).collect();
+        let front = &cut.iter().find(|c| c.0 == "front").unwrap().1;
+        assert_eq!(front.get_pixel(0, 0).0, [10, 20, 200, 255]);
+        let red = front.pixels().filter(|p| p.0 == [255, 0, 0, 255]).count() as f32;
+        let side = 10.0 * 20.0 / INCH;
+        assert!((red / (side * side) - 1.0).abs() < 0.05, "true size: {red}");
+        assert!(cut.iter().filter(|c| c.0 != "front").all(|c| c.1.pixels().all(|p| p.0 == [10, 20, 200, 255])));
     }
 }

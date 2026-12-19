@@ -103,6 +103,7 @@ pub fn run(
         let areas = i.product().areas.iter().filter(|a| print::layers(i, a).next().is_some()).count();
         total += i.lineup.len() * shots(i).len() * usize::from(want.mockups);
         total += areas * (usize::from(want.prints) + usize::from(want.films));
+        total += i.lineup.len() * usize::from(want.prints && print::all_over(i).next().is_some());
     }
     let mut files = vec![];
     let mut done = 0;
@@ -147,6 +148,21 @@ pub fn run(
             files.push(path);
         }
         write(&mut drawn)?;
+        if want.prints && print::all_over(item).next().is_some() {
+            let dir = folder("Print files")?;
+            let title = format!("{} {}", product.name, item.size);
+            let cut = print::pieces(item, shelf, print::CLOTH_DPI)?;
+            // Artwork that hides the cloth completely is the same file for every colour.
+            let bare = cut.par_iter().any(|(_, img)| img.pixels().any(|p| p[3] < 255));
+            for (suffix, dye) in runs(item, |d| if bare { hex(d.rgb) } else { String::new() }) {
+                tick(&format!("{title}{suffix}, piece by piece"))?;
+                let name = |p: &str| dir.join(file_name(&format!("{title} - {p} piece{suffix}"), "png"));
+                cut.par_iter().try_for_each(|(p, img)| {
+                    print::write_png(&name(p), &print::on_colour(img, dye.rgb), print::CLOTH_DPI)
+                })?;
+                files.extend(cut.iter().map(|(p, _)| name(p)));
+            }
+        }
         for area in product.areas {
             if print::layers(item, area).next().is_none() {
                 continue;
@@ -249,7 +265,9 @@ pub fn position(item: &Item, layer: &Layer, visible: [f32; 4]) -> String {
     };
     let top = c.y + half.y;
     match collar(product, area).map(|y| y * item.scale().y - top) {
-        Some(d) if !area.inside => format!("{} cm below collar, {side}", cm(d)),
+        Some(d) if !area.inside => {
+            format!("{} cm {} collar, {side}", cm(d.abs()), if d < 0.0 { "above" } else { "below" })
+        }
         _ => format!("{} cm below top of area, {side}", cm(area.top.y * item.scale().y - top)),
     }
 }
@@ -326,7 +344,7 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
         let mut y = 11.5;
         table(&mut page, y);
         y += 0.4;
-        for l in product.areas.iter().flat_map(|a| print::layers(item, a)) {
+        for l in product.areas.iter().flat_map(|a| print::layers(item, a)).chain(print::all_over(item)) {
             if y > 17.9 {
                 pdf.page(std::mem::replace(&mut page, Page::new(29.7, 21.0)));
                 head(&mut page, ", continued");

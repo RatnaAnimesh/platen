@@ -3,6 +3,7 @@
 use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
 use crate::render::{Camera, Decal, Scene};
+use crate::seams::{self, Piece};
 use crate::study::Study;
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "project.json";
 const VERSION: u32 = 1;
+/// The widest a print may be, cm: a little more than the span of the largest hoodie with its arms out.
+pub const WIDEST: f32 = 500.0;
 
 /// A garment colour. Owned rather than a catalogue reference, so custom colours work too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,6 +107,63 @@ impl Item {
     /// Printable rectangle of an area on this garment, pattern cm.
     pub fn rect(&self, area: &Area) -> (Vec2, Vec2) {
         area.rect(self.scale(), self.large)
+    }
+
+    /// Whether a layer is printed on the cloth before sewing, and so belongs to no box.
+    pub fn all_over(&self, l: &Layer) -> bool {
+        l.method == Method::AllOver && self.product().area(&l.area).is_some_and(|a| !a.inside)
+    }
+
+    /// Every piece of cloth a layer prints on: just the one, unless it is printed all over.
+    pub fn pieces(&self, l: &Layer) -> Vec<Piece> {
+        let product = self.product();
+        match product.area(&l.area) {
+            Some(a) if self.all_over(l) => seams::pieces(product, a.panel, product.size_index(&self.size)).to_vec(),
+            Some(a) => vec![Piece::itself(a.panel, self.rect(a))],
+            None => vec![],
+        }
+    }
+
+    /// Print a layer over the whole garment: to every edge of its own side, and the same on the other.
+    pub fn wrap(&mut self, n: usize, visible: [f32; 4]) {
+        let from = self.layers[n].clone();
+        for a in self.product().areas.iter().filter(|a| !a.inside && seams::BODY.contains(&a.panel)) {
+            let mut l = Layer { area: a.name.into(), method: Method::AllOver, hidden: false, ..from.clone() };
+            self.cover(&mut l, visible);
+            let twin = |o: &Layer| o.file == l.file && o.area == l.area;
+            let old = if twin(&from) { Some(n) } else { self.layers.iter().position(twin) };
+            match old {
+                Some(i) => self.layers[i] = l,
+                None => self.layers.insert(n + 1, l),
+            }
+        }
+    }
+
+    /// Make an all-over layer reach every edge. Prints are the same on all sizes, so the largest decides.
+    fn cover(&self, l: &mut Layer, v: [f32; 4]) {
+        const SPARE: f32 = 1.5;
+        let product = self.product();
+        let Some(largest) = product.sizes.last() else { return };
+        let item = Item { size: largest.name.into(), layers: vec![], ..self.clone() };
+        let (Some(area), mesh, scale) = (product.area(&l.area), product.mesh(), item.scale()) else { return };
+        let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+        for piece in item.pieces(l) {
+            let Some(p) = mesh.panel(piece.panel) else { continue };
+            for i in &mesh.indices[p.indices.start as usize..p.indices.end as usize] {
+                let uv = mesh.vertices[*i as usize].uv * scale;
+                if piece.prints(uv) {
+                    let at = piece.back(uv);
+                    (lo, hi) = (lo.min(at), hi.max(at));
+                }
+            }
+        }
+        (lo.x, hi.x) = (-hi.x.max(-lo.x), hi.x.max(-lo.x)); // a garment is the same on both sides
+        let (room, middle) = (hi - lo + SPARE * 2.0, (lo + hi) / 2.0);
+        l.angle = 0.0;
+        l.width = 1.0;
+        let one = l.drawn(v).max(Vec2::splat(1e-3));
+        l.width = (room / one).max_element();
+        l.align(v, vec2(middle.x, area.top.y * scale.y - middle.y - l.drawn(v).y / 2.0));
     }
 
     /// Put artwork in an area at a size that suits it. `visible` is the drawn part, 0..1.
@@ -213,6 +273,9 @@ impl Layer {
         if self.method == Method::Embroidery {
             prep.edges = Edges::Harden;
         }
+        if self.method == Method::AllOver {
+            (prep.edges, prep.knockout) = (Edges::Keep, false); // the garment colour is ink as well
+        }
         prep
     }
 }
@@ -261,6 +324,9 @@ impl Project {
                 if product.methods.contains(&l.method) {
                     new.method = l.method;
                 }
+                if l.method == Method::AllOver && new.method == l.method {
+                    item.cover(&mut new, visible(&l.file));
+                }
                 if new.method.limits().translucent {
                     // Dots and gaps are for cloth; these surfaces print fades as they are.
                     (new.prep.edges, new.prep.knockout) = (Edges::Keep, false);
@@ -293,7 +359,7 @@ impl Project {
             i.layers.retain(|l| product.area(&l.area).is_some());
             for l in &mut i.layers {
                 let sane = |v: f32, or: f32| if v.is_finite() { v } else { or };
-                l.width = sane(l.width, 20.0).clamp(0.2, 500.0);
+                l.width = sane(l.width, 20.0).clamp(0.2, WIDEST);
                 l.aspect = sane(l.aspect, 1.0).clamp(0.001, 1000.0);
                 (l.x, l.y, l.angle) = (sane(l.x, 0.0), sane(l.y, 0.0), sane(l.angle, 0.0));
                 if !product.methods.contains(&l.method) {
@@ -395,34 +461,35 @@ pub fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         .expect("endless names")
 }
 
+/// The artwork on each piece of cloth, first printed first.
+pub fn decals(item: &Item, look: impl Fn(&Layer) -> Option<u64>) -> Vec<Decal> {
+    let mut out = vec![];
+    for l in item.layers.iter().filter(|l| !l.hidden) {
+        let (Some(area), Some(art)) = (item.product().area(&l.area), look(l)) else { continue };
+        let (centre, half, angle) = l.outline([0.0, 0.0, 1.0, 1.0], area.top * item.scale());
+        out.extend(item.pieces(l).iter().map(|p| Decal {
+            art,
+            panel: p.panel,
+            centre: p.onto(centre),
+            half,
+            angle: angle - p.turn,
+            method: l.method,
+            inside: area.inside,
+            area: p.clip,
+        }));
+    }
+    out
+}
+
 /// Everything the renderer needs to draw an item. `look` maps a layer to its texture and drawn part.
 pub fn scene(item: &Item, camera: Camera, look: impl Fn(&Layer) -> Option<u64>) -> Scene {
     let product = item.product();
-    let decals = item
-        .layers
-        .iter()
-        .filter(|l| !l.hidden)
-        .filter_map(|l| {
-            let area = product.area(&l.area)?;
-            let (centre, half, angle) = l.outline([0.0, 0.0, 1.0, 1.0], area.top * item.scale());
-            Some(Decal {
-                art: look(l)?,
-                panel: area.panel,
-                centre,
-                half,
-                angle,
-                method: l.method,
-                inside: area.inside,
-                area: item.rect(area),
-            })
-        })
-        .collect();
     Scene {
         product,
         size: product.size_index(&item.size),
         color: item.color.rgb,
         heather: item.color.heather,
-        decals,
+        decals: decals(item, look),
         camera,
         unfold: 0.0,
         focus: product.areas[0].panel,
@@ -594,5 +661,45 @@ mod tests {
         l.align(v, vec2(0.0, 2.0));
         let (c, half, _) = l.outline(v, Vec2::ZERO);
         assert!(c.x.abs() < 1e-4 && (c.y + half.y + 2.0).abs() < 1e-4, "{c} {half}");
+    }
+
+    #[test]
+    fn an_all_over_print_reaches_every_edge_in_every_size() {
+        for p in products::PRODUCTS.iter().filter(|p| p.methods.contains(&Method::AllOver)) {
+            for (aspect, v) in [(1.0, ALL), (0.4, ALL), (2.5, [0.2, 0.1, 0.8, 0.5])] {
+                let mut item = Item::new(p);
+                item.layers.push(item.place("a", aspect, v, &p.areas[0]));
+                item.wrap(0, v);
+                item.wrap(1, v); // asking again changes nothing
+                let sides: Vec<&str> = item.layers.iter().map(|l| l.area.as_str()).collect();
+                assert_eq!(sides, ["Front", "Back"]);
+                for size in p.sizes {
+                    item.size = size.name.into();
+                    for l in &item.layers {
+                        assert!(l.width <= WIDEST);
+                        let top = p.area(&l.area).unwrap().top * item.scale();
+                        for piece in item.pieces(l) {
+                            let n = p.mesh().panel(piece.panel).unwrap();
+                            for i in &p.mesh().indices[n.indices.start as usize..n.indices.end as usize] {
+                                let uv = p.mesh().vertices[*i as usize].uv * item.scale();
+                                let bare = piece.prints(uv) && !l.covers(v, top, piece.back(uv), 0.0);
+                                assert!(!bare, "{} {} {}: no print at {uv}", p.id, size.name, piece.panel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_all_over_print_carries_over_to_the_next_garment() {
+        let mut p = Project::sample();
+        p.item_mut().wrap(0, ALL);
+        p.show(products::find("hoodie").unwrap(), |_| ALL);
+        assert_eq!(p.item().layers.len(), 2);
+        assert!(p.item().layers.iter().all(|l| p.item().all_over(l) && l.width > 100.0));
+        p.show(products::find("cap").unwrap(), |_| ALL);
+        assert!(p.item().layers.iter().all(|l| l.method == Method::Embroidery && l.width < 15.0));
     }
 }

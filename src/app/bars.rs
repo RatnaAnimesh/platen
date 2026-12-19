@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 use platen::export::Want;
 use platen::link::{PHOTO, SITE, VECTOR};
+use platen::print;
 use platen::products::PRODUCTS;
 use platen::project::Dye;
 use std::path::Path;
@@ -218,6 +219,16 @@ impl App {
             tick(ui, &look, field(&mut self.want), RichText::new(name).font(strong(15.0)));
             ui.indent(name, |ui| {
                 ui.label(small(&look, about));
+                if name == "Print files" {
+                    // These are the only files that differ from one garment size to the next.
+                    for i in self.project.items.iter().filter(|i| print::all_over(i).next().is_some()) {
+                        let (what, size) = (i.product().name, &i.size);
+                        ui.label(small(
+                            &look,
+                            format!("{what}: all-over pieces are cut for size {size}, the one on show"),
+                        ));
+                    }
+                }
                 if name == "Mockups" && self.want.mockups {
                     choose(ui, &look, &mut self.want.size, &[(1200, "1200 px"), (2000, "2000 px"), (4000, "4000 px")]);
                     tick(ui, &look, &mut self.want.clear, "No background");

@@ -5,12 +5,28 @@ use super::{App, Drag, Msg, Surface, View};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
 use egui::accesskit::Role;
 use glam::Vec2;
-use platen::project::{Item, Layer};
+use platen::project::{Item, Layer, WIDEST, decals};
 use platen::render::{Camera, Guides, Hit, Renderer, Scene};
 
 const FULL_UV: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
 /// Points around a corner that still count as the corner.
 const CORNER: f32 = 13.0;
+
+/// Where a point of the garment lies for the piece a layer is placed on, if the layer runs on to it.
+fn on_anchor(item: &Item, l: &Layer, h: &Hit) -> Option<Vec2> {
+    item.pieces(l).iter().find(|p| p.panel == h.panel).map(|p| p.back(h.at))
+}
+
+/// The frame around an all-over print. It may reach past the cloth, so it is drawn over the picture.
+fn handles(p: &egui::Painter, frame: &[Pos2]) {
+    if frame.len() == 4 {
+        p.add(egui::Shape::closed_line(frame.to_vec(), egui::Stroke::new(1.0, rgb(ACCENT).gamma_multiply(0.6))));
+        for c in frame {
+            let r = Rect::from_center_size(*c, vec2(9.0, 9.0));
+            p.rect(r, 0.0, Color32::WHITE, egui::Stroke::new(1.5, rgb(ACCENT)), egui::StrokeKind::Inside);
+        }
+    }
+}
 
 /// Where a point of the screen falls in the picture, 0..1.
 fn within(full: Rect, p: Pos2) -> Vec2 {
@@ -45,7 +61,8 @@ impl App {
                 };
                 let chosen = self.selected.and_then(|i| item.layers.get(i));
                 let dropping = ui.input(|i| !i.raw.hovered_files.is_empty());
-                if chosen.is_some() || r.hovered() && self.drag == Drag::None || dropping {
+                let over = chosen.filter(|l| !l.hidden && item.all_over(l)).cloned();
+                if over.is_none() && (chosen.is_some() || r.hovered() && self.drag == Drag::None || dropping) {
                     let a = self.area();
                     s.guides = Some(Guides {
                         panel: a.panel,
@@ -57,9 +74,15 @@ impl App {
                     });
                 }
                 s.camera = self.camera;
-                let fresh = self.scene_decals(&s);
-                s.decals = fresh;
+                // Layers may have moved since the scene was made; their pictures have not changed.
+                let which = |l: &Layer| item.layers.iter().position(|o| std::ptr::eq(o, l));
+                let look = |l: &Layer| self.looks.get(&(self.project.current, which(l)?, item.color.rgb)).copied();
+                s.decals = decals(item, look);
+                let frame = over.map(|l| self.corners(full, &s, &l).0);
                 self.paint(ui, full, s);
+                if let Some(frame) = frame {
+                    handles(&ui.painter().with_clip_rect(full), &frame);
+                }
                 if dropping {
                     let text = format!("Drop to print on the {}", self.area().name.to_lowercase());
                     ui.painter().text(
@@ -73,23 +96,6 @@ impl App {
             }
         }
         self.dropped(ui, full, room);
-    }
-
-    /// Layers may have moved since the scene was made; their pictures have not changed.
-    fn scene_decals(&self, s: &Scene) -> Vec<platen::render::Decal> {
-        let item = self.item();
-        let mut old = s.decals.iter();
-        let mut out = vec![];
-        for (n, l) in item.layers.iter().enumerate().filter(|(_, l)| !l.hidden) {
-            let shown = self.looks.contains_key(&(self.project.current, n, item.color.rgb));
-            let (Some(a), true) = (item.product().area(&l.area), shown) else {
-                continue;
-            };
-            let Some(d) = old.next() else { break };
-            let (centre, half, angle) = l.outline([0.0, 0.0, 1.0, 1.0], a.top * item.scale());
-            out.push(platen::render::Decal { centre, half, angle, ..d.clone() });
-        }
-        out
     }
 
     /// Ease the turntable, and unfold or fold the garment.
@@ -128,30 +134,52 @@ impl App {
         Some(full.min + vec2(q.x, q.y) * full.size())
     }
 
+    /// The corners of a layer's drawn part and its middle, as far as they can be seen.
+    fn corners(&self, full: Rect, s: &Scene, l: &Layer) -> (Vec<Pos2>, Option<Pos2>) {
+        let item = self.item();
+        let Some(a) = item.product().area(&l.area) else { return (vec![], None) };
+        let top = a.top * item.scale();
+        let pieces = item.pieces(l);
+        // An all-over print may end in mid-air. There, go by how the middle of its piece lies.
+        let base = top - Vec2::new(0.0, a.size(item.large).y / 2.0);
+        let air = || {
+            const R: f32 = 8.0;
+            let see = |x, y| self.on_screen(full, s, a.panel, base + Vec2::new(x, y));
+            let (x, y) = ((see(R, 0.0)? - see(-R, 0.0)?) / (2.0 * R), (see(0.0, R)? - see(0.0, -R)?) / (2.0 * R));
+            Some((see(0.0, 0.0)?, x, y))
+        };
+        let air = if item.all_over(l) { air() } else { None };
+        let see = |at: Vec2| {
+            let cloth = pieces.iter().find_map(|p| {
+                let there = p.onto(at);
+                if p.prints(there) || !item.all_over(l) { self.on_screen(full, s, p.panel, there) } else { None }
+            });
+            let d = at - base;
+            cloth.or_else(|| air.map(|(o, x, y)| o + x * d.x + y * d.y))
+        };
+        let (c, half, angle) = l.outline(self.seen(l), top);
+        let turn = Vec2::from_angle(angle);
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let corners = corners.iter().filter_map(|(x, y)| see(c + turn.rotate(half * Vec2::new(*x, *y)))).collect();
+        (corners, see(c))
+    }
+
     /// The topmost artwork under a point of the cloth.
     fn layer_at(&self, item: &Item, hit: &Hit) -> Option<usize> {
         item.layers.iter().enumerate().rev().find_map(|(n, l)| {
             let a = item.product().area(&l.area)?;
-            let here = !l.hidden && a.panel == hit.panel && a.inside == hit.inside;
-            (here && l.covers(self.seen(l), a.top * item.scale(), hit.at, 0.15)).then_some(n)
+            let pieces = item.pieces(l);
+            let p = pieces.iter().find(|p| p.panel == hit.panel && a.inside == hit.inside && !l.hidden)?;
+            // Where front and back share a sleeve, each is under the pointer on its own half only.
+            let here = !item.all_over(l) || p.prints(hit.at);
+            (here && l.covers(self.seen(l), a.top * item.scale(), p.back(hit.at), 0.15)).then_some(n)
         })
     }
 
     fn pointer(&mut self, ui: &Ui, full: Rect, r: &Response, s: &Scene, item: &Item) {
         // Handles of the selected artwork, where they can be seen.
-        let mut corners: Vec<Pos2> = vec![];
-        let mut centre = None;
-        if let Some(l) = self.selected.and_then(|i| item.layers.get(i)).filter(|l| !l.hidden)
-            && let Some(a) = item.product().area(&l.area)
-        {
-            let (c, half, angle) = l.outline(self.seen(l), a.top * item.scale());
-            let turn = Vec2::from_angle(angle);
-            corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                .iter()
-                .filter_map(|(x, y)| self.on_screen(full, s, a.panel, c + turn.rotate(half * Vec2::new(*x, *y))))
-                .collect();
-            centre = self.on_screen(full, s, a.panel, c);
-        }
+        let chosen = self.selected.and_then(|i| item.layers.get(i)).filter(|l| !l.hidden);
+        let (corners, centre) = chosen.map(|l| self.corners(full, s, l)).unwrap_or_default();
         let near = |p: Pos2| corners.iter().map(|c| c.distance(p)).fold(f32::MAX, f32::min);
 
         if let Some(p) = r.hover_pos().filter(|_| self.drag == Drag::None) {
@@ -193,7 +221,7 @@ impl App {
                     (Some(n), Some(h)) => {
                         self.select(Some(n));
                         let l = &item.layers[n];
-                        Drag::Move { grab: h.at, from: Vec2::new(l.x, l.y) }
+                        Drag::Move { grab: on_anchor(item, l, &h).unwrap_or(h.at), from: Vec2::new(l.x, l.y) }
                     }
                     _ => Drag::Turn,
                 },
@@ -240,14 +268,14 @@ impl App {
             }
             Drag::Pan => self.pan(full, s, d),
             Drag::Move { grab, from } => {
-                let under = self.hit(full, s, p);
-                let seen = selected.and_then(|i| self.item().layers.get(i)).map(|l| self.seen(l));
-                let panel = self.area().panel;
+                let layer = selected.and_then(|i| self.item().layers.get(i));
+                let seen = layer.map(|l| self.seen(l));
+                let under = self.hit(full, s, p).and_then(|h| on_anchor(self.item(), layer?, &h));
                 let Some(l) = selected.and_then(|i| self.project.item_mut().layers.get_mut(i)) else {
                     return;
                 };
-                if let (Some(h), Some(seen)) = (under.filter(|h| h.panel == panel), seen) {
-                    (l.x, l.y) = (from.x + h.at.x - grab.x, from.y - (h.at.y - grab.y));
+                if let (Some(at), Some(seen)) = (under, seen) {
+                    (l.x, l.y) = (from.x + at.x - grab.x, from.y - (at.y - grab.y));
                     let off = l.outline(seen, Vec2::ZERO).0.x;
                     if off.abs() < 0.45 && !free {
                         l.x -= off; // the centre line is where most prints belong
@@ -262,7 +290,7 @@ impl App {
                 if let Some(seen) = seen {
                     // Grow about the middle of what is drawn, not of the file.
                     let before = l.outline(seen, Vec2::ZERO).0;
-                    l.width = (width * centre.distance(p) / reach).clamp(0.5, 200.0);
+                    l.width = (width * centre.distance(p) / reach).clamp(0.5, WIDEST);
                     let after = l.outline(seen, Vec2::ZERO).0;
                     (l.x, l.y) = (l.x + before.x - after.x, l.y - before.y + after.y);
                 }

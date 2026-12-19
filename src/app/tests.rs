@@ -317,6 +317,44 @@ fn exports_from_the_button() {
 }
 
 #[test]
+fn a_design_covers_the_whole_garment_and_can_be_moved_over_a_seam() {
+    let mut d = Desk::new("whole");
+    let before = d.ui.state().item().layers.clone();
+    d.press("Edit high-tide");
+    d.press("Whole garment");
+    d.until("both sides are drawn", |a| {
+        let s = a.stage.as_ref().and_then(|s| s.drawn.as_ref());
+        s.is_some_and(|s| s.decals.iter().any(|d| d.panel == "back") && s.decals.iter().any(|d| d.panel == "collar"))
+    });
+    assert_eq!(d.ui.state().item().layers.len(), 2);
+
+    // Take hold of it on the sleeve: the sleeve moves with the body, and only what is in hand moves.
+    let sleeve = |d: &Desk| {
+        let a = d.ui.state();
+        let p = a.item().pieces(&a.item().layers[0]).into_iter().find(|p| p.panel == "left sleeve").unwrap();
+        let s = a.stage.as_ref().unwrap().drawn.as_ref().unwrap();
+        let size = d.ui.ctx.content_rect().size();
+        let see = |at| a.r.locate(s, size.x / size.y, p.panel, at).map(|q| egui::pos2(q.x * size.x, q.y * size.y));
+        (see(glam::vec2(-6.0, 12.0)).unwrap(), p.back(glam::vec2(-6.0, 12.0)))
+    };
+    let ((from, held), to) = (sleeve(&d), d.spot(glam::vec2(8.0, 40.0)));
+    d.drag(from, to);
+    let l = d.ui.state().item().layers.clone();
+    let moved = glam::vec2(l[0].x, l[0].y);
+    let start = {
+        let mut i = d.ui.state().item().clone();
+        i.wrap(0, d.ui.state().seen(&l[0]));
+        glam::vec2(i.layers[0].x, i.layers[0].y)
+    };
+    let want = start + glam::vec2(8.0 - held.x, held.y - 40.0);
+    assert!(moved.distance(want) < 1.5, "{moved} should be near {want}");
+
+    d.press("Undo");
+    d.press("Undo");
+    assert_eq!(d.ui.state().item().layers, before, "two steps back is how it was");
+}
+
+#[test]
 fn a_lost_artwork_file_is_reported_not_fatal() {
     let mut d = Desk::new("lost");
     let file = d.ui.state().dir.join(SAMPLE.0);

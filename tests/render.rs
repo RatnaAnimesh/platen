@@ -204,3 +204,34 @@ fn the_product_moves_with_its_window_and_the_backdrop_does_not() {
     assert!(img.get_pixel(600, 200)[0] < 90, "shirt on the right");
     assert!(img.get_pixel(60, 60)[0] > 150 && img.get_pixel(60, 60)[3] == 255, "paper on the left");
 }
+
+#[test]
+fn an_all_over_garment_exports_piece_by_piece() {
+    use platen::export::{Want, run};
+    use platen::project::{Item, Project};
+    let dir = std::env::temp_dir().join(format!("platen-pieces-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    RgbaImage::from_fn(64, 64, |x, y| Rgba([x as u8 * 4, y as u8 * 4, 90, 255])).save(dir.join("art/a.png")).unwrap();
+    let tee = find("tee").unwrap();
+    let mut item = Item::new(tee);
+    item.lineup = tee.colors[..3].iter().map(Into::into).collect();
+    item.layers.push(item.place("art/a.png", 1.0, [0.0, 0.0, 1.0, 1.0], &tee.areas[0]));
+    let want = Want { mockups: false, spec: false, films: true, ..Default::default() };
+    let names = |item: Item, out: &str| {
+        let mut p = Project::blank("t");
+        p.items = vec![item];
+        let mut shelf = platen::shelf::Shelf::new(&dir);
+        let files =
+            run(&p, &mut shelf, &mut Renderer::headless().unwrap(), want, &dir.join(out), &mut |_, _| true).unwrap();
+        assert!(files.iter().all(|f| f.is_file()));
+        files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    item.layers[0].method = Method::AllOver;
+    let some = names(item.clone(), "some");
+    assert_eq!(some.len(), 5 * 3, "cloth shows, so each colour has its own: {some:?}");
+    item.wrap(0, [0.0, 0.0, 1.0, 1.0]);
+    let full = names(item, "full");
+    assert_eq!(full.len(), 5, "no cloth shows, so one set does for all: {full:?}");
+    assert!(full.contains(&"T-shirt L - left sleeve piece.png".to_string()), "{full:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

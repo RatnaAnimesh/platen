@@ -114,6 +114,13 @@ pub struct Scene {
     pub window: [f32; 4],
 }
 
+impl Scene {
+    /// Whether some of the artwork is printed over the whole garment rather than in a box.
+    fn all_over(&self) -> bool {
+        self.decals.iter().any(|d| d.method == Method::AllOver)
+    }
+}
+
 /// A place on a product.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
@@ -506,6 +513,7 @@ impl Renderer {
             pieces.resize((offset + stride) as usize, 0);
             offset
         };
+        let all = scene.all_over();
         let plain = |p: &crate::mesh::Panel| {
             let fixed = !scene.product.dyed.is_empty() && !scene.product.dyed.contains(&p.name.as_str());
             Piece {
@@ -514,7 +522,7 @@ impl Renderer {
                 stitch: stitch(&p.name, p.material),
                 tint: to_linear(scene.product.fixed).extend(if fixed { 1.0 } else { 0.0 }),
                 // Laid flat, one piece is worked on and its neighbours step back.
-                accent: Vec4::new(0.0, 0.0, 0.0, if p.name == scene.focus { 0.0 } else { scene.unfold * 0.8 }),
+                accent: Vec4::new(0.0, 0.0, 0.0, if all || p.name == scene.focus { 0.0 } else { scene.unfold * 0.8 }),
                 ..Default::default()
             }
         };
@@ -533,7 +541,7 @@ impl Renderer {
                 half: d.half,
                 turn: Vec2::new(d.angle.cos(), d.angle.sin()),
                 method: match d.method {
-                    Method::Dtg => 0,
+                    Method::Dtg | Method::AllOver => 0,
                     Method::Dtf => 1,
                     Method::Screen => 2,
                     Method::Embroidery => 3,
@@ -839,8 +847,12 @@ impl View {
         let (low, high) = (low * vec3(s.x, s.y, s.x), high * vec3(s.x, s.y, s.x));
         let t = scene.unfold;
         let focus = panels.iter().find(|p| p.name == scene.focus).unwrap_or(&panels[0]);
-        let flat_centre = (focus.flat + (focus.uv_min + focus.uv_max) / 2.0) * s;
-        let flat_half = (focus.uv_max - focus.uv_min) / 2.0 * s * 1.06;
+        let all = scene.all_over();
+        let (lo, hi) = panels
+            .iter()
+            .filter(|p| all || std::ptr::eq(*p, focus))
+            .fold((Vec2::MAX, Vec2::MIN), |(a, b), p| (a.min(p.flat + p.uv_min), b.max(p.flat + p.uv_max)));
+        let (flat_centre, flat_half) = ((lo + hi) / 2.0 * s, (hi - lo) / 2.0 * s * 1.06);
 
         // Frame the widest the product gets as it turns, so it never jumps or clips.
         let tan = (FOV / 2.0).tan();

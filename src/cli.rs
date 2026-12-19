@@ -1,6 +1,7 @@
 //! The same engine without a window, for scripts and shops.
 
 use platen::export::{self, Want};
+use platen::products::Method;
 use platen::project::{Dye, Item, Project};
 use platen::render::Renderer;
 use platen::shelf::Shelf;
@@ -17,7 +18,7 @@ Platen: design merch, see it on real cloth, send it to print.
        [--mockups] [--prints] [--films] [--spec]   only these
        [--size PX] [--clear]               mockup size, and a transparent background
   platen mockup ART --out FILE.png         one picture of artwork on a product
-       [--product ID] [--color NAME|#RRGGBB] [--area NAME] [--size PX] [--clear]
+       [--product ID] [--color NAME|#RRGGBB] [--area NAME] [--all-over] [--size PX] [--clear]
   platen psd MOCKUP.psd ART --out FILE.png [--layer NAME]
                                            fill a Photoshop mockup's smart object (needs PhotoCraft)
   platen products                          list products, colours and print areas
@@ -147,7 +148,7 @@ fn export(args: &[String]) -> Result<i32, String> {
 }
 
 fn mockup(args: &[String]) -> Result<i32, String> {
-    let a = Args::parse(args, &["out", "product", "color", "area", "size"], &["clear"])?;
+    let a = Args::parse(args, &["out", "product", "color", "area", "size"], &["clear", "all-over"])?;
     let art = Path::new(a.take(0, "ART")?);
     let out = a.value("out").ok_or("Say where to save it with --out FILE.png")?;
     let id = a.value("product").unwrap_or("tee");
@@ -177,6 +178,12 @@ fn mockup(args: &[String]) -> Result<i32, String> {
     let known = shelf.get(&file)?;
     let aspect = known.image.height() as f32 / known.image.width() as f32;
     item.layers.push(item.place(&file, aspect, known.study.visible, area));
+    if a.has("all-over") {
+        if !product.methods.contains(&Method::AllOver) {
+            return Err(format!("A {} cannot be printed all over", product.name.to_lowercase()));
+        }
+        item.wrap(0, known.study.visible);
+    }
     let mut r = Renderer::headless()?;
     let camera = platen::render::Camera { yaw: area.yaw, pitch: area.pitch, ..Default::default() };
     let mut s = export::dressed(&mut r, &mut shelf, &item, &item.color, camera)?;

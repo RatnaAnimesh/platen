@@ -16,6 +16,8 @@ pub enum Method {
     Dtf,
     Screen,
     Embroidery,
+    /// The cloth is printed before it is sewn, garment colour and all, so nothing has to fit in a box.
+    AllOver,
     /// Dye or UV ink on a smooth blank: mugs, paper, vinyl.
     Print,
 }
@@ -36,6 +38,7 @@ impl Method {
             Method::Dtf => "DTF",
             Method::Screen => "Screen print",
             Method::Embroidery => "Embroidery",
+            Method::AllOver => "All-over",
             Method::Print => "Full colour",
         }
     }
@@ -46,6 +49,9 @@ impl Method {
             Method::Dtf => "A printed film, heat-pressed on. Crisp and bright on any fabric.",
             Method::Screen => "One stencil per ink. Best value for a run of one design.",
             Method::Embroidery => "Stitched thread. Bold shapes only.",
+            Method::AllOver => {
+                "Printed on white cloth before sewing, garment colour included. Runs over every seam; keep words away from them."
+            }
             Method::Print => "Full-colour print on a smooth surface.",
         }
     }
@@ -56,6 +62,7 @@ impl Method {
             Method::Dtf => Limits { line: 0.05, translucent: false, max_colors: None },
             Method::Screen => Limits { line: 0.035, translucent: false, max_colors: Some(6) },
             Method::Embroidery => Limits { line: 0.12, translucent: false, max_colors: Some(15) },
+            Method::AllOver => Limits { line: 0.05, translucent: true, max_colors: None },
             Method::Print => Limits { line: 0.02, translucent: true, max_colors: None },
         }
     }
@@ -218,7 +225,7 @@ const FRAMES: &[Swatch] =
 
 const VINYL: &[Swatch] = &[dye("White edge", 0xFAFAF8), dye("Black edge", 0x161617), dye("Holo grey", 0xC9CCD6)];
 
-const CLOTH: &[Method] = &[Method::Dtg, Method::Dtf, Method::Screen, Method::Embroidery];
+const CLOTH: &[Method] = &[Method::Dtg, Method::Dtf, Method::Screen, Method::Embroidery, Method::AllOver];
 const FULL: &[[f32; 2]] = &[inches(12.0, 16.0), inches(15.0, 18.0)];
 const SLEEVE: &[[f32; 2]] = &[inches(3.5, 3.5)];
 const LONG_SLEEVE: &[[f32; 2]] = &[inches(3.0, 14.0)];
@@ -325,7 +332,7 @@ pub static PRODUCTS: &[Product] = &[
         sizes: ONE_SIZE,
         base: 0,
         colors: CANVAS,
-        methods: &[Method::Dtf, Method::Screen, Method::Dtg, Method::Embroidery],
+        methods: &[Method::Dtf, Method::Screen, Method::Dtg, Method::Embroidery, Method::AllOver],
         dyed: &[],
         fixed: [255; 3],
     },

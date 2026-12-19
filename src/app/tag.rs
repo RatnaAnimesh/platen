@@ -11,7 +11,7 @@ use platen::export;
 use platen::link::{self, Editor, PHOTO, SITE, VECTOR};
 use platen::prep::Edges;
 use platen::products::Method;
-use platen::project::{Layer, presets};
+use platen::project::{Layer, WIDEST, presets};
 use platen::study::{self, Level};
 use std::path::Path;
 
@@ -241,19 +241,25 @@ impl App {
         ui.add_space(5.0);
         self.checks(ui, &mut l, &known.study);
         ui.add_space(8.0);
-        self.placing(ui, &mut l, known.study.visible);
+        let wrap = self.placing(ui, &mut l, known.study.visible);
         ui.add_space(8.0);
         self.printing(ui, &mut l);
         if l != layer {
             self.project.item_mut().layers[n] = l;
         }
+        if wrap {
+            self.project.item_mut().wrap(n, known.study.visible);
+            self.looks.clear(); // it may have gained a layer, and they are known by their number
+        }
     }
 
-    fn placing(&mut self, ui: &mut Ui, l: &mut Layer, seen: [f32; 4]) {
+    /// Returns whether to print it over the whole garment, which takes more than this layer.
+    fn placing(&mut self, ui: &mut Ui, l: &mut Layer, seen: [f32; 4]) -> bool {
         let look = self.look.on_tag();
         ui.label(RichText::new("Placement").font(strong(15.0)));
         let (area, item) = (self.area(), self.item().clone());
         let spots = presets(&item, area);
+        let mut wrap = false;
         if !spots.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -262,6 +268,9 @@ impl App {
                     if ui.add(Button::new(RichText::new(p.0).size(14.0))).clicked() {
                         l.go_to(seen, area.size(item.large), p);
                     }
+                }
+                if item.product().methods.contains(&Method::AllOver) {
+                    wrap = ui.add(Button::new(RichText::new("Whole garment").size(14.0))).clicked();
                 }
             });
         }
@@ -288,14 +297,14 @@ impl App {
         };
         ui.horizontal(|ui| {
             if let Some(w) = field(ui, "Width", drawn.x, 0.1) {
-                let k = w.clamp(0.5, 200.0) / drawn.x;
+                let k = w.clamp(0.5, WIDEST) / drawn.x;
                 let (mid, up) = (c - top, half.y);
                 l.width *= k;
                 l.align(seen, glam::vec2(mid.x, -(mid.y + up)));
             }
             if let Some(h) = field(ui, "Height", drawn.y, 0.1) {
                 let (mid, up) = (c - top, half.y);
-                l.width *= h.clamp(0.5, 200.0) / drawn.y;
+                l.width *= h.clamp(0.5, WIDEST) / drawn.y;
                 l.align(seen, glam::vec2(mid.x, -(mid.y + up)));
             }
         });
@@ -319,6 +328,7 @@ impl App {
                 (l.x, l.y) = (l.x + before.x - after.x, l.y - before.y + after.y);
             }
         });
+        wrap
     }
 
     fn printing(&mut self, ui: &mut Ui, l: &mut Layer) {
@@ -326,7 +336,9 @@ impl App {
         let product = self.product();
         ui.label(RichText::new("Printed with").font(strong(15.0)));
         if product.methods.len() > 1 {
-            let options: Vec<(Method, &str)> = product.methods.iter().map(|m| (*m, m.name())).collect();
+            let inside = self.area().inside;
+            let fits = |m: &&Method| **m != Method::AllOver || !inside;
+            let options: Vec<(Method, &str)> = product.methods.iter().filter(fits).map(|m| (*m, m.name())).collect();
             choose(ui, &look, &mut l.method, &options);
         }
         ui.label(small(&look, l.method.about()));
@@ -373,7 +385,7 @@ impl App {
             tick(ui, &look, &mut l.prep.blend, "Blend inks with dots")
                 .on_hover_text("Mixes neighbouring inks so that gradients survive");
         }
-        if product.is_cloth() && l.method != Method::Embroidery {
+        if product.is_cloth() && !matches!(l.method, Method::Embroidery | Method::AllOver) {
             tick(ui, &look, &mut l.prep.knockout, "Let the garment show through").on_hover_text(
                 "Leaves out ink wherever the art is the garment’s own colour. Softer to wear, and cheaper.",
             );
@@ -419,11 +431,13 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.add(egui::Label::new(&f.title).wrap());
                     ui.add(egui::Label::new(small(&look, &f.detail)).wrap());
-                    if let Some((name, fix)) = &f.fix
-                        && ui.add(Button::new(RichText::new(*name).size(14.0))).clicked()
-                    {
-                        study::repair(fix, seen, l, &item);
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, fix) in &f.fix {
+                            if ui.add(Button::new(RichText::new(*name).size(14.0))).clicked() {
+                                study::repair(fix, seen, l, &item);
+                            }
+                        }
+                    });
                 });
             });
         }
