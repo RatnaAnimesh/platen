@@ -1,12 +1,30 @@
-# Push a tag such as v0.2.0, matching the version in Cargo.toml, to publish a release.
+# Everything merged into main that changes the program is released, and installed copies update themselves to it.
+# The last number of the version counts up by itself. Change `version` in Cargo.toml for the others, as in 0.4.0.
 name: Release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [src/**, assets/**, packaging/**, build.rs, Cargo.toml, Cargo.lock, rust-toolchain.toml]
 permissions:
   contents: read
+concurrency: release
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: next
+        run: packaging/next-version.sh >> "$GITHUB_OUTPUT"
   build:
+    needs: version
+    env:
+      PLATEN_VERSION: ${{ needs.version.outputs.version }}
     strategy:
       matrix:
         include:
@@ -21,8 +39,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: The tag and Cargo.toml agree
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: ${{ matrix.run }}
@@ -40,6 +56,7 @@ jobs:
           esac
           $platen mockup ../assets/art/high-tide.svg --product hoodie --color Navy --out hoodie.png
           test -s hoodie.png
+          test "$($platen --version | tr -d '\r')" = "platen $PLATEN_VERSION"
           PLATEN_HOME=$PWD/home $platen --bench | tee bench.txt
           test -s bench.txt
       - uses: actions/upload-artifact@v7
@@ -51,7 +68,7 @@ jobs:
             dist/*.zip
           if-no-files-found: error
   publish:
-    needs: build
+    needs: [test, version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -62,6 +79,8 @@ jobs:
           path: files
           merge-multiple: true
       - run: cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" files/* --title "Platen ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+      - name: Publish, with the titles of the merged pull requests as what is new
+        run: gh release create "v$VERSION" files/* --target "$GITHUB_SHA" --title "Platen $VERSION" --generate-notes --notes "$(cat docs/release-notes.md)"
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}

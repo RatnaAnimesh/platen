@@ -128,6 +128,16 @@ Press **Export** and tick what you need. Everything goes to a new folder under `
 
 Platen shows nearest RGB colours. If an ink has to match exactly, agree on a Pantone number with your printer.
 
+## Updates
+
+Platen looks for a new version when it opens and once an hour after that. It installs what it finds by itself, and
+**Restart to update** appears at the top. Your work is saved as always, so you can press it at any moment, or ignore it: the
+next time you open Platen it is the new version. What changed is listed on the
+[releases page](https://github.com/RatnaAnimesh/platen/releases).
+
+For this, Platen must be in a folder you may change, such as Applications on a Mac. It does not update while it runs from the
+disk image it came in.
+
 ## Command line
 
 On macOS the command is inside the app; a link makes it available everywhere:

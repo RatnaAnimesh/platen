@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=11.0
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=${PLATEN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 app=dist/dmg/Platen.app/Contents
 rm -rf dist
 mkdir -p "$app/MacOS" "$app/Resources"
