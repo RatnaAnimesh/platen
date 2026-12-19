@@ -2,7 +2,7 @@
 
 use super::bars::{TAG, panel};
 use super::look::{self, Look, chip, choose, mark, small, solid, strong, tick, word};
-use super::{App, LinkState, View};
+use super::{App, LinkState, View, wheel};
 use eframe::egui::{
     self, Align, Button, Color32, CornerRadius, DragValue, FontId, Layout, Rect, RectAlign, RichText, Sense, Shape,
     Stroke, Ui, UiBuilder, pos2, vec2,
@@ -358,9 +358,9 @@ impl App {
                         &format!("{}. Press to change this ink.", look::hex(shown)),
                     );
                     panel(&r, RectAlign::BOTTOM_START, 230.0, |ui| {
-                        let mut c = look::rgb(shown);
-                        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
-                            l.prep.swaps.insert(i, [c.r(), c.g(), c.b()]);
+                        let mut c = shown;
+                        if wheel::wheel(ui, &look, &mut c) | wheel::code(ui, &mut c) {
+                            l.prep.swaps.insert(i, c);
                         }
                         if l.prep.swaps.contains_key(&i) && ui.button("Back to the original").clicked() {
                             l.prep.swaps.remove(&i);

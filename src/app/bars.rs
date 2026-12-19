@@ -1,7 +1,7 @@
 //! What stands around the garment: the project, the products, and where, which colour, what size.
 
 use super::look::{self, PAPERS, chip, choose, small, solid, strong, tick, word};
-use super::{App, Drag, View, home};
+use super::{App, Drag, View, home, wheel};
 use eframe::egui::{
     self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
     UiBuilder, pos2, vec2,
@@ -141,10 +141,10 @@ impl App {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.color_edit_button_srgb(&mut self.project.backdrop);
-                    ui.label(small(&look, "Your own colour"));
-                });
+                ui.add_space(2.0);
+                ui.label(small(&look, "Or mix your own"));
+                wheel::wheel(ui, &look.on_tag(), &mut self.project.backdrop);
+                wheel::code(ui, &mut self.project.backdrop);
             });
             if let Some((version, place)) = self.newer.clone() {
                 let r = word(ui, &look, "Restart to update", strong(14.5), true);
@@ -311,7 +311,9 @@ impl App {
             }
             let more = item.lineup.len().saturating_sub(fits.max(3));
             let text = if more > 0 { format!("+{more} more") } else { "Edit colours".into() };
-            let r = word(ui, &look, &text, FontId::proportional(14.5), false);
+            let mut r = word(ui, &look, &text, FontId::proportional(14.5), false);
+            // This word moves along when a colour is added. Its panel must not, least of all while you drag in it.
+            (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
             panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
         });
         if product.sizes.len() > 1 {
@@ -351,28 +353,55 @@ impl App {
                     self.toggle(dye);
                 }
             }
-            let own: Vec<Dye> = self
-                .item()
-                .lineup
-                .iter()
-                .filter(|d| !product.colors.iter().any(|c| Dye::from(c) == **d))
-                .cloned()
-                .collect();
+            let own: Vec<Dye> = self.item().lineup.iter().filter(|d| self.own(d)).cloned().collect();
             for d in own {
                 if chip(ui, &look, d.rgb, 30.0, true, &d.name).clicked() {
-                    self.toggle(d);
+                    self.project.item_mut().color = d;
                 }
             }
         });
+        ui.add_space(2.0);
+        let own = self.own(&self.item().color);
+        ui.label(small(&look, if own { "Mixing your own colour" } else { "Or mix your own" }));
+        let mut c = self.item().color.rgb;
+        let mut mixed = wheel::wheel(ui, &look, &mut c);
         ui.horizontal(|ui| {
-            let id = ui.scope_id().with("own");
-            let mut c = ui.data(|d| d.get_temp::<[u8; 3]>(id)).unwrap_or([0x7A, 0x9E, 0x9F]);
-            ui.color_edit_button_srgb(&mut c);
-            ui.data_mut(|d| d.insert_temp(id, c));
-            if ui.button("Add this colour").clicked() {
-                self.toggle(Dye { name: look::hex(c), rgb: c, heather: false });
+            mixed |= wheel::code(ui, &mut c);
+            if own && ui.button("Mix another").clicked() {
+                self.mix(wheel::turned(c, 0.12), true);
+            }
+            if own && ui.button("Remove").clicked() {
+                self.toggle(self.item().color.clone());
             }
         });
+        if mixed {
+            self.mix(c, false);
+        }
+    }
+
+    /// Whether a colour was mixed here, rather than picked from the product's own.
+    fn own(&self, dye: &Dye) -> bool {
+        !self.product().colors.iter().any(|c| Dye::from(c) == *dye)
+    }
+
+    /// Give the product a mixed colour, at once on screen. One mixed before changes, unless it is to be `another`.
+    fn mix(&mut self, rgb: [u8; 3], another: bool) {
+        let old = self.item().color.clone();
+        let change = self.own(&old) && !another;
+        // Artwork that depends on the garment's colour stays up while it is prepared for the new one.
+        let which = self.project.current;
+        let here = |k: &(usize, usize, [u8; 3])| k.0 == which && k.2 == old.rgb;
+        let up: Vec<_> = self.looks.iter().filter(|(k, _)| here(k)).map(|(k, v)| ((k.0, k.1, rgb), *v)).collect();
+        self.looks.retain(|k, _| !(change && here(k)));
+        self.looks.extend(up);
+        let dye = Dye { name: look::hex(rgb), rgb, heather: false };
+        let item = self.project.item_mut();
+        match item.lineup.iter().position(|d| change && *d == old) {
+            Some(i) => item.lineup[i] = dye.clone(),
+            None if item.lineup.contains(&dye) => {}
+            None => item.lineup.push(dye.clone()),
+        }
+        item.color = dye;
     }
 
     fn toggle(&mut self, dye: Dye) {
