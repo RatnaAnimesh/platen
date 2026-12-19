@@ -321,7 +321,7 @@ impl<R: BufRead, W: Write> Line<R, W> {
 pub enum Event {
     /// Unsaved changes will show as they happen.
     Linked,
-    /// The app was already running: changes show when saved.
+    /// Unsaved changes cannot be seen, as when the app was already running: changes show when saved.
     OnSave,
     /// An unsaved state of a file in the art folder.
     Draft {
@@ -343,6 +343,12 @@ pub struct Live {
 }
 
 impl Live {
+    /// Connected to nothing, for tests of the window.
+    #[doc(hidden)]
+    pub fn idle(editor: &'static Editor) -> Self {
+        Self { editor, open: mpsc::channel().0 }
+    }
+
     /// Open `file` (relative to the project folder `dir`) and report what happens to it.
     pub fn start(
         editor: &'static Editor,
@@ -480,8 +486,9 @@ fn watch<R: BufRead, W: Write>(
             && last == now
             && shown != now
         {
-            if let Ok(image) = draft(line, editor, temp, &d) {
-                tell(Event::Draft { file: d.file, image });
+            match draft(line, editor, temp, &d) {
+                Ok(image) => tell(Event::Draft { file: d.file, image }),
+                Err(_) => tell(Event::OnSave), // saving goes its own way and still shows
             }
             shown = now.clone();
         }
@@ -579,17 +586,26 @@ mod tests {
         std::thread::spawn(move || {
             let (mut to, _) = listener.accept().unwrap();
             let from = BufReader::new(to.try_clone().unwrap());
-            let mut polls = 0;
+            let (mut polls, mut saves) = (0, 0);
             for text in from.lines() {
                 let ask: Value = serde_json::from_str(&text.unwrap()).unwrap();
                 let result = match ask["method"].as_str().unwrap() {
                     "ui.inspect" => {
                         polls += 1;
-                        // Clean, then two strokes in quick succession, then a third, then saved.
-                        let (rev, dirty) =
-                            [(1, false), (2, true), (3, true), (3, true), (3, true), (4, true), (4, true), (4, false)]
-                                [(polls - 1).min(7)];
-                        if polls == 10 {
+                        // Clean, then two strokes in quick succession, then two more, then saved.
+                        let (rev, dirty) = [
+                            (1, false),
+                            (2, true),
+                            (3, true),
+                            (3, true),
+                            (3, true),
+                            (4, true),
+                            (4, true),
+                            (5, true),
+                            (5, true),
+                            (5, false),
+                        ][(polls - 1).min(9)];
+                        if polls == 12 {
                             return;
                         }
                         json!({"session": {"active": 1, "documents": [
@@ -597,6 +613,11 @@ mod tests {
                             {"index": 1, "path": "a.pcraft", "revision": rev, "dirty": dirty}]}})
                     }
                     "app.save" => {
+                        saves += 1;
+                        if saves == 2 {
+                            writeln!(to, "{}", json!({"id": ask["id"], "ok": false, "error": "no"})).unwrap();
+                            continue;
+                        }
                         RgbaImage::from_pixel(2, 2, Rgba([7, 8, 9, 255]))
                             .save(out.join(ask["params"]["path"].as_str().unwrap()))
                             .unwrap();
@@ -617,11 +638,13 @@ mod tests {
                     format!("draft {file} {}", image.get_pixel(0, 0)[0])
                 }
                 Event::Settled { file } => format!("settled {file}"),
+                Event::OnSave => "no picture".into(),
                 _ => "other".into(),
             });
         })
         .unwrap();
-        assert_eq!(*seen.lock().unwrap(), ["draft art/a.pcraft 7", "draft art/a.pcraft 7", "settled art/a.pcraft"]);
+        let draft = "draft art/a.pcraft 7";
+        assert_eq!(*seen.lock().unwrap(), [draft, "no picture", draft, "settled art/a.pcraft"]);
         assert!(!root.join("draft-3.png").exists(), "drafts are cleaned up");
     }
 

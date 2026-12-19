@@ -15,6 +15,8 @@ and the unsaved drawing is already on the shirt.
 - **Shows your design on real garments.** The T-shirt, long sleeve, sweatshirt, hoodie and tote were cut from
   patterns and sewn in a cloth simulation, so a print wrinkles with the fabric and 30 cm on screen is 30 cm of
   cloth. There is also a cap, a mug, a framed poster and a die-cut sticker.
+- **Prints the whole garment.** One button takes a design past the print area and over everything: sleeves, cuffs,
+  hood, pocket and back, carrying on across the seams. It exports every piece of cloth, ready to cut.
 - **Follows your editor live.** Press “Edit in VectorCraft” and every change you make there appears on the
   garment, before you save.
 - **Tells you what would go wrong.** Low resolution, lines too thin to print, faint edges that would turn into
@@ -25,6 +27,8 @@ and the unsaved drawing is already on the shirt.
   design is hard to see. Sizes are drawn to one scale, because a print does not grow with the shirt.
 - **Exports what a print shop asks for.** Mockups up to 4000 px, transparent 300 DPI print files at true size,
   screen-print films with a white underbase and registration marks, and a spec sheet with placements and inks.
+
+![One design covering a whole T-shirt, hoodie, long sleeve, tote bag and sweatshirt, running across their seams](docs/images/allover.jpg)
 
 | Every colour you sell | What to fix before printing |
 | --- | --- |
@@ -82,6 +86,10 @@ platen export my-project --out dist
 
 ```bash
 platen mockup logo.svg --product hoodie --color Navy --out hoodie.png
+```
+
+```bash
+platen mockup pattern.png --product hoodie --all-over --out hoodie.png
 ```
 
 `check` exits with an error if anything would ruin a print. `platen help` lists the rest.

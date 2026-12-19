@@ -198,7 +198,7 @@ impl App {
         }
 
         let state = self.links.get(editor.name).map(|l| l.1);
-        let draft = self.art.get(&layer.file).is_some_and(|s| s.draft);
+        let draft = self.art.get(&layer.file).is_some_and(|s| s.draft.is_some());
         let here = self.has(editor);
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());

@@ -6,6 +6,7 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | --- | --- |
 | [`src/products.rs`](../src/products.rs) | Products, sizes, colours, print areas, and what each print method can hold |
 | [`src/mesh.rs`](../src/mesh.rs) | The garment format: a 3D surface whose texture coordinates are centimetres on the sewing pattern |
+| [`src/seams.rs`](../src/seams.rs) | Laying the pieces of a garment against each other, so that a design can cross the seams |
 | [`src/project.rs`](../src/project.rs) | The saved project, placements, undo |
 | [`src/art.rs`](../src/art.rs), [`src/shelf.rs`](../src/shelf.rs) | Reading and resizing artwork, in linear light; remembering what has been opened |
 | [`src/study.rs`](../src/study.rs) | Looking at artwork once, then answering “will this print?” instantly |
@@ -30,6 +31,15 @@ however the cloth falls, and the Flat view is only the same mesh moved back to w
 ```bash
 cargo run --release --example sew tee --preview /tmp/tee
 ```
+
+### Printing over the seams
+
+The pattern has no left sleeve next to the chest: the pieces lie apart, each with its own coordinates. An all-over design
+needs them side by side. Seams are not stored in the garment, but they can be seen in it: where two pieces are sewn, their
+edges share the same places in 3D. Platen walks from the front (or back) to its neighbours and on to theirs, and for every
+pair finds the turn and shift that best brings the two sides of the seam together on the flat pattern. Pieces are never
+stretched, since cloth is not, so a centimetre stays a centimetre. Where no rigid move can match, as with a collar, the best one
+is used. Sleeves, cuffs, hood and waistband are shared between front and back along the middle.
 
 ### Adding a garment
 
@@ -76,15 +86,16 @@ cargo test
 
 The tests open the real window without a screen, then click, drag, drop files and export through it. They need a graphics
 adapter; on Linux a software one will do (`mesa-vulkan-drivers`). They run one at a time, because Linux’s Vulkan loader can
-crash when one test closes its driver while another opens one. Three more are skipped unless asked for:
+crash when one test closes its driver while another opens one. Some are skipped unless asked for:
 
 ```bash
-EDITOR=vector DIR=/path/to/project FILE=art/logo.svg cargo test --test live -- --ignored --nocapture
+EDITOR=vector SHOT=/path/to/pictures cargo test --bin platen real_editor -- --ignored
 ```
 
-opens the real editor and follows it. The other two draw the pictures in this documentation; see the comments above `shot` and
+presses the button that opens the real editor, then waits for you to change something, save and quit. `EDITOR=photo` does the
+same for PhotoCraft. `shot` and `film` draw the pictures in this documentation; see the comments above `shot` and
 `film` in [`src/app/tests.rs`](../src/app/tests.rs).
 
 ## Releasing
 
-Change `version` in `Cargo.toml`, update `docs/release-notes.md`, and push a tag such as `v0.2.0`. GitHub builds, packs and publishes it.
+Change `version` in `Cargo.toml`, update `docs/release-notes.md`, and push a tag such as `v0.2.1`. GitHub builds, packs and publishes it.

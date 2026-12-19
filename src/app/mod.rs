@@ -85,7 +85,7 @@ impl Start {
         early.dedup();
         for file in early.clone() {
             let path = art_path(&dir, &file);
-            post.later(move || Msg::Art { file, draft: false, art: read(path.as_deref()) });
+            post.later(move || Msg::Art { file, draft: None, art: read(path.as_deref()) });
         }
         Self { dir, project, art: None, settings, bench: None, early, post, rx }
     }
@@ -102,7 +102,8 @@ fn read(path: Option<&Path>) -> Result<Art, String> {
 enum Msg {
     Art {
         file: String,
-        draft: bool,
+        /// The number of a picture of unsaved work; none for what the file says.
+        draft: Option<u64>,
         art: Result<Art, String>,
     },
     Texture {
@@ -156,8 +157,9 @@ struct Slot {
     art: Option<Arc<Art>>,
     thumb: Option<TextureHandle>,
     error: Option<String>,
-    /// Showing unsaved work from an editor, which outranks the file.
-    draft: bool,
+    /// Unsaved work from an editor, which outranks the file: the number of the picture showing, 0 while the first is on
+    /// its way. Pictures are made on other threads, so one can arrive after its work was saved, dropped or overtaken.
+    draft: Option<u64>,
     loading: bool,
     again: bool,
 }
@@ -490,7 +492,7 @@ impl App {
             }
         }
         let last = item.layers.len() - 1;
-        self.took(file, art, false);
+        self.took(file, art, None);
         if i == self.project.current {
             self.select(Some(spot.replace.unwrap_or(last)));
             if self.view == View::Worn && spot.at.is_none() {
@@ -500,7 +502,7 @@ impl App {
     }
 
     /// Artwork has been read: keep it, with a small picture for the tag.
-    fn took(&mut self, file: String, art: Art, draft: bool) {
+    fn took(&mut self, file: String, art: Art, draft: Option<u64>) {
         let small = platen::art::fit(&art.image, 420);
         let size = [small.width() as usize, small.height() as usize];
         let picture = egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw());
@@ -524,7 +526,7 @@ impl App {
         let file = file.to_string();
         self.post.later(move || {
             std::thread::sleep(Duration::from_millis(wait));
-            Msg::Art { file, draft: false, art: read(path.as_deref()) }
+            Msg::Art { file, draft: None, art: read(path.as_deref()) }
         });
     }
 
@@ -661,21 +663,29 @@ impl App {
                 }
             }
             Event::OnSave => {
-                if let Some(l) = self.links.get_mut(name) {
-                    l.1 = LinkState::OnSave;
+                let Some(l) = self.links.get_mut(name) else { return };
+                match std::mem::replace(&mut l.1, LinkState::OnSave) {
+                    LinkState::Opening => {
+                        self.say(format!("{name} was already open, so changes show here each time you save."), None);
+                    }
+                    LinkState::Live => self.say(format!("Changes from {name} now show here when you save."), None),
+                    LinkState::OnSave => {}
                 }
-                self.say(format!("{name} was already open, so changes show here each time you save."), None);
             }
             Event::Draft { file, image } => {
+                let Some(l) = self.links.get_mut(name) else { return };
+                l.1 = LinkState::Live;
+                self.art.entry(file.clone()).or_default().draft.get_or_insert(0);
                 static DRAFTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let stamp = DRAFTS.fetch_add(1, Ordering::Relaxed);
                 let vector = link::is_vector(Path::new(&file));
-                self.post.later(move || Msg::Art { file, draft: true, art: Ok(Art::new(image, vector, stamp)) });
+                self.post.later(move || Msg::Art { file, draft: Some(stamp), art: Ok(Art::new(image, vector, stamp)) });
             }
             Event::Settled { file } => self.settle(&file),
             Event::Closed => {
                 self.links.remove(name);
-                let drafts: Vec<String> = self.art.iter().filter(|(_, s)| s.draft).map(|(f, _)| f.clone()).collect();
+                let drafts: Vec<String> =
+                    self.art.iter().filter(|(_, s)| s.draft.is_some()).map(|(f, _)| f.clone()).collect();
                 for f in drafts.iter().filter(|f| link::editor_for(Path::new(f)).name == name) {
                     self.settle(f);
                 }
@@ -686,7 +696,7 @@ impl App {
 
     fn settle(&mut self, file: &str) {
         if let Some(s) = self.art.get_mut(file) {
-            s.draft = false;
+            s.draft = None;
         }
         self.load(file);
     }
@@ -790,12 +800,15 @@ impl App {
             match m {
                 Msg::Art { file, draft, art } => {
                     let slot = self.art.entry(file.clone()).or_default();
-                    let again = if draft { false } else { std::mem::take(&mut slot.again) };
-                    if !draft {
+                    let again = draft.is_none() && std::mem::take(&mut slot.again);
+                    if draft.is_none() {
                         slot.loading = false;
                     }
-                    // A file read that finishes late must not hide newer unsaved work.
-                    if draft || !slot.draft {
+                    let wanted = match (draft, slot.draft) {
+                        (Some(new), Some(showing)) => new > showing,
+                        (new, showing) => new == showing, // the file, and no unsaved work to outrank it
+                    };
+                    if wanted {
                         match art {
                             Ok(a) => self.took(file.clone(), a, draft),
                             Err(e) => slot.error = Some(e),
@@ -824,7 +837,7 @@ impl App {
                 Msg::Changed(file) => {
                     let stale = self.art.get(&file).is_some_and(|s| {
                         let now = art_path(&self.dir, &file).map(|p| shelf::stamp(&p));
-                        !s.draft && s.art.as_ref().map(|a| a.stamp) != now
+                        s.draft.is_none() && s.art.as_ref().map(|a| a.stamp) != now
                     });
                     if stale {
                         self.load(&file);

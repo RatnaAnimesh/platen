@@ -232,18 +232,31 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
     let shown = |a: &App| a.known(SAMPLE.0).unwrap().image.get_pixel(50, 50).0[0];
     let tell = |d: &Desk, e: Event| d.ui.state().post.send(Msg::Link(name, e));
     let clean = d.ui.state().known(SAMPLE.0).unwrap().stamp;
+    d.ui.state_mut().links.insert(name, (link::Live::idle(&link::VECTOR), LinkState::Live));
 
     tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(200) });
     d.until("the draft is on the shirt", |a| shown(a) == 200);
     tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(210) });
     d.until("the next one replaces it", |a| shown(a) == 210);
+    // The editor could not hand over a picture: the tag says so, until one comes through again.
+    tell(&d, Event::OnSave);
+    d.until("it says so", |a| a.links[name].1 == LinkState::OnSave && a.toast.is_some());
+    tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(220) });
+    d.until("it is live again", |a| a.links[name].1 == LinkState::Live && shown(a) == 220);
     // Something else touches the file: the newer, unsaved work stays up.
     d.ui.state().post.send(Msg::Changed(SAMPLE.0.into()));
     d.ui.run_steps(40);
-    assert_eq!(shown(d.ui.state()), 210);
-    // Closed without saving: back to what the file says.
+    assert_eq!(shown(d.ui.state()), 220);
+    // Closed without saving, with another picture still being made: back to what the file says, for good.
+    tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(230) });
     tell(&d, Event::Closed);
-    d.until("the file is back", |a| a.known(SAMPLE.0).unwrap().stamp == clean && !a.art[SAMPLE.0].draft);
+    let back = |a: &App| a.known(SAMPLE.0).unwrap().stamp == clean && a.art[SAMPLE.0].draft.is_none();
+    d.until("the file is back", back);
+    for _ in 0..40 {
+        d.ui.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(back(d.ui.state()), "a late picture does not bring the unsaved work back");
 }
 
 #[test]
@@ -380,6 +393,45 @@ impl egui::DroppedFile for File {
 
 fn dropped(path: &Path) -> egui::DroppedFileHandle {
     Arc::new(File(path.into()))
+}
+
+/// `EDITOR=photo|vector SHOT=dir cargo test --bin platen real_editor -- --ignored` presses the button that opens the
+/// editor, then waits for whoever is at it to change something and save. Draws the window at each step.
+/// `EDITOR_APP` names another copy of the editor.
+#[test]
+#[ignore = "opens PhotoCraft or VectorCraft on screen"]
+fn the_buttons_open_a_real_editor() {
+    let photo = std::env::var("EDITOR").expect("EDITOR=photo|vector") == "photo";
+    let out = PathBuf::from(std::env::var("SHOT").expect("SHOT=dir"));
+    if let Some(app) = std::env::var_os("EDITOR_APP") {
+        (if photo { &link::PHOTO } else { &link::VECTOR }).set_home(Path::new(&app));
+    }
+    let mut d = Desk::new("real");
+    let name = if photo {
+        d.press("Painting and photos in PhotoCraft");
+        link::PHOTO.name
+    } else {
+        d.press("Edit high-tide");
+        d.press("Whole garment");
+        d.press("Edit in VectorCraft");
+        link::VECTOR.name
+    };
+    let picture = |d: &mut Desk, n: &str| {
+        for _ in 0..60 {
+            d.ui.step();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        d.ui.render().unwrap().save(out.join(format!("{name} {n}.png"))).unwrap();
+    };
+    d.until("the editor is linked", |a| a.links.get(name).is_some_and(|l| l.1 == LinkState::Live));
+    picture(&mut d, "1 linked");
+    d.until("unsaved work shows", |a| a.art.values().any(|s| s.draft > Some(0)));
+    picture(&mut d, "2 drawing");
+    d.until("it is saved", |a| a.art.values().all(|s| s.draft.is_none() && !s.loading));
+    picture(&mut d, "3 saved");
+    assert!(d.ui.state().links.contains_key(name), "it was saved, not just closed");
+    d.until("the editor is closed", |a| !a.links.contains_key(name));
+    assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad));
 }
 
 /// `SHOT=file.png cargo test --bin platen shot -- --ignored` draws the window to a file.

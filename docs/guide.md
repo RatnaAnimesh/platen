@@ -41,6 +41,19 @@ On the product:
 | Switch view | Cmd 1 to Cmd 4 |
 | Open a project, export | Cmd O, Cmd E |
 
+### Covering the whole garment
+
+Press **Whole garment** in the tag, or choose **All-over** under “Printed with”. The design leaves the print area and
+covers the T-shirt, long sleeve, sweatshirt, hoodie or tote bag on both sides, sized to cover the largest size it comes in.
+From there, drag and resize it like any other artwork, on any part of the garment. The front and the back are separate
+pieces of artwork, so each can have its own picture.
+
+The design carries on across the seams wherever the cloth allows. A few places cannot line up, on screen or in a
+factory: a collar is a straight strip sewn to a curve, and gathered cuffs and hems are shorter than the cloth above them.
+Keep words and faces away from seams, because pieces can shift by a few centimetres when they are sewn.
+
+Caps cannot be printed this way. Mugs, posters and stickers print to the edge already.
+
 The tag on the right has exact numbers for all of it. Width and height are those of the ink, without empty margins in
 the file. “Below the collar” is measured from the collar seam, the way print shops do it. Press the project’s name
 to change between centimetres and inches.
@@ -56,6 +69,8 @@ last saved version.
 
 **Shapes and lettering in VectorCraft** and **Painting and photos in PhotoCraft** start a blank page
 exactly the size of the print area you are looking at, and put it on the product.
+
+The editors can be opened together, and Platen follows both.
 
 If the editor was already open when you pressed Edit, Platen leaves it alone and follows your saves instead. Quit the
 editor and press Edit again for the live view.
@@ -75,6 +90,7 @@ The choice of method changes how the print looks on screen, and which problems P
 | DTF | Full colour on any fabric and colour | 0.5 mm |
 | Screen print | Larger runs of one design, few inks | 0.35 mm |
 | Embroidery | Caps and chest logos, bold shapes | 1.2 mm |
+| All-over | The whole garment, garment colour included | 0.5 mm |
 
 - **Inks** (screen print): Platen picks the fewest that keep the design looking right. Press an ink to change its colour.
   “Blend inks with dots” mixes neighbouring inks, so gradients survive.
@@ -101,6 +117,10 @@ Press **Export** and tick what you need. Everything goes to a new folder under `
 - **Print files**: transparent PNGs at the true size of the print area, 300 DPI. This is what Printful,
   Printify, Gelato and most shops ask for. For Merch by Amazon (4500 × 5400 px), tick “Printer takes oversize
   prints” on a T-shirt first.
+- **Print files for all-over designs**: one PNG for each piece of cloth, 150 DPI, with the garment colour filled in and
+  1.5 cm extra all round for cutting. Pieces differ by size, so Platen exports the size you are looking at and puts it in
+  the file name; switch size and export again for the next. They are for a shop that cuts and sews from Platen’s
+  patterns. Print-on-demand services have templates of their own: use the mockups here and place the artwork on their template.
 - **Screen-print films**: a PDF with one page per ink in solid black at true size, with registration marks, and a white
   underbase for dark shirts. Print it at 100%.
 - **Spec sheet**: a PDF for the shop with sizes, distances and inks.
@@ -124,7 +144,8 @@ On Windows, PowerShell does not wait for windowed programs. Add `| Out-Default` 
 
 - **The window is empty or will not open.** Platen needs working graphics drivers. Run `platen` in a terminal to see
   the reason.
-- **“Changes show here when you save.”** The editor was already open. See above.
+- **“Changes show here when you save.”** The editor was already open (see above), or it could not hand over a picture of
+  the unsaved document. Nothing is lost: save, and the product updates.
 - **A file is missing.** The last good picture stays on the product. Put the file back in `art` and it reconnects.
 - **The lettering looks different.** The file uses live text in a font this computer lacks. Platen names the font. Turn
   the text into outlines in your editor; print shops ask for that anyway.
