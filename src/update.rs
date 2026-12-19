@@ -66,7 +66,10 @@ pub fn update_from(releases: &str, have: &str, place: &Path) -> Result<Option<St
     } else {
         Ok(None)
     };
-    let _ = std::fs::remove_dir_all(&stage); // Windows keeps the old program until it is closed; see `clear`
+    // Should even putting the old program back have failed, it is still in there. Windows keeps it until it is closed.
+    if place.exists() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
     done
 }
 
@@ -131,7 +134,7 @@ fn install(archive: &Path, sum: &str, new: &str, stage: &Path, place: &Path) -> 
 /// Remove what an earlier update left: one that was cut short, or on Windows the program it replaced.
 fn clear(stage: &Path) {
     let age = std::fs::metadata(stage).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if age.is_some_and(|a| a > Duration::from_secs(900)) {
+    if age.is_some_and(|a| a > Duration::from_secs(3000)) {
         detach(stage);
         let _ = std::fs::remove_dir_all(stage);
     }
