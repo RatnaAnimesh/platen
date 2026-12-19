@@ -325,6 +325,7 @@ pub fn scene(item: &Item, camera: Camera, look: impl Fn(&Layer) -> Option<u64>) 
         backdrop: None,
         guides: None,
         cut: None,
+        window: crate::render::FULL,
     }
 }
 

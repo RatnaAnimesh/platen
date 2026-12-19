@@ -19,6 +19,7 @@ fn scene(id: &str) -> Scene {
         backdrop: Some([226, 224, 219]),
         guides: None,
         cut: None,
+        window: platen::render::FULL,
     }
 }
 
@@ -140,4 +141,35 @@ fn clicking_the_cloth_finds_the_pattern() {
     let (panel, at) = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
     assert_eq!(panel, "front");
     assert!(at.distance(vec2(0.0, 38.0)) < 0.5, "{at}");
+}
+
+#[test]
+fn clicks_and_outlines_agree_wherever_the_product_stands() {
+    let mut r = Renderer::headless().unwrap();
+    let mut s = scene("tee");
+    for (window, size, yaw, unfold) in
+        [([0.0, 0.0, 1.0, 1.0], 3, 0.0, 0.0), ([0.15, 0.1, 0.7, 0.85], 6, 0.4, 0.0), ([0.0, 0.2, 0.6, 1.0], 0, 0.0, 1.0)]
+    {
+        (s.window, s.size, s.camera.yaw, s.unfold) = (window, size, yaw, unfold);
+        for (x, y) in [(0.0, 40.0), (8.0, 52.0), (-10.0, 30.0)] {
+            let want = vec2(x, y);
+            let at = r.locate(&s, 1.6, "front", want).expect("the front faces us");
+            assert!(at.x > window[0] && at.x < window[2] && at.y > window[1] && at.y < window[3], "{at} in {window:?}");
+            let (panel, got) = r.pick(&s, 1.6, at).unwrap();
+            assert!(panel == "front" && got.distance(want) < 0.1, "{panel} {got}, wanted {want}");
+        }
+    }
+    (s.camera.yaw, s.unfold) = (0.0, 0.0);
+    assert!(r.locate(&s, 1.0, "back", vec2(0.0, 40.0)).is_none(), "the back is behind");
+}
+
+#[test]
+fn the_product_moves_with_its_window_and_the_backdrop_does_not() {
+    let mut r = Renderer::headless().unwrap();
+    let mut s = scene("tee");
+    (s.backdrop, s.color) = (Some([200, 210, 220]), [20, 20, 20]);
+    s.window = [0.5, 0.0, 1.0, 1.0];
+    let img = r.image(&s, 800, 400).unwrap();
+    assert!(img.get_pixel(600, 200)[0] < 90, "shirt on the right");
+    assert!(img.get_pixel(60, 60)[0] > 150 && img.get_pixel(60, 60)[3] == 255, "paper on the left");
 }

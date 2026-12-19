@@ -4,7 +4,7 @@ use crate::mesh::{Material, Vertex};
 use crate::products::{Method, Product};
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view::look_to_mat4};
-use glam::{Mat4, Vec2, Vec3, Vec4, vec3};
+use glam::{vec2, vec4, Mat4, Vec2, Vec3, Vec4, vec3};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
@@ -52,7 +52,7 @@ struct Piece {
 }
 
 /// One artwork on one panel, all lengths in pattern centimetres.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Decal {
     pub art: u64,
     pub panel: &'static str,
@@ -81,7 +81,7 @@ impl Default for Camera {
 }
 
 /// The printable rectangle, and the selected artwork's outline, drawn on the cloth.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Guides {
     pub panel: &'static str,
     pub area: (Vec2, Vec2),
@@ -107,6 +107,23 @@ pub struct Scene {
     pub guides: Option<Guides>,
     /// Outline texture for die-cut products.
     pub cut: Option<u64>,
+    /// The part of the picture to centre the product in: left, top, right, bottom, 0..1.
+    /// The backdrop always fills the whole picture.
+    pub window: [f32; 4],
+}
+
+/// The whole picture.
+pub const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+impl PartialEq for Scene {
+    fn eq(&self, o: &Self) -> bool {
+        self.product.id == o.product.id
+            && (self.size, self.color, self.heather, self.focus, self.backdrop, self.cut)
+                == (o.size, o.color, o.heather, o.focus, o.backdrop, o.cut)
+            && (self.camera, self.unfold, self.window) == (o.camera, o.unfold, o.window)
+            && self.decals == o.decals
+            && self.guides == o.guides
+    }
 }
 
 /// An image with its mipmaps: RGBA, premultiplied in linear light, stored as sRGB bytes.
@@ -399,6 +416,12 @@ impl Renderer {
     }
 
     pub fn canvas(&self, width: u32, height: u32) -> Canvas {
+        self.canvas_beside(width, height, None)
+    }
+
+    /// A canvas that shares its working memory with another of the same size. Only finished
+    /// pictures are kept, so a page of thumbnails costs little more than one.
+    pub fn canvas_beside(&self, width: u32, height: u32, other: Option<&Canvas>) -> Canvas {
         let (width, height) = (width.clamp(1, self.max_texture()), height.clamp(1, self.max_texture()));
         let make = |format, sample_count, usage, view_formats: &[_]| {
             self.device.create_texture(&wgpu::TextureDescriptor {
@@ -413,13 +436,16 @@ impl Renderer {
             })
         };
         use wgpu::TextureUsages as U;
-        Canvas {
-            width,
-            height,
-            texture: make(COLOR, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC, &[COLOR_RAW]),
-            msaa: make(COLOR, SAMPLES, U::RENDER_ATTACHMENT, &[]).create_view(&Default::default()),
-            depth: make(DEPTH, SAMPLES, U::RENDER_ATTACHMENT, &[]).create_view(&Default::default()),
-        }
+        // Never read back, so a tile-based GPU need not store them at all.
+        let scratch = |format| {
+            make(format, SAMPLES, U::RENDER_ATTACHMENT | U::TRANSIENT_ATTACHMENT, &[]).create_view(&Default::default())
+        };
+        let (msaa, depth) = match other.filter(|o| (o.width, o.height) == (width, height)) {
+            Some(o) => (o.msaa.clone(), o.depth.clone()),
+            None => (scratch(COLOR), scratch(DEPTH)),
+        };
+        let texture = make(COLOR, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC, &[COLOR_RAW]);
+        Canvas { width, height, texture, msaa, depth }
     }
 
     fn model(&mut self, product: &'static Product) -> &Model {
@@ -665,6 +691,26 @@ impl Renderer {
         let s = vec3(scale.x, scale.y, scale.x);
         mesh.raycast(o / s, d / s).map(|(i, uv, _)| (mesh.panels[i].name.clone(), uv * scale))
     }
+
+    /// The reverse of `pick`: where a point of a panel appears in the picture, if it faces us.
+    pub fn locate(&self, scene: &Scene, aspect: f32, panel: &str, at: Vec2) -> Option<Vec2> {
+        let mesh = scene.product.mesh();
+        let view = View::new(scene, &mesh.panels, mesh.bounds(), aspect);
+        let scale = scene.product.scale(scene.size);
+        let p = mesh.panel(panel)?;
+        let world = if scene.unfold > 0.5 {
+            (at + p.flat * scale - view.flat_centre).extend(0.0)
+        } else {
+            let (pos, normal) = mesh.at(p, at / scale)?;
+            let world = view.model.transform_point3(pos * vec3(scale.x, scale.y, scale.x));
+            if view.model.transform_vector3(normal).dot(view.eye - world) <= 0.0 {
+                return None;
+            }
+            world
+        };
+        let ndc = view.view_proj.project_point3(world);
+        Some(vec2((ndc.x + 1.0) / 2.0, (1.0 - ndc.y) / 2.0))
+    }
 }
 
 /// Device settings shared by the window and headless use.
@@ -731,6 +777,8 @@ struct View {
     model: Mat4,
     eye: Vec3,
     axes: [Vec3; 3],
+    /// Where the middle of the picture looks, and how far its edges reach to either side.
+    ahead: Vec3,
     extent: Vec2,
     radius: f32,
     low: Vec3,
@@ -739,6 +787,9 @@ struct View {
 
 impl View {
     fn new(scene: &Scene, panels: &[crate::mesh::Panel], (low, high): (Vec3, Vec3), aspect: f32) -> Self {
+        let [x0, y0, x1, y1] = scene.window;
+        let (part, off) = (Vec2::new(x1 - x0, y1 - y0), Vec2::new(x0 + x1 - 1.0, 1.0 - y0 - y1));
+        let aspect = aspect * part.x / part.y;
         let s = scene.product.scale(scene.size);
         let (low, high) = (low * vec3(s.x, s.y, s.x), high * vec3(s.x, s.y, s.x));
         let t = scene.unfold;
@@ -761,12 +812,15 @@ impl View {
         let radius = low.abs().max(high.abs()).length();
         let near = (distance - radius * 3.0).max(1.0);
         let lens = proj::perspective(FOV, aspect, near, distance + radius * 6.0);
+        let place = Mat4::from_cols(Vec4::X * part.x, Vec4::Y * part.y, Vec4::Z, vec4(off.x, off.y, 0.0, 1.0));
+        let extent = Vec2::new(tan * aspect, tan) / part;
         Self {
-            view_proj: lens * look_to_mat4(eye, axes[2], axes[1]),
+            view_proj: place * lens * look_to_mat4(eye, axes[2], axes[1]),
             model: Mat4::from_rotation_y(scene.camera.yaw * (1.0 - t)),
             eye,
             axes,
-            extent: Vec2::new(tan * aspect, tan),
+            ahead: axes[2] - axes[0] * off.x * extent.x - axes[1] * off.y * extent.y,
+            extent,
             radius,
             low,
             flat_centre,
@@ -775,7 +829,7 @@ impl View {
 
     fn ray(&self, at: Vec2) -> (Vec3, Vec3) {
         let ndc = Vec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0) * self.extent;
-        (self.eye, (self.axes[2] + self.axes[0] * ndc.x + self.axes[1] * ndc.y).normalize())
+        (self.eye, (self.ahead + self.axes[0] * ndc.x + self.axes[1] * ndc.y).normalize())
     }
 
     fn globals(&self, scene: &Scene) -> Globals {
@@ -796,7 +850,7 @@ impl View {
             fold: Vec4::new(scene.unfold, 0.085, self.low.y - 0.05, 0.0),
             right: self.axes[0].extend(self.extent.x),
             up: self.axes[1].extend(self.extent.y),
-            ahead: self.axes[2].extend(0.0),
+            ahead: self.ahead.extend(0.0),
         }
     }
 }

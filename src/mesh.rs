@@ -209,6 +209,20 @@ impl Mesh {
     }
 
     /// The nearest surface point a ray meets: panel index, pattern position and distance.
+    /// Draped position and normal at a point of a flat pattern piece.
+    pub fn at(&self, panel: &Panel, uv: Vec2) -> Option<(Vec3, Vec3)> {
+        self.indices[panel.indices.start as usize..panel.indices.end as usize].chunks_exact(3).find_map(|tri| {
+            let [a, b, c] = [0, 1, 2].map(|i| self.vertices[tri[i] as usize]);
+            let (e1, e2, d) = (b.uv - a.uv, c.uv - a.uv, uv - a.uv);
+            let det = e1.perp_dot(e2);
+            let (u, v) = (d.perp_dot(e2) / det, e1.perp_dot(d) / det);
+            (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0002).then(|| {
+                let w = 1.0 - u - v;
+                (a.pos * w + b.pos * u + c.pos * v, (a.normal * w + b.normal * u + c.normal * v).normalize_or_zero())
+            })
+        })
+    }
+
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(usize, Vec2, f32)> {
         let mut best: Option<(usize, Vec2, f32)> = None;
         for (pi, panel) in self.panels.iter().enumerate() {
