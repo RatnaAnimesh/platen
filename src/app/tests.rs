@@ -260,6 +260,54 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
 }
 
 #[test]
+fn a_garment_colour_is_mixed_on_the_wheel_and_shows_at_once() {
+    let mut d = Desk::new("wheel");
+    let stock = d.ui.state().item().lineup.clone();
+    d.press("Edit colours");
+    let hold = |d: &mut Desk, label: &str, at: egui::Vec2| {
+        let r = d.button(label).rect();
+        let to = r.center() + at * r.size() / 2.0;
+        d.ui.hover_at(to);
+        d.ui.run_steps(2);
+        d.ui.drag_at(to);
+        d.ui.run_steps(3);
+        to
+    };
+    // Three o'clock on the ring is a quarter of the way from red: a yellow green.
+    let at = hold(&mut d, "Hue", egui::vec2(0.9, 0.0));
+    let a = d.ui.state();
+    let [r, g, b] = a.item().color.rgb;
+    assert!(g > r && r > b, "the shirt changes while the button is still down: {r} {g} {b}");
+    assert_eq!(a.stage.as_ref().unwrap().drawn.as_ref().unwrap().color, [r, g, b], "and so does its picture");
+    assert!(!a.stage.as_ref().unwrap().drawn.as_ref().unwrap().decals.is_empty(), "with the artwork still on it");
+    assert_eq!(a.item().lineup.len(), stock.len() + 1);
+    assert_eq!(a.item().lineup[..stock.len()], stock, "the colours that were there stay as they were");
+    d.ui.drop_at(at);
+    d.ui.run_steps(3);
+
+    let at = hold(&mut d, "Shade", egui::vec2(1.0, -1.0));
+    d.ui.drop_at(at);
+    d.ui.run_steps(3);
+    let item = d.ui.state().item();
+    assert_eq!(item.color.rgb, wheel::from_hsv([0.25, 1.0, 1.0]), "the top right corner is the hue itself");
+    assert_eq!(item.lineup.len(), stock.len() + 1, "the same colour changed, not a third one");
+
+    d.ui.get_by_label("Colour code").click();
+    d.ui.run_steps(2);
+    d.ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.ui.get_by_label("Colour code").type_text("#1d3557");
+    d.ui.run_steps(3);
+    assert_eq!(d.ui.state().item().color.rgb, [0x1D, 0x35, 0x57]);
+    assert_eq!(d.ui.state().item().color.name, "#1D3557");
+
+    d.press("Mix another");
+    assert_eq!(d.ui.state().item().lineup.len(), stock.len() + 2);
+    d.press("Remove");
+    assert_eq!(d.ui.state().item().lineup.len(), stock.len() + 1);
+    assert!(d.ui.state().item().lineup.iter().any(|c| c.name == "#1D3557"));
+}
+
+#[test]
 fn an_update_that_was_installed_offers_to_restart() {
     let mut d = Desk::new("update");
     assert!(d.ui.query_by_label("Restart to update").is_none());

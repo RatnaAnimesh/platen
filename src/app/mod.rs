@@ -7,6 +7,7 @@ mod stage;
 mod tag;
 #[cfg(test)]
 mod tests;
+mod wheel;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
 use eframe::egui_wgpu::RenderState;

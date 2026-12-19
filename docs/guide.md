@@ -109,6 +109,17 @@ The choice of method changes how the print looks on screen, and which problems P
 
 Press any picture in Colours or Sizes to continue with that one.
 
+## Colours
+
+**Edit colours** at the bottom left has the colours blanks are commonly sold in. Press each one you will sell.
+
+Under them is a colour wheel to mix your own: drag on the ring for the hue and in the square for how pale or dark it is. The
+garment changes as you drag. Or type or paste a code such as `#1D3557` in the field below. **Mix another** adds a second
+colour of your own, **Remove** takes the current one away. Ask your supplier whether they can dye cloth in a mixed colour, or use
+the All-over method, which prints the garment colour too.
+
+The same wheel is under **Backdrop**, and behind every ink of a screen print.
+
 ## Exporting
 
 Press **Export** and tick what you need. Everything goes to a new folder under `Exports`, so nothing is overwritten.
