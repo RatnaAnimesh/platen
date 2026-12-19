@@ -26,6 +26,22 @@ jobs:
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: ${{ matrix.run }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0 desktop-file-utils
+      - name: The packaged program installs, draws, and opens its window
+        run: |
+          mkdir try && cd try
+          case "$RUNNER_OS" in
+            macOS) hdiutil attach -quiet -nobrowse -mountpoint disk ../dist/*.dmg && cp -R disk/Platen.app . && hdiutil detach -quiet disk
+              platen=Platen.app/Contents/MacOS/platen ;;
+            Linux) tar xzf ../dist/*.tar.gz && platen-*/install.sh && desktop-file-validate ~/.local/share/applications/platen.desktop
+              platen="xvfb-run -a $HOME/.local/bin/platen" ;;
+            Windows) 7z x -bso0 ../dist/*.zip && platen=$(echo platen-*/platen.exe) ;;
+          esac
+          $platen mockup ../assets/art/high-tide.svg --product hoodie --color Navy --out hoodie.png
+          test -s hoodie.png
+          PLATEN_HOME=$PWD/home $platen --bench | tee bench.txt
+          test -s bench.txt
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
