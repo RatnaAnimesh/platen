@@ -1,0 +1,39 @@
+[package]
+name = "platen"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Design merch, see it on real cloth, send it to print."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/RatnaAnimesh/platen"
+keywords = ["merch", "mockup", "screen-printing", "dtf", "design"]
+categories = ["graphics", "multimedia::images", "visualization"]
+exclude = ["docs/images"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links", "wgpu_no_default_features", "wayland", "x11"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }
+notify = "9"
+pollster = "0.4"
+rayon = "1.12"
+resvg = "0.51"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+spade = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Fast code in debug runs too: the cloth, image and preflight loops are unusable unoptimised.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
