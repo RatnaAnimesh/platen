@@ -185,7 +185,7 @@ impl App {
             }
         });
         for e in [&PHOTO, &VECTOR] {
-            if e.app().is_none() {
+            if !self.has(e) {
                 ui.horizontal(|ui| {
                     ui.label(small(&look, format!("{} not found.", e.name)));
                     ui.hyperlink_to("Get it free", SITE);
@@ -232,7 +232,7 @@ impl App {
         });
         ui.separator();
         let here = self.area().name.to_lowercase();
-        let r = ui.add_enabled(PHOTO.app().is_some(), Button::new("Fill a PSD mockup…").frame_when_inactive(false));
+        let r = ui.add_enabled(self.has(&PHOTO), Button::new("Fill a PSD mockup…").frame_when_inactive(false));
         let r = r.on_hover_text(format!("Puts the {here} print into a Photoshop mockup’s smart object"));
         if r.on_disabled_hover_text("This needs PhotoCraft, which is free").clicked() {
             self.fill_psd();

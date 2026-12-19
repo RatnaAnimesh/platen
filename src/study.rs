@@ -170,6 +170,7 @@ fn percent(v: f32) -> String {
 /// Everything worth saying about printing one layer, worst first.
 pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Finding> {
     let product: &Product = item.product();
+    let thing = product.name.to_lowercase().replace("t-shirt", "shirt");
     let mut out = vec![];
     let mut say = |level, title: String, detail: String, fix| out.push(Finding { level, title, detail, fix });
     let limits = layer.method.limits();
@@ -214,16 +215,21 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
             say(
                 Level::Stop,
                 format!("Hard to see on {on}"),
-                format!("{} of the design is close to the shirt colour.", percent(lost)),
+                format!("{} of the design is close to the colour of the {thing}.", percent(lost)),
                 None,
             );
         } else if lost > 0.06 {
-            let same = "will print as ink that matches the shirt".to_string();
-            let fix = (!prep.knockout).then_some(("Let the shirt show", Fix::Knockout));
+            let fix = (!prep.knockout).then_some(("Let the fabric show", Fix::Knockout));
             let detail = if prep.knockout {
-                format!("{} of the design is the shirt colour; the fabric itself will show there.", percent(lost))
+                format!(
+                    "{} of the design is the colour of the {thing}; the fabric itself will show there.",
+                    percent(lost)
+                )
             } else {
-                format!("{} of the design {same}. Leaving it out feels softer and costs less.", percent(lost))
+                format!(
+                    "{} of the design will print as ink that matches the {thing}. Leaving it out feels softer and costs less.",
+                    percent(lost)
+                )
             };
             say(if prep.knockout { Level::Good } else { Level::Warn }, format!("Part of it matches {on}"), detail, fix);
         }

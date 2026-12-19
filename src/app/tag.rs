@@ -116,7 +116,7 @@ impl App {
         for (e, what) in
             [(&VECTOR, "Shapes and lettering in VectorCraft"), (&PHOTO, "Painting and photos in PhotoCraft")]
         {
-            if e.app().is_some() {
+            if self.has(e) {
                 if ui.add(Button::new(what).min_size(vec2(ui.available_width(), 32.0))).clicked() {
                     self.create(e);
                 }
@@ -199,7 +199,7 @@ impl App {
 
         let state = self.links.get(editor.name).map(|l| l.1);
         let draft = self.art.get(&layer.file).is_some_and(|s| s.draft);
-        let here = editor.app().is_some();
+        let here = self.has(editor);
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
             self.thumb(ui, &layer, rect);

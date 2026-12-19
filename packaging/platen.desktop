@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Platen
+Comment=Design merch, see it on real cloth, send it to print
+Exec=platen %f
+Icon=platen
+Terminal=false
+Categories=Graphics;
+MimeType=image/png;image/svg+xml;image/jpeg;image/webp;
+StartupWMClass=platen

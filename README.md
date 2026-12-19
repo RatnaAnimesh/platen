@@ -1,0 +1,101 @@
+# Platen
+
+Design merch, see it on real cloth, send it to print. Free and open source, for macOS, Windows and Linux.
+
+![Artwork being moved and resized on a T-shirt, the shirt unfolding into its sewing pattern, then the same design on other colours and products](docs/images/film.webp)
+
+Platen is the board a shirt is pulled over to be printed. This one connects the free editors
+[PhotoCraft and VectorCraft](https://getartcraft.com/apps) to a 3D viewer built for merch: draw in the editor,
+and the unsaved drawing is already on the shirt.
+
+**[Download the latest release](https://github.com/RatnaAnimesh/platen/releases/latest)** ([how to open it the first time](#install))
+
+## What it does
+
+- **Shows your design on real garments.** The T-shirt, long sleeve, sweatshirt, hoodie and tote were cut from
+  patterns and sewn in a cloth simulation, so a print wrinkles with the fabric and 30 cm on screen is 30 cm of
+  cloth. There is also a cap, a mug, a framed poster and a die-cut sticker.
+- **Follows your editor live.** Press “Edit in VectorCraft” and every change you make there appears on the
+  garment, before you save.
+- **Tells you what would go wrong.** Low resolution, lines too thin to print, faint edges that would turn into
+  a white halo, ink outside the printable area, a navy design on a navy shirt. Most warnings have a button that
+  fixes them.
+- **Compares colours and sizes.** Every garment colour you sell side by side, with a note on those where the
+  design is hard to see. Sizes are drawn to one scale, because a print does not grow with the shirt.
+- **Exports what a print shop asks for.** Mockups up to 4000 px, transparent 300 DPI print files at true size,
+  screen-print films with a white underbase and registration marks, and a spec sheet with placements and inks.
+
+| Every colour you sell | What to fix before printing |
+| --- | --- |
+| ![Five shirt colours side by side, each with a note on how well the design reads](docs/images/colours.jpg) | ![A low-resolution glow on a navy shirt, with two problems and buttons that fix them](docs/images/warn.jpg) |
+
+![Mockups exported by Platen: hoodie, T-shirt back, tote bag, cap, mug and framed poster](docs/images/range.jpg)
+
+## It is small and quick
+
+Platen is one native program written in Rust, about 15 MB, with no browser inside. On a base M3 MacBook:
+
+| | |
+| --- | --- |
+| Window on screen | 0.23 s |
+| Artwork on the shirt | 0.29 s |
+| Memory with a project open | 160 MB |
+| Processor use when you are not touching it | none |
+
+Those are medians of 12 starts of the release build with the sample project. Measure your own computer with
+`platen --bench`. The very first start after installing takes longer, while the system prepares the graphics code.
+
+## Install
+
+Get the file for your system from the [latest release](https://github.com/RatnaAnimesh/platen/releases/latest).
+The builds are not signed with a paid Apple or Microsoft certificate, so the system asks once whether you trust them.
+
+- **macOS 11 or later** (`.dmg`): drag Platen to Applications and open it. macOS will refuse the first time. Go to
+  System Settings, Privacy & Security, scroll down and press **Open Anyway**.
+- **Windows 10 or later** (`.zip`): unpack it and run `platen.exe`. If SmartScreen appears, press **More info**, then
+  **Run anyway**.
+- **Linux** (`.tar.gz`): unpack it and run `./install.sh`, or just `./platen`. It needs a graphics driver with Vulkan, which
+  current distributions include.
+
+Or build it yourself, which avoids the question. You need [Rust](https://rustup.rs):
+
+```bash
+cargo install --locked --git https://github.com/RatnaAnimesh/platen
+```
+
+PhotoCraft and VectorCraft are separate and optional. Without them you can still use PNG, JPEG, WebP, TIFF and
+SVG files from any program, and Platen updates whenever you save. With them you also get live editing, blank
+documents at the exact print size, and about 35 more formats, PSD, AI, PDF and EPS among them.
+
+## From the command line
+
+Everything but the window is also a command, for scripts and for checking a design before it ships:
+
+```bash
+platen check my-project
+```
+
+```bash
+platen export my-project --out dist
+```
+
+```bash
+platen mockup logo.svg --product hoodie --color Navy --out hoodie.png
+```
+
+`check` exits with an error if anything would ruin a print. `platen help` lists the rest.
+
+## More
+
+- [User guide](docs/guide.md)
+- [How it works](docs/how-it-works.md), including how to add a garment
+- [Report a problem](https://github.com/RatnaAnimesh/platen/issues)
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. The typeface is
+[Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](assets/fonts/OFL.txt).
+
+Platen is an independent project. It is not affiliated with ArtCraft, the makers of PhotoCraft and VectorCraft, or
+with Adobe, Bella+Canvas or any printer. Garment sizes follow published size charts. Ask your printer about their
+own limits before a large run.

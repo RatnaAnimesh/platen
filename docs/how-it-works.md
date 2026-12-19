@@ -1,0 +1,89 @@
+# How it works
+
+One Rust crate: a library that does the work, and a program with a window and a command line over it.
+
+| Where | What |
+| --- | --- |
+| [`src/products.rs`](../src/products.rs) | Products, sizes, colours, print areas, and what each print method can hold |
+| [`src/mesh.rs`](../src/mesh.rs) | The garment format: a 3D surface whose texture coordinates are centimetres on the sewing pattern |
+| [`src/project.rs`](../src/project.rs) | The saved project, placements, undo |
+| [`src/art.rs`](../src/art.rs), [`src/shelf.rs`](../src/shelf.rs) | Reading and resizing artwork, in linear light; remembering what has been opened |
+| [`src/study.rs`](../src/study.rs) | Looking at artwork once, then answering “will this print?” instantly |
+| [`src/prep.rs`](../src/prep.rs) | Ink separation, halftones, knockout, die-cut outlines |
+| [`src/print.rs`](../src/print.rs), [`src/pdf.rs`](../src/pdf.rs), [`src/export.rs`](../src/export.rs) | Print files, films, spec sheets, mockups |
+| [`src/render/`](../src/render) | The renderer: [wgpu](https://wgpu.rs) and one [shader](../src/render/cloth.wgsl) |
+| [`src/link.rs`](../src/link.rs) | PhotoCraft and VectorCraft |
+| [`src/app/`](../src/app) | The window, in [egui](https://github.com/emilk/egui) |
+| [`examples/sew/`](../examples/sew) | The tailor: turns patterns into garments. Not part of the program |
+
+## Garments
+
+Most mockups bend a picture over a photo. Here the garment is made the way a garment is made:
+
+1. [`pattern.rs`](../examples/sew/pattern.rs) drafts the flat pieces from measurements and lists which edges are sewn together.
+2. [`cloth.rs`](../examples/sew/cloth.rs) pulls the seams shut around a body and lets the cloth settle under gravity (extended position-based dynamics, with stretch, bending and self-collision).
+3. [`bake.rs`](../examples/sew/bake.rs) adds contact shading and writes `assets/garments/NAME.mesh`.
+
+Every vertex keeps its place on the flat pattern. So artwork is placed in centimetres on the pattern, stays true to size
+however the cloth falls, and the Flat view is only the same mesh moved back to where its pieces were cut.
+
+```bash
+cargo run --release --example sew tee --preview /tmp/tee
+```
+
+### Adding a garment
+
+1. Describe it in [`examples/sew/main.rs`](../examples/sew/main.rs). Another cut of top is one `Top { … }` with other measurements. Rigid things are in [`rigid.rs`](../examples/sew/rigid.rs).
+2. Run the command above with its name, and look at the previews.
+3. Add an entry to `PRODUCTS` in [`src/products.rs`](../src/products.rs) with its sizes, colours and print areas.
+4. Run `cargo test`. The tests check every product: that print areas lie on their panels, that the cloth is not tangled, and that a centimetre of print is a centimetre of cloth.
+
+Please take measurements from a published size chart and name it in the pull request.
+
+## The link to the editors
+
+PhotoCraft and VectorCraft can be controlled by other programs through a local connection. When Platen opens one, it
+starts it with `--control`, a random port on this computer and a one-time token, and limits it to the project’s `art` folder.
+Platen then asks a few times a second whether the document has changed. If it has, Platen asks for a picture of it, without
+saving over anything.
+
+- The token is in a file only the current user can read, and is deleted as soon as the editor has started.
+- Platen never changes the settings of ArtCraft’s programs and never controls a copy it did not start. If the editor is
+  already running, Platen opens the file in it and watches for saves.
+- Other formats are read with the editors’ own `photocraft-cli` and `vectorcraft-cli`.
+
+Nothing in Platen uses the internet.
+
+## Speed
+
+- Artwork is read and studied on other threads while the system is still opening the window.
+- Garments are in the program, already sewn. The window draws only when something changes, and nothing at rest.
+- Multisampled buffers live in the graphics card’s tile memory, where there is any.
+- Buffers over a megabyte go back to the system as soon as they are freed ([`alloc.rs`](../src/alloc.rs)). The standard allocators on macOS and Linux keep them, which was 300 MB for nothing.
+
+`platen --bench` opens the window, prints how long it took, and quits.
+
+## Halftones
+
+Dots are screened rationally: the pattern is turned and stretched until its dots are whole pixels apart, so that all of them are
+identical. Otherwise some come out a pixel larger at regular distances, which shows on the shirt as faint plaid.
+
+## Tests
+
+```bash
+cargo test
+```
+
+The tests open the real window without a screen, then click, drag, drop files and export through it. They need a graphics
+adapter; on Linux a software one will do (`mesa-vulkan-drivers`). Three more are skipped unless asked for:
+
+```bash
+EDITOR=vector DIR=/path/to/project FILE=art/logo.svg cargo test --test live -- --ignored --nocapture
+```
+
+opens the real editor and follows it. The other two draw the pictures in this documentation; see the comments above `shot` and
+`film` in [`src/app/tests.rs`](../src/app/tests.rs).
+
+## Releasing
+
+Change `version` in `Cargo.toml`, update `docs/release-notes.md`, and push a tag such as `v0.2.0`. GitHub builds, packs and publishes it.

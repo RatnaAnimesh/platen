@@ -3,7 +3,7 @@
 use glam::{Vec2, vec2};
 use image::{Rgba, RgbaImage};
 use platen::products::{Method, PRODUCTS, find};
-use platen::render::{Camera, Decal, Hit, Renderer, Scene};
+use platen::render::{Camera, Decal, Guides, Hit, Renderer, Scene};
 
 fn scene(id: &str) -> Scene {
     let product = find(id).unwrap();
@@ -99,6 +99,31 @@ fn a_print_looks_smaller_on_a_bigger_shirt() {
         shares.push(share(&r.image(&s, 500, 500).unwrap(), red));
     }
     assert!(shares[0] > shares[1] * 1.15, "{shares:?}");
+}
+
+#[test]
+fn guides_do_not_leave_flecks_on_the_silhouette() {
+    let mut r = Renderer::headless().unwrap();
+    let mut s = scene("tee");
+    s.backdrop = Some([0, 0, 0]);
+    let plain = r.image(&s, 2000, 2000).unwrap();
+    let area = s.product.areas[0].rect(vec2(1.0, 1.0), false);
+    s.guides = Some(Guides {
+        panel: s.product.areas[0].panel,
+        area,
+        inside: false,
+        // Its right side stays about 5 cm away from the side of the shirt.
+        selected: Some(((area.0 + area.1) / 2.0 + vec2(9.0, 9.0), vec2(13.5, 13.5), 0.0)),
+        moving: false,
+        accent: [0, 255, 0],
+    });
+    let guided = r.image(&s, 2000, 2000).unwrap();
+    let flecks = (1000..1700).filter(|y| {
+        let side = (0..2000).rev().find(|x| plain.get_pixel(*x, *y)[0] > 60).unwrap();
+        (side - 5..=side).any(|x| plain.get_pixel(x, *y)[0].abs_diff(guided.get_pixel(x, *y)[0]) > 25)
+    });
+    let rows = flecks.count();
+    assert!(rows == 0, "guides at the edge of the cloth in {rows} rows");
 }
 
 #[test]

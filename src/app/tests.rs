@@ -31,6 +31,17 @@ impl Desk {
         d
     }
 
+    /// The app saves as it goes, so work on a copy of a project that should stay as it is.
+    fn copy_of(&self, project: &Path) -> PathBuf {
+        let copy = self.dir.join("shown");
+        std::fs::create_dir_all(copy.join("art")).unwrap();
+        std::fs::copy(project.join("project.json"), copy.join("project.json")).unwrap();
+        for f in std::fs::read_dir(project.join("art")).unwrap().map(|f| f.unwrap()) {
+            std::fs::copy(f.path(), copy.join("art").join(f.file_name())).unwrap();
+        }
+        copy
+    }
+
     /// Work happens on other threads, so give it real time.
     fn until(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
         let t = Instant::now();
@@ -319,15 +330,10 @@ fn dropped(path: &Path) -> egui::DroppedFileHandle {
 #[ignore = "draws pictures for people"]
 fn shot() {
     let mut d = Desk::new("shot");
+    let small = std::env::var("SHOT_SMALL").is_ok();
     let set = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
     if let Some(p) = set("SHOT_DIR") {
-        let copy = d.dir.join("shown");
-        std::fs::create_dir_all(copy.join("art")).unwrap();
-        for f in std::iter::once(Path::new(&p).join("project.json"))
-            .chain(std::fs::read_dir(Path::new(&p).join("art")).unwrap().map(|f| f.unwrap().path()))
-        {
-            std::fs::copy(&f, copy.join(f.strip_prefix(&p).unwrap())).unwrap();
-        }
+        let copy = d.copy_of(Path::new(&p));
         let project = Project::load(&copy).unwrap();
         d.ui = open(copy, project, 2.0);
     } else {
@@ -340,6 +346,9 @@ fn shot() {
             std::thread::sleep(Duration::from_millis(8));
         }
     };
+    if small {
+        d.ui.set_size(egui::vec2(1040.0, 660.0));
+    }
     rest(&mut d);
     for what in set("SHOT_PRESS").iter().flat_map(|s| s.split('|')) {
         if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
@@ -351,4 +360,80 @@ fn shot() {
         rest(&mut d);
     }
     d.ui.render().unwrap().save(set("SHOT").expect("SHOT=file.png")).unwrap();
+}
+
+/// `FILM=dir SHOT_DIR=project cargo test --release --bin platen film -- --ignored` draws the frames of the film in
+/// the README, 25 a second.
+#[test]
+#[ignore = "draws pictures for people"]
+fn film() {
+    let out = PathBuf::from(std::env::var("FILM").expect("FILM=dir"));
+    std::fs::create_dir_all(&out).unwrap();
+    let mut d = Desk::new("film");
+    let dir = d.copy_of(Path::new(&std::env::var("SHOT_DIR").expect("SHOT_DIR=project")));
+    let project = Project::load(&dir).unwrap();
+    d.ui = open(dir, project, 1.0);
+    let mut n = 0;
+    let mut at = egui::pos2(720.0, 640.0);
+    d.ui.hover_at(at);
+    for _ in 0..120 {
+        d.ui.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut frame = |d: &mut Desk| {
+        // 25 frames a second of the film are 60 of the window.
+        n += 1;
+        for _ in 0..if n % 5 < 2 { 3 } else { 2 } {
+            d.ui.step();
+        }
+        d.ui.render().unwrap().save(out.join(format!("{n:04}.png"))).unwrap();
+    };
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let mut go = |d: &mut Desk, to: egui::Pos2, frames: usize, frame: &mut dyn FnMut(&mut Desk)| {
+        let from = at;
+        for i in 1..=frames {
+            at = from + (to - from) * ease(i as f32 / frames as f32);
+            d.ui.hover_at(at);
+            frame(d);
+        }
+    };
+    let hold = |d: &mut Desk, frames: usize, frame: &mut dyn FnMut(&mut Desk)| (0..frames).for_each(|_| frame(d));
+    macro_rules! press {
+        ($label:expr, $hold:expr) => {{
+            let p = d.button($label).rect().center();
+            go(&mut d, p, 11, &mut frame);
+            d.ui.drag_at(p);
+            d.ui.drop_at(p);
+            hold(&mut d, $hold, &mut frame);
+        }};
+    }
+    hold(&mut d, 10, &mut frame);
+    // Take hold of the art and carry it across the chest.
+    let (c, half) = d.outline();
+    let (from, to) = (d.spot(c), d.spot(c + glam::vec2(-8.0, 1.0)));
+    go(&mut d, from, 12, &mut frame);
+    d.ui.drag_at(from);
+    go(&mut d, to, 16, &mut frame);
+    d.ui.drop_at(to);
+    hold(&mut d, 4, &mut frame);
+    // And a corner of it, to make it larger.
+    let (c, _) = d.outline();
+    let (corner, out_to) = (d.spot(c + half * glam::vec2(1.0, -1.0)), d.spot(c + half * glam::vec2(1.9, -1.9)));
+    go(&mut d, corner, 9, &mut frame);
+    d.ui.drag_at(corner);
+    go(&mut d, out_to, 14, &mut frame);
+    d.ui.drop_at(out_to);
+    hold(&mut d, 6, &mut frame);
+    press!("Full front", 14);
+    press!("Back", 24);
+    press!("Flat", 26);
+    press!("3D", 22);
+    press!("Navy", 12);
+    press!("Forest", 12);
+    press!("Colours", 34);
+    press!("Hoodie", 4);
+    press!("3D", 26);
+    press!("Mug", 26);
+    press!("Cap", 26);
+    press!("T-shirt", 20);
 }

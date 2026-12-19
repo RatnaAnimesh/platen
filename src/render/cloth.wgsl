@@ -423,7 +423,9 @@ fn box_line(p: vec2f, half: vec2f, px: f32) -> f32 {
 fn fs_guides(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let uv = s.uv;
     let px = max(length(vec2f(dpdx(uv.x), dpdy(uv.x))), length(vec2f(dpdx(uv.y), dpdy(uv.y))));
-    if (piece.inside == 1u) == front { discard; }
+    // Cloth seen edge-on fits many centimetres in a pixel, so every guide would seem to pass through it.
+    let facing = abs(dot(normalize(cross(dpdx(s.world), dpdy(s.world))), normalize(g.eye.xyz - s.world)));
+    if (piece.inside == 1u) == front || facing < 0.12 { discard; }
     let mid = (piece.area.xy + piece.area.zw) * 0.5;
     let half = (piece.area.zw - piece.area.xy) * 0.5;
     let q = uv - mid;

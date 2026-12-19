@@ -1,0 +1,129 @@
+# User guide
+
+Platen opens with a sample project, High Tide, so there is something to try straight away.
+
+## Projects
+
+A project is an ordinary folder in `~/Platen`:
+
+```
+High Tide/
+  project.json    products, colours and placements
+  art/            your artwork, copied in when you add it
+  Exports/        everything you have exported
+```
+
+Press the project’s name at the top left to rename it, start a new one, open another, or show the folder. Everything
+is saved as you work. To share a project, send the folder.
+
+## Artwork
+
+Drop files on the product, paste a picture, or press **Add artwork…**. A file lands where you drop it. Platen
+copies it into the project, so your original is never touched.
+
+PNG, JPEG, WebP, TIFF and SVG always work. With PhotoCraft installed you can also add PSD, PSB, Krita, GIMP, RAW,
+HEIC and more. With VectorCraft you can add AI, PDF, EPS, Affinity, CorelDRAW and DXF.
+
+On the product:
+
+| To | Do this |
+| --- | --- |
+| Move artwork | Drag it. It snaps to the centre line; hold Alt to stop that |
+| Resize it | Drag a corner |
+| Turn it | Drag just outside a corner |
+| Nudge it | Arrow keys for 1 mm, with Shift for 1 cm |
+| Remove it | Delete |
+| Turn the product | Drag the background, or bare cloth |
+| Slide the view | Hold Shift and drag, or use the right button |
+| Zoom | Scroll or pinch |
+| Straighten up again | Double-click |
+| Undo, redo | Cmd Z, Shift Cmd Z (Ctrl on Windows and Linux) |
+| Switch view | Cmd 1 to Cmd 4 |
+| Open a project, export | Cmd O, Cmd E |
+
+The tag on the right has exact numbers for all of it. Width and height are those of the ink, without empty margins in
+the file. “Below the collar” is measured from the collar seam, the way print shops do it. Press the project’s name
+to change between centimetres and inches.
+
+## Working with PhotoCraft and VectorCraft
+
+Both are free, from [getartcraft.com/apps](https://getartcraft.com/apps). Platen finds them by itself. If yours are
+somewhere unusual, press **Locate** in the project menu.
+
+**Edit in PhotoCraft** or **Edit in VectorCraft** opens the artwork there. From then on, what you change shows on the
+product before you save it, usually within half a second. Saving keeps it. Closing without saving puts the product back to the
+last saved version.
+
+**Shapes and lettering in VectorCraft** and **Painting and photos in PhotoCraft** start a blank page
+exactly the size of the print area you are looking at, and put it on the product.
+
+If the editor was already open when you pressed Edit, Platen leaves it alone and follows your saves instead. Quit the
+editor and press Edit again for the live view.
+
+On Linux, install the editors from their `.deb`, `.rpm` or `.tar.gz`. The AppImage does not include the command-line
+tools that Platen needs to read their formats.
+
+Any other editor works too: save over the file in the project’s `art` folder and the product updates.
+
+## How it is printed
+
+The choice of method changes how the print looks on screen, and which problems Platen looks for.
+
+| Method | Good for | Thinnest line |
+| --- | --- | --- |
+| DTG | Full colour, soft feel, on cotton | 0.35 mm |
+| DTF | Full colour on any fabric and colour | 0.5 mm |
+| Screen print | Larger runs of one design, few inks | 0.35 mm |
+| Embroidery | Caps and chest logos, bold shapes | 1.2 mm |
+
+- **Inks** (screen print): Platen picks the fewest that keep the design looking right. Press an ink to change its colour.
+  “Blend inks with dots” mixes neighbouring inks, so gradients survive.
+- **Let the garment show through** leaves ink out wherever the art is the garment’s own colour. The print is softer
+  and cheaper, and black art on a black shirt stops being a stiff patch. Platen then makes one file per
+  garment colour.
+- **Fades and soft edges**: garment printers cannot lay down half-transparent ink. “Dots” turns fades
+  into halftones, as band shirts do. “Crisp” cuts them to a hard edge.
+
+## Views
+
+- **3D**: the product as worn.
+- **Flat**: the sewing pattern, for judging the design without folds. You can edit here too.
+- **Colours**: every garment colour you sell. “Edit colours” at the bottom left chooses which those are.
+- **Sizes**: every size at one scale. The print stays the same size on all of them, as it will when printed.
+
+Press any picture in Colours or Sizes to continue with that one.
+
+## Exporting
+
+Press **Export** and tick what you need. Everything goes to a new folder under `Exports`, so nothing is overwritten.
+
+- **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. “No background” makes transparent PNGs.
+- **Print files**: transparent PNGs at the true size of the print area, 300 DPI. This is what Printful,
+  Printify, Gelato and most shops ask for. For Merch by Amazon (4500 × 5400 px), tick “Printer takes oversize
+  prints” on a T-shirt first.
+- **Screen-print films**: a PDF with one page per ink in solid black at true size, with registration marks, and a white
+  underbase for dark shirts. Print it at 100%.
+- **Spec sheet**: a PDF for the shop with sizes, distances and inks.
+- **Fill a PSD mockup…** puts your print into the smart object of a Photoshop mockup you already own. This needs PhotoCraft.
+
+Platen shows nearest RGB colours. If an ink has to match exactly, agree on a Pantone number with your printer.
+
+## Command line
+
+On macOS the command is inside the app; a link makes it available everywhere:
+
+```bash
+sudo ln -s /Applications/Platen.app/Contents/MacOS/platen /usr/local/bin/platen
+```
+
+On Windows, PowerShell does not wait for windowed programs. Add `| Out-Default` when a script needs the result.
+
+`platen help` lists the commands.
+
+## If something looks wrong
+
+- **The window is empty or will not open.** Platen needs working graphics drivers. Run `platen` in a terminal to see
+  the reason.
+- **“Changes show here when you save.”** The editor was already open. See above.
+- **A file is missing.** The last good picture stays on the product. Put the file back in `art` and it reconnects.
+- Anything else: [open an issue](https://github.com/RatnaAnimesh/platen/issues), with the project folder if you can share it.

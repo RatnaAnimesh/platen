@@ -11,8 +11,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// A windowed program starts without a console on Windows. Borrow the one it was called from, if any.
+#[cfg(windows)]
+fn borrow_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    // SAFETY: takes no pointers; -1 is the parent, and failing means there is no console to borrow.
+    unsafe { AttachConsole(u32::MAX) };
+}
+
 fn main() {
     let begun = Instant::now();
+    #[cfg(windows)]
+    borrow_console();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let bench = args.iter().position(|a| a == "--bench").map(|i| args.remove(i)).map(|_| begun);
     let done = cli::run(&args).unwrap_or_else(|| window(args.first().map(PathBuf::from), bench).map(|()| 0));

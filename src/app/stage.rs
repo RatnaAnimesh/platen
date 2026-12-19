@@ -404,7 +404,7 @@ impl App {
             };
             // All sizes from the same distance, so that bigger looks bigger.
             let zoom = if sizes { far(&one.size) / furthest } else { 1.0 };
-            let scene = self.scene(&one, &dye, Camera { zoom: zoom * 1.2, ..camera });
+            let scene = self.scene(&one, &dye, Camera { zoom: zoom * 1.13, ..camera });
             let id = self.refresh(i, px, px, scene);
             // The last row sits in the middle.
             let short = if i / across == down - 1 { (down * across - n) as f32 * cell.x / 2.0 } else { 0.0 };

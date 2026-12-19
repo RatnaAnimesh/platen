@@ -207,6 +207,8 @@ pub struct App {
     view: View,
     drag: Drag,
     links: HashMap<&'static str, (Live, LinkState)>,
+    /// The editors found on this computer. Looked for again whenever the window is returned to.
+    installed: Vec<&'static str>,
     want: Want,
     export: Option<(f32, String, Arc<AtomicBool>)>,
     toast: Option<Toast>,
@@ -262,6 +264,7 @@ impl App {
             view: View::Worn,
             drag: Drag::None,
             links: HashMap::new(),
+            installed: vec![],
             want: Want::default(),
             export: None,
             toast: None,
@@ -270,6 +273,7 @@ impl App {
             saw: None,
             frames: 0,
         };
+        app.look_for_editors();
         app.enter(start.dir);
         for file in start.early {
             app.art.entry(file).or_default().loading = true;
@@ -589,6 +593,14 @@ impl App {
 
     // --- Editors -------------------------------------------------------------------------------
 
+    fn look_for_editors(&mut self) {
+        self.installed = [&link::PHOTO, &link::VECTOR].iter().filter(|e| e.app().is_some()).map(|e| e.name).collect();
+    }
+
+    fn has(&self, e: &Editor) -> bool {
+        self.installed.contains(&e.name)
+    }
+
     fn edit(&mut self, editor: &'static Editor, file: &str) {
         let Some(path) = art_path(&self.dir, file) else {
             return;
@@ -827,7 +839,8 @@ impl App {
                         self.settings.vectorcraft = Some(path);
                     }
                     self.settings.save();
-                    if editor.app().is_none() {
+                    self.look_for_editors();
+                    if !self.has(editor) {
                         self.fail(format!("That does not look like {}", editor.name));
                     }
                 }
@@ -955,6 +968,9 @@ impl eframe::App for App {
             self.painted = self.project.backdrop;
             self.look = Look::new(self.painted);
             self.look.apply(ui.ctx());
+        }
+        if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.look_for_editors();
         }
         self.keys(ui);
         let full = ui.max_rect();

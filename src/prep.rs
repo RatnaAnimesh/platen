@@ -2,11 +2,10 @@
 //! and no ink where the garment's own colour will do.
 
 use crate::art::{LINEAR, encode};
-use glam::{Vec3, vec3};
+use glam::{Vec2, Vec3, vec3};
 use image::RgbaImage;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
 
 /// What to do with see-through pixels, which most processes cannot print.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,28 +159,52 @@ impl Histogram {
     }
 }
 
-/// Threshold for a round-dot screen: ink where coverage exceeds it. Ranked so that a 30% tint
-/// really covers 30% of the cloth.
-fn dot(x: f32, y: f32, px_per_cm: f32, degrees: f32) -> f32 {
-    const N: usize = 64;
-    static CELL: LazyLock<Vec<f32>> = LazyLock::new(|| {
-        let spot = |i: usize| {
-            let (u, v) = ((i % N) as f32 / N as f32, (i / N) as f32 / N as f32);
-            -((u * std::f32::consts::TAU).cos() + (v * std::f32::consts::TAU).cos())
-        };
-        let mut order: Vec<usize> = (0..N * N).collect();
-        order.sort_by(|&a, &b| spot(a).total_cmp(&spot(b)));
-        let mut cell = vec![0.0; N * N];
+/// A round-dot halftone screen. A dot a fraction of a pixel out of step with the grid is now and then a
+/// pixel larger, and from afar that beat shows as plaid. So the screen is turned and stretched until its
+/// dots are whole pixels apart: rational screening. Small dots have few sizes, which would turn a fade into
+/// rings, so dots grow a pixel at a time in turns, sixteen taking part.
+struct Screen {
+    /// The pattern repeats every `cols` pixels across, and every `rows` down with a `slip` to the right.
+    rows: usize,
+    cols: usize,
+    slip: usize,
+    /// For each pixel of sixteen dots, the tint above which it prints. Ranked, so that a 30% tint covers 30%.
+    threshold: Vec<f32>,
+}
+
+impl Screen {
+    fn new(px_per_cm: f32, degrees: f32) -> Self {
+        // Scattered, so that the dots that are a pixel ahead are never neighbours.
+        const TURN: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+        // Never finer than 3 pixels a dot, or a low-resolution preview turns to noise.
+        let pitch = (px_per_cm * 2.54 / LPI).clamp(3.0, 100.0);
+        let step = Vec2::from_angle(degrees.to_radians()) * pitch;
+        let (a, b) = (step.x.round() as usize, step.y.round() as usize);
+        let n = a * a + b * b;
+        // Place along the screen's two directions, in n-ths of a dot, over four dots each way.
+        let place = |x: usize, y: usize| ((x * a + y * b) % (4 * n), (y * a + x * (4 * n - b)) % (4 * n));
+        let rows = 4 * (1..=a.max(b)).rev().find(|d| a % d == 0 && b % d == 0).expect("1 divides both");
+        let cols = 16 * n / rows;
+        let slip = (0..cols).find(|x| place(*x, rows) == (0, 0)).expect("the dots form a lattice");
+        let wave = |t: usize| (t as f32 / n as f32 * std::f32::consts::TAU).cos();
+        let dot = |t: usize| (t + n / 2) / n % 4;
+        let mut order: Vec<usize> = (0..16 * n).collect();
+        order.sort_by_cached_key(|i| {
+            let (u, v) = place(i % cols, i / cols);
+            let spot = -((wave(u % n) + wave(v % n)) * 1e6) as i64;
+            (spot, u % n, v % n, TURN[dot(u)][dot(v)])
+        });
+        let mut threshold = vec![0.0; 16 * n];
         for (rank, i) in order.into_iter().enumerate() {
-            cell[i] = (rank as f32 + 0.5) / (N * N) as f32;
+            threshold[i] = (rank as f32 + 0.5) / (16 * n) as f32;
         }
-        cell
-    });
-    let (s, c) = degrees.to_radians().sin_cos();
-    // Never finer than 3 pixels a dot, or a low-resolution preview turns to noise.
-    let k = (LPI / 2.54 / px_per_cm).min(1.0 / 3.0);
-    let at = |t: f32| ((t * k).rem_euclid(1.0) * N as f32) as usize % N;
-    CELL[at(y * c - x * s) * N + at(x * c + y * s)]
+        Self { rows, cols, slip, threshold }
+    }
+
+    fn at(&self, x: usize, y: usize) -> f32 {
+        let back = (y / self.rows) * (self.cols - self.slip);
+        self.threshold[y % self.rows * self.cols + (x + back) % self.cols]
+    }
 }
 
 /// Nearest ink, second ink, and the share of the second, for every coarse colour.
@@ -217,6 +240,7 @@ pub struct Separation {
 
 pub fn separate(img: &RgbaImage, inks: Vec<[u8; 3]>, blend: bool, px_per_cm: f32) -> Separation {
     let table = mixing_table(&inks);
+    let screen = Screen::new(px_per_cm, 22.5);
     let w = img.width() as usize;
     let mut map = vec![255_u8; w * img.height() as usize];
     map.par_chunks_exact_mut(w).zip(img.as_raw().par_chunks_exact(w * 4)).enumerate().for_each(|(y, (out, row))| {
@@ -225,7 +249,7 @@ pub fn separate(img: &RgbaImage, inks: Vec<[u8; 3]>, blend: bool, px_per_cm: f32
                 continue;
             }
             let (a, b, t) = table[(p[0] as usize >> 3) << 10 | (p[1] as usize >> 3) << 5 | p[2] as usize >> 3];
-            let second = blend && t > 0.06 && t > dot(x as f32, y as f32, px_per_cm, 22.5);
+            let second = blend && t > 0.06 && t > screen.at(x, y);
             *o = if second { b } else { a };
         }
     });
@@ -259,6 +283,7 @@ pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 
     // Spot inks are opaque, so a separated design has no soft edges left either way.
     let edges = if prep.inks > 0 && prep.edges == Edges::Keep { Edges::Harden } else { prep.edges };
     if edges != Edges::Keep {
+        let screen = Screen::new(px_per_cm, 45.0);
         let src: Vec<u8> = out.par_chunks_exact(4).map(|p| p[3]).collect();
         let h = i64::from(out.height());
         let alpha = |x: i64, y: i64| {
@@ -271,8 +296,7 @@ pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 
                     .map(|(dx, dy)| alpha(xi + dx, yi + dy));
                 // A smoothed outline is not a fade: it should stay a clean edge, not grow dots.
                 let outline = around.iter().any(|a| *a > 250) && around.iter().any(|a| *a < 5);
-                let cut =
-                    if edges == Edges::Harden || outline { 0.5 } else { dot(x as f32, y as f32, px_per_cm, 45.0) };
+                let cut = if edges == Edges::Harden || outline { 0.5 } else { screen.at(x, y) };
                 p[3] = if f32::from(p[3]) / 255.0 > cut { 255 } else { 0 };
             }
         });
@@ -397,6 +421,28 @@ pub fn die_cut(sheet: &RgbaImage, border_px: f32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_tint_prints_flat() {
+        // Seen from afar, meaning averaged over a few dots, no part is darker than another.
+        for px_per_cm in [40.0, 79.0, 114.0, 118.11, 133.7] {
+            for (degrees, tint) in [(45.0, 0.9), (45.0, 0.3), (22.5, 0.5)] {
+                let (w, block) = (600, 60);
+                let screen = Screen::new(px_per_cm, degrees);
+                let on = |x, y| screen.at(x, y) < tint;
+                let shares: Vec<f32> = (0..(w / block) * (w / block))
+                    .map(|i| {
+                        let (bx, by) = (i % (w / block) * block, i / (w / block) * block);
+                        let n = (0..block * block).filter(|j| on(bx + j % block, by + j / block)).count();
+                        n as f32 / (block * block) as f32
+                    })
+                    .collect();
+                let (lo, hi) = shares.iter().fold((1.0_f32, 0.0_f32), |(l, h), s| (l.min(*s), h.max(*s)));
+                assert!(hi - lo < 0.03, "{px_per_cm} px/cm, {degrees}°: {lo} to {hi}");
+                assert!((lo + hi - 2.0 * tint).abs() < 0.03, "{px_per_cm} px/cm: {lo} to {hi} for {tint}");
+            }
+        }
+    }
     use image::Rgba;
 
     #[test]

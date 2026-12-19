@@ -79,6 +79,7 @@ fn private_dir(name: &str) -> std::io::Result<PathBuf> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    #[allow(unused_mut)]
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
@@ -152,7 +153,10 @@ impl Editor {
     }
 
     fn tool(&self) -> Result<Command, String> {
-        self.cli().map(|c| quiet(&c)).ok_or_else(|| format!("This needs {}, which is free: {SITE}", self.name))
+        self.cli().map(|c| quiet(&c)).ok_or_else(|| match self.app() {
+            None => format!("This needs {}, which is free: {SITE}", self.name),
+            Some(_) => format!("{} is here without its {}-cli. The full install has both: {SITE}", self.name, self.bin),
+        })
     }
 
     /// Make an empty, transparent document exactly the size of a print area.
