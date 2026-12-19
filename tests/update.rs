@@ -26,14 +26,15 @@ fn a_newer_release_takes_the_place_of_a_running_program() {
     let place = app.join(if cfg!(target_os = "macos") { "Platen.app" } else { "platen" });
     let place = if cfg!(windows) { place.with_extension("exe") } else { place };
     std::fs::create_dir_all(inside(&place).parent().unwrap()).unwrap();
-    let slow = if cfg!(windows) { r"C:\Windows\System32\PING.EXE" } else { "/bin/sleep" };
+    let slow = if cfg!(windows) { r"C:\Windows\System32\PING.EXE" } else { "/bin/bash" };
     std::fs::copy(slow, inside(&place)).unwrap();
     if cfg!(target_os = "macos") {
         run("codesign", &[&"--force", &"--sign", &"-", &inside(&place)]); // a copy of a system program does not run as is
     }
     let before = std::fs::read(inside(&place)).unwrap();
-    let wait: &[&str] = if cfg!(windows) { &["-n", "120", "127.0.0.1"] } else { &["120"] };
-    let mut running = Command::new(inside(&place)).args(wait).stdout(Stdio::null()).spawn().unwrap();
+    let wait: &[&str] = if cfg!(windows) { &["-n", "120", "127.0.0.1"] } else { &["-c", "read line"] };
+    let mut running =
+        Command::new(inside(&place)).args(wait).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(running.try_wait().unwrap().is_none(), "the old program runs");
 
