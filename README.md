@@ -100,7 +100,8 @@ platen mockup pattern.png --product hoodie --all-over --out hoodie.png
 
 - [User guide](docs/guide.md)
 - [How it works](docs/how-it-works.md), including how to add a garment
-- [Report a problem](https://github.com/RatnaAnimesh/platen/issues)
+- [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
+- [Take part](CONTRIBUTING.md)
 
 ## Licence
 

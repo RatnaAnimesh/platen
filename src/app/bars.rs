@@ -11,6 +11,7 @@ use platen::link::{PHOTO, SITE, VECTOR};
 use platen::print;
 use platen::products::PRODUCTS;
 use platen::project::Dye;
+use platen::update;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -41,6 +42,12 @@ pub fn reveal(path: &Path) {
         c.arg(if path.is_file() { path.parent().unwrap_or(path) } else { path });
     }
     let _ = c.spawn();
+}
+
+/// Text as part of a web address.
+fn escape(text: &str) -> String {
+    let byte = |b: u8| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") };
+    text.bytes().map(byte).collect()
 }
 
 /// A pop-up that stays while you use what is in it.
@@ -126,7 +133,7 @@ impl App {
         });
 
         let at =
-            Rect::from_min_max(pos2(full.max.x - 340.0, full.min.y + 9.0), pos2(full.max.x - 24.0, full.min.y + 46.0));
+            Rect::from_min_max(pos2(full.max.x - 440.0, full.min.y + 9.0), pos2(full.max.x - 24.0, full.min.y + 46.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)), |ui| {
             let text = self.export.as_ref().map_or("Export".to_string(), |e| format!("Exporting {:.0}%", e.0 * 100.0));
             let r = solid(ui, &look, &text);
@@ -146,12 +153,46 @@ impl App {
                 wheel::wheel(ui, &look.on_tag(), &mut self.project.backdrop);
                 wheel::code(ui, &mut self.project.backdrop);
             });
+            let say = word(ui, &look, "Feedback", FontId::proportional(14.5), false);
+            panel(&say, RectAlign::BOTTOM_END, 300.0, |ui| self.feedback_panel(ui));
             if let Some((version, place)) = self.newer.clone() {
                 let r = word(ui, &look, "Restart to update", strong(14.5), true);
                 let about = format!("Platen {version} is installed. It starts now, or the next time you open Platen.");
                 if r.on_hover_text(about).clicked() {
                     self.restart(&place);
                 }
+            }
+        });
+    }
+
+    fn feedback_panel(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        ui.label(RichText::new("What do you think of Platen?").font(strong(16.0)));
+        ui.label(small(&look, "What annoyed you, what is missing, what you liked."));
+        // Any longer, and in some scripts it would not fit in a link.
+        let text = egui::TextEdit::multiline(&mut self.feedback).char_limit(800).desired_rows(5);
+        let r = ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Your feedback"));
+        let view = ["3D", "Flat", "Colours", "Sizes"][self.view as usize];
+        let gpu = self.gpu.adapter.get_info().name;
+        let (version, os) = (update::VERSION, std::env::consts::OS);
+        let about = format!("Platen {version}, {os}, {gpu}. {} in {view}", self.product().name);
+        ui.label(small(&look, format!("Goes with it: {about}.")));
+        let said = !self.feedback.trim().is_empty();
+        ui.add_enabled_ui(said, |ui| {
+            if solid(ui, &look, "Post on GitHub").clicked() {
+                let url = format!(
+                    "{}/issues/new?template=feedback.yml&what={}&about={}",
+                    update::SITE,
+                    escape(self.feedback.trim()),
+                    escape(&about)
+                );
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+            ui.label(small(&look, "Everyone can read it there. Needs a free account; you can add pictures."));
+            if ui.button("Copy to send in a chat").clicked() {
+                ui.ctx().copy_text(format!("{}\n\n({about})", self.feedback.trim()));
+                self.say("Copied. Paste it to whoever sent you Platen.".into(), None);
             }
         });
     }

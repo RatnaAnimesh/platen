@@ -241,6 +241,7 @@ pub struct App {
     toast: Option<Toast>,
     /// A newer version that is already installed, and where: it starts next time.
     newer: Option<(String, PathBuf)>,
+    feedback: String,
     look: Look,
     painted: [u8; 3],
     bench: Option<Instant>,
@@ -290,6 +291,7 @@ impl App {
             export: None,
             toast: None,
             newer: None,
+            feedback: String::new(),
             look,
             bench: start.bench,
             saw: None,

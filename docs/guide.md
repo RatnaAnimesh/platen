@@ -170,4 +170,6 @@ On Windows, PowerShell does not wait for windowed programs. Add `| Out-Default` 
 - **A file is missing.** The last good picture stays on the product. Put the file back in `art` and it reconnects.
 - **The lettering looks different.** The file uses live text in a font this computer lacks. Platen names the font. Turn
   the text into outlines in your editor; print shops ask for that anyway.
-- Anything else: [open an issue](https://github.com/RatnaAnimesh/platen/issues), with the project folder if you can share it.
+- Anything else: press **Feedback** at the top. It opens a form on GitHub with your version and system filled in, which you can
+  read before you post it. Without an account there, **Copy to send in a chat** puts the same text on the clipboard. Platen sends
+  nothing by itself.

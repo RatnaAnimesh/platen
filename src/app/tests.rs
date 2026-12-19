@@ -308,6 +308,35 @@ fn a_garment_colour_is_mixed_on_the_wheel_and_shows_at_once() {
 }
 
 #[test]
+fn feedback_goes_to_a_filled_in_form_or_to_the_clipboard() {
+    let mut d = Desk::new("feedback");
+    d.press("Feedback");
+    let sent = |d: &mut Desk, label: &str| {
+        d.button(label).click();
+        for _ in 0..4 {
+            d.ui.step();
+            if let Some(c) = d.ui.output().platform_output.commands.first() {
+                return Some(c.clone());
+            }
+        }
+        None
+    };
+    assert!(sent(&mut d, "Post on GitHub").is_none(), "nothing to say yet");
+    d.ui.get_by_label("Your feedback").click();
+    d.ui.run_steps(2);
+    d.ui.get_by_label("Your feedback").type_text("Where is 50% & “more”?");
+    d.ui.run_steps(3);
+    let Some(egui::OutputCommand::OpenUrl(to)) = sent(&mut d, "Post on GitHub") else { panic!("no page opened") };
+    let wanted =
+        "/issues/new?template=feedback.yml&what=Where%20is%2050%25%20%26%20%E2%80%9Cmore%E2%80%9D%3F&about=Platen%20";
+    assert!(to.url.contains(wanted), "{}", to.url);
+    let Some(egui::OutputCommand::CopyText(text)) = sent(&mut d, "Copy to send in a chat") else {
+        panic!("not copied")
+    };
+    assert!(text.starts_with("Where is 50% & “more”?\n\n(Platen ") && text.contains("T-shirt in 3D"), "{text}");
+}
+
+#[test]
 fn an_update_that_was_installed_offers_to_restart() {
     let mut d = Desk::new("update");
     assert!(d.ui.query_by_label("Restart to update").is_none());
