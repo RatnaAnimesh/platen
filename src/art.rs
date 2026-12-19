@@ -3,8 +3,9 @@
 use crate::render::Texture;
 use image::RgbaImage;
 use rayon::prelude::*;
+use resvg::usvg::{self, FontdbResolver, fontdb};
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Formats read without any other program.
 pub const NATIVE: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff", "svg"];
@@ -53,13 +54,55 @@ pub fn read_native(path: &Path, width: u32) -> Result<RgbaImage, String> {
     Ok(reader.decode().map_err(|e| format!("{name}: {e}"))?.into_rgba8())
 }
 
+/// Every installed font. Finding them is slow, so only ask for art that has live text.
+static INSTALLED: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+    let mut all = fontdb::Database::new();
+    all.load_system_fonts();
+    Arc::new(all)
+});
+static FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| FontdbResolver::new(|| INSTALLED.clone()));
+
+fn has_text(svg: &[u8]) -> bool {
+    svg.windows(5).any(|w| w == b"<text")
+}
+
+/// Fonts an SVG's live text asks for that this computer does not have, so another is drawn in their place.
+pub fn missing_fonts(path: &Path) -> Vec<String> {
+    /// Notes what is asked for, and answers as usual.
+    struct Watch(Mutex<Vec<String>>);
+    impl usvg::FontResolver for Watch {
+        fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+            if let Some(usvg::FontFamily::Named(name)) = font.families().first() {
+                let wanted = fontdb::Query { families: &[fontdb::Family::Name(name)], ..Default::default() };
+                let mut missing = self.0.lock().unwrap();
+                if INSTALLED.query(&wanted).is_none() && !missing.contains(name) {
+                    missing.push(name.clone());
+                }
+            }
+            FONTS.select_font(font)
+        }
+        fn select_fallback(&self, c: char, font: &usvg::Font, used: &[usvg::FontKey]) -> Option<usvg::FontKey> {
+            FONTS.select_fallback(c, font, used)
+        }
+        fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+            FONTS.load(key)
+        }
+    }
+    let data = if extension(path) == "svg" { std::fs::read(path).unwrap_or_default() } else { vec![] };
+    if !has_text(&data) {
+        return vec![];
+    }
+    let watch = Watch(Mutex::default());
+    let resolvers = usvg::Resolvers { font: &watch, ..Default::default() };
+    let _ = usvg::Tree::from_data(&data, &usvg::Options::default(), &resolvers);
+    std::mem::take(&mut *watch.0.lock().unwrap())
+}
+
 fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, String> {
-    use resvg::{tiny_skia, usvg};
+    use resvg::tiny_skia;
     let options = usvg::Options { resources_dir: dir.map(Into::into), ..Default::default() };
     let mut resolvers = usvg::Resolvers::default();
-    // Finding every installed font is slow, so only do it for art that has live text.
-    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
-    if data.windows(5).any(|w| w == b"<text") {
+    if has_text(data) {
         resolvers.font = &*FONTS;
     }
     let tree = usvg::Tree::from_data(data, &options, &resolvers).map_err(|e| e.to_string())?;
@@ -223,6 +266,25 @@ pub fn unpremultiply(data: &mut [u8]) {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn fonts_this_computer_lacks_are_named() {
+        let file = std::env::temp_dir().join(format!("platen-font-{}.svg", std::process::id()));
+        let svg = |family: &str| {
+            let text = format!(r#"<g><text y="20" font-family="{family}">Hi</text></g>"#);
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30">{text}{text}</svg>"#)
+        };
+        std::fs::write(&file, svg("No Such Font, Arial")).unwrap();
+        assert_eq!(missing_fonts(&file), ["No Such Font"]);
+        std::fs::write(&file, svg("sans-serif")).unwrap();
+        assert!(missing_fonts(&file).is_empty());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_sample_needs_no_fonts() {
+        assert!(!has_text(crate::project::SAMPLE.1), "it would look different on every computer");
+    }
 
     #[test]
     fn encoding_is_the_inverse_of_decoding() {

@@ -34,7 +34,9 @@ impl Art {
     pub fn open(path: &Path) -> Result<Self, String> {
         // Taken first: if the file is saved again while it is being read, the next look notices.
         let stamp = stamp(path);
-        Ok(Self::new(link::read(path, PREVIEW_MAX)?, link::is_vector(path), stamp))
+        let mut art = Self::new(link::read(path, PREVIEW_MAX)?, link::is_vector(path), stamp);
+        art.study.missing_fonts = art::missing_fonts(path);
+        Ok(art)
     }
 
     pub fn new(img: RgbaImage, vector: bool, stamp: u64) -> Self {

@@ -18,7 +18,8 @@ and the unsaved drawing is already on the shirt.
 - **Follows your editor live.** Press “Edit in VectorCraft” and every change you make there appears on the
   garment, before you save.
 - **Tells you what would go wrong.** Low resolution, lines too thin to print, faint edges that would turn into
-  a white halo, ink outside the printable area, a navy design on a navy shirt. Most warnings have a button that
+  a white halo, ink outside the printable area, a font this computer
+  lacks, a navy design on a navy shirt. Most warnings have a button that
   fixes them.
 - **Compares colours and sizes.** Every garment colour you sell side by side, with a note on those where the
   design is hard to see. Sizes are drawn to one scale, because a print does not grow with the shirt.

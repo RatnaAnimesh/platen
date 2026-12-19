@@ -16,6 +16,8 @@ pub struct Study {
     pub visible: [f32; 4],
     pub histogram: Histogram,
     pub inks_needed: usize,
+    /// Fonts the file asks for that this computer lacks.
+    pub missing_fonts: Vec<String>,
     /// Share of the drawn area that is see-through, not counting smoothed outlines.
     pub soft: f32,
     /// (line width as a fraction of the file's width, share of ink in lines thinner than that)
@@ -62,6 +64,7 @@ impl Study {
             width,
             height,
             vector,
+            missing_fonts: vec![],
             visible,
             inks_needed: histogram.inks_needed(8),
             histogram,
@@ -179,6 +182,12 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     if study.histogram.bins.is_empty() {
         say(Level::Stop, "Nothing to print".into(), "The artwork is completely transparent.".into(), None);
         return out;
+    }
+
+    if !study.missing_fonts.is_empty() {
+        let detail = "Not on this computer, so the lettering is drawn in another font. \
+                      Turn the text into outlines in your editor, or install the font.";
+        say(Level::Warn, format!("Missing font: {}", study.missing_fonts.join(", ")), detail.into(), None);
     }
 
     if study.vector {

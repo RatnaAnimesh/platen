@@ -1,0 +1,4 @@
+# One at a time: each test that draws opens its own graphics driver, and Linux's Vulkan loader can crash when
+# one is being closed while another opens. The app itself only ever opens one.
+[env]
+RUST_TEST_THREADS = "1"

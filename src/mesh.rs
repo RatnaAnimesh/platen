@@ -207,7 +207,6 @@ impl Mesh {
         Some(Self { vertices, indices, panels })
     }
 
-    /// The nearest surface point a ray meets: panel index, pattern position and distance.
     /// Draped position and normal at a point of a flat pattern piece.
     pub fn at(&self, panel: &Panel, uv: Vec2) -> Option<(Vec3, Vec3)> {
         self.indices[panel.indices.start as usize..panel.indices.end as usize].chunks_exact(3).find_map(|tri| {
@@ -222,6 +221,7 @@ impl Mesh {
         })
     }
 
+    /// The nearest surface point a ray meets: panel index, pattern position and distance.
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(usize, Vec2, f32)> {
         let mut best: Option<(usize, Vec2, f32)> = None;
         for (pi, panel) in self.panels.iter().enumerate() {
@@ -238,7 +238,8 @@ impl Mesh {
                 let q = s.cross(e1);
                 let v = dir.dot(q) / det;
                 let t = e2.dot(q) / det;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && best.is_none_or(|b| t < b.2) {
+                // A hair beyond each edge, or a ray through a seam of two triangles could slip between them.
+                if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0002 && t > 0.0 && best.is_none_or(|b| t < b.2) {
                     best = Some((pi, a.uv * (1.0 - u - v) + b.uv * u + c.uv * v, t));
                 }
             }
@@ -303,5 +304,17 @@ mod tests {
         assert_eq!(panel, 0);
         assert!(uv.distance(Vec2::new(5.0, 10.0)) < 1e-4 && (t - 8.0).abs() < 1e-4);
         assert!(quad().raycast(Vec3::new(20.0, 5.0, 8.0), -Vec3::Z).is_none());
+    }
+
+    #[test]
+    fn no_ray_slips_between_two_triangles() {
+        let m = quad();
+        for i in 1..2000 {
+            // Aimed at the edge the two triangles share, from all over.
+            let t = i as f32 / 200.0;
+            let eye = Vec3::new((t * 37.0).sin() * 30.0, (t * 23.0).cos() * 30.0, 41.7);
+            let dir = (Vec3::new(t, t, 0.0) - eye).normalize();
+            assert!(m.raycast(eye, dir).is_some(), "missed at {t}");
+        }
     }
 }

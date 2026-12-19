@@ -69,7 +69,8 @@ impl Desk {
         let a = self.ui.state();
         let s = a.stage.as_ref().unwrap().drawn.as_ref().unwrap();
         let size = self.ui.ctx.content_rect().size();
-        let q = a.r.locate(s, size.x / size.y, a.area().panel, at).unwrap();
+        let q = a.r.locate(s, size.x / size.y, a.area().panel, at);
+        let q = q.unwrap_or_else(|| panic!("{at} on {} is out of sight from {:?}", a.area().panel, s.camera));
         egui::pos2(q.x * size.x, q.y * size.y)
     }
 

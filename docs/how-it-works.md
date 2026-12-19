@@ -75,7 +75,8 @@ cargo test
 ```
 
 The tests open the real window without a screen, then click, drag, drop files and export through it. They need a graphics
-adapter; on Linux a software one will do (`mesa-vulkan-drivers`). Three more are skipped unless asked for:
+adapter; on Linux a software one will do (`mesa-vulkan-drivers`). They run one at a time, because Linux’s Vulkan loader can
+crash when one test closes its driver while another opens one. Three more are skipped unless asked for:
 
 ```bash
 EDITOR=vector DIR=/path/to/project FILE=art/logo.svg cargo test --test live -- --ignored --nocapture

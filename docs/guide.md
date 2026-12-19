@@ -126,4 +126,6 @@ On Windows, PowerShell does not wait for windowed programs. Add `| Out-Default` 
   the reason.
 - **“Changes show here when you save.”** The editor was already open. See above.
 - **A file is missing.** The last good picture stays on the product. Put the file back in `art` and it reconnects.
+- **The lettering looks different.** The file uses live text in a font this computer lacks. Platen names the font. Turn
+  the text into outlines in your editor; print shops ask for that anyway.
 - Anything else: [open an issue](https://github.com/RatnaAnimesh/platen/issues), with the project folder if you can share it.
