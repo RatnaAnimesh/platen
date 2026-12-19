@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1400" width="1200" height="1400">
+<defs><clipPath id="c"><circle cx="600" cy="560" r="430"/></clipPath></defs>
+<g clip-path="url(#c)"><rect width="1200" height="1400" fill="#f2b441"/>
+<circle cx="600" cy="470" r="210" fill="#e4572e"/>
+<g fill="#f2b441"><rect x="300" y="500" width="600" height="14"/><rect x="300" y="548" width="600" height="20"/><rect x="300" y="602" width="600" height="28"/></g>
+<path d="M100 760 L360 480 L520 640 L700 420 L1100 800 L1100 1100 L100 1100Z" fill="#1f6f78"/>
+<path d="M360 480 L300 545 L360 570 L400 540 L430 552Z M700 420 L620 518 L690 560 L740 520 L800 515Z" fill="#f7efe0"/>
+<path d="M100 860 Q350 760 600 850 T1100 830 L1100 1100 L100 1100Z" fill="#17313e"/></g>
+<circle cx="600" cy="560" r="430" fill="none" stroke="#17313e" stroke-width="26"/>
+<text x="600" y="1180" font-family="Avenir Next, Helvetica, Arial" font-weight="800" font-size="168" text-anchor="middle" fill="#e4572e" letter-spacing="8">HIGH TIDE</text>
+<text x="600" y="1290" font-family="Avenir Next, Helvetica, Arial" font-weight="700" font-size="62" text-anchor="middle" fill="#1f6f78" letter-spacing="22">SURF CLUB 1974</text>
+</svg>
