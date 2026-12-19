@@ -7,7 +7,7 @@ use crate::print::{self, hex};
 use crate::products::{Area, INCH, Method, Product};
 use crate::project::{Dye, Item, Layer, Project, scene};
 use crate::render::{Camera, Renderer, Scene};
-use crate::shelf::{Shelf, id};
+use crate::shelf::{Art, Shelf, id};
 use glam::vec2;
 use image::{RgbImage, RgbaImage};
 use rayon::prelude::*;
@@ -53,19 +53,19 @@ pub fn shots(item: &Item) -> Vec<(String, Camera)> {
 }
 
 /// The shape of a die-cut sticker, from everything printed on it.
-pub fn sticker_cut(shelf: &mut Shelf, item: &Item, dye: &Dye) -> Result<(u64, RgbaImage), String> {
+pub fn sticker_cut(item: &Item, art: impl Fn(&Layer) -> Option<std::sync::Arc<Art>>) -> RgbaImage {
     const SIDE: f32 = 14.0; // the sheet in cloth.wgsl
     const PX: f32 = 1024.0 / SIDE;
     let area = &item.product().areas[0];
-    let room = area.size(false);
-    let img = print::compose(item, area, dye, shelf, PX * INCH)?;
     let mut sheet = RgbaImage::new(1024, 1024);
-    let at = |cm: f32| (cm * PX).round() as i64;
-    image::imageops::replace(&mut sheet, &img, at((SIDE - room.x) / 2.0), at(SIDE / 2.0 - area.top.y));
-    let cut = prep::die_cut(&sheet, 0.25 * PX);
-    let mut h = std::hash::DefaultHasher::new();
-    std::hash::Hash::hash(cut.as_raw(), &mut h);
-    Ok((std::hash::Hasher::finish(&h), cut))
+    for l in print::layers(item, area) {
+        let Some(known) = art(l) else { continue };
+        let w = ((l.width * PX).round() as u32).clamp(1, 4096);
+        let img = art::resize(&known.image, w, ((w as f32 * l.aspect).round() as u32).clamp(1, 4096));
+        let moved = Layer { y: l.y + SIDE / 2.0 - area.top.y, ..l.clone() };
+        print::over(&mut sheet, &print::stamp(&img, &moved, (1024, 1024), PX));
+    }
+    prep::die_cut(&sheet, 0.25 * PX)
 }
 
 /// A scene with its textures loaded.
@@ -74,10 +74,12 @@ pub fn dressed(r: &mut Renderer, shelf: &mut Shelf, item: &Item, dye: &Dye, came
     let mut s = scene(item, camera, |l| keys.get(&id(l)).copied());
     (s.color, s.heather) = (dye.rgb, dye.heather);
     if item.product().id == "sticker" && !s.decals.is_empty() {
-        let (key, cut) = sticker_cut(shelf, item, dye)?;
-        if !r.has_art(key) {
-            r.set_art(key, &art::texture(&cut));
+        for l in &item.layers {
+            shelf.get(&l.file)?;
         }
+        let cut = sticker_cut(item, |l| shelf.known(&l.file));
+        let key = 1; // one cut at a time
+        r.set_art(key, &art::texture(&cut));
         s.cut = Some(key);
     }
     Ok(s)
@@ -168,7 +170,9 @@ pub fn run(
                 }
                 let dir = folder("Films")?;
                 let through = print::layers(item, area).any(|l| l.prep.knockout);
-                let kind = |d: &Dye| if through { hex(d.rgb) } else { print::needs_underbase(d.rgb).to_string() };
+                let kind = |d: &Dye| {
+                    if through { hex(d.rgb) } else { print::needs_underbase(d.rgb).to_string() }
+                };
                 for (suffix, dye) in runs(item, kind) {
                     let about = format!("{} - {title}{suffix}", project.name);
                     if let Some((_, pdf)) = print::film_set(item, area, dye, shelf, &about)? {
@@ -214,7 +218,8 @@ fn runs(item: &Item, kind: impl Fn(&Dye) -> String) -> Vec<(String, &Dye)> {
 
 /// A name every file system accepts.
 pub fn file_name(title: &str, ext: &str) -> String {
-    let safe: String = title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let safe: String =
+        title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
     format!("{}.{ext}", safe.trim_matches([' ', '.']))
 }
 
@@ -229,7 +234,9 @@ fn inch(v: f32) -> String {
 /// Where a print goes, in the words a press operator measures by.
 pub fn position(item: &Item, layer: &Layer, visible: [f32; 4]) -> String {
     let product = item.product();
-    let Some(area) = product.area(&layer.area) else { return String::new() };
+    let Some(area) = product.area(&layer.area) else {
+        return String::new();
+    };
     let (c, half, _) = layer.outline(visible, area.top * item.scale());
     let side = if c.x.abs() < 0.15 {
         "centred".to_string()
@@ -248,7 +255,7 @@ pub fn position(item: &Item, layer: &Layer, visible: [f32; 4]) -> String {
 }
 
 /// Height of the neckline at the middle of a body panel.
-fn collar(product: &Product, area: &Area) -> Option<f32> {
+pub fn collar(product: &Product, area: &Area) -> Option<f32> {
     if !matches!(product.id, "tee" | "long" | "crew" | "hoodie") || !matches!(area.panel, "front" | "back") {
         return None;
     }
@@ -302,7 +309,14 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
             let names: Vec<&str> = product.sizes.iter().map(|s| s.name).collect();
             page.text(x, 10.5, 8.0, false, GREY, &format!("Sizes {}", names.join(", ")));
         }
-        let columns = [(L, "Artwork"), (4.6, "Placement"), (8.0, "Printed size"), (12.2, "Position"), (19.6, "Method"), (23.0, "Inks")];
+        let columns = [
+            (L, "Artwork"),
+            (4.6, "Placement"),
+            (8.0, "Printed size"),
+            (12.2, "Position"),
+            (19.6, "Method"),
+            (23.0, "Inks"),
+        ];
         let table = |p: &mut Page, y: f32| {
             for (x, t) in columns {
                 p.text(x, y, 8.0, true, INK, t);
@@ -340,7 +354,9 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
             }
             let prep = l.prep_for(&known.study);
             let inks: Vec<[u8; 3]> = match l.method {
-                Method::Screen => known.palette(l).iter().enumerate().map(|(i, c)| *prep.swaps.get(&(i as u8)).unwrap_or(c)).collect(),
+                Method::Screen => {
+                    known.palette(l).iter().enumerate().map(|(i, c)| *prep.swaps.get(&(i as u8)).unwrap_or(c)).collect()
+                }
                 Method::Embroidery => known.study.histogram.palette(known.study.inks_needed),
                 _ => vec![],
             };
@@ -364,7 +380,8 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
 fn swatch(img: &RgbaImage, v: [f32; 4], cloth: [u8; 3]) -> (RgbImage, f32, f32) {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let (x, y) = ((v[0] * w) as u32, (v[1] * h) as u32);
-    let part = image::imageops::crop_imm(img, x, y, (((v[2] - v[0]) * w) as u32).max(1), (((v[3] - v[1]) * h) as u32).max(1));
+    let part =
+        image::imageops::crop_imm(img, x, y, (((v[2] - v[0]) * w) as u32).max(1), (((v[3] - v[1]) * h) as u32).max(1));
     let small = art::fit(&part.to_image(), 420);
     let mut out = RgbImage::from_pixel(small.width() + 24, small.height() + 24, image::Rgb(cloth));
     for (x, y, p) in small.enumerate_pixels() {
@@ -380,7 +397,14 @@ fn swatch(img: &RgbaImage, v: [f32; 4], cloth: [u8; 3]) -> (RgbImage, f32, f32) 
 }
 
 /// Every lineup colour side by side.
-pub fn lineup_sheet(r: &mut Renderer, shelf: &mut Shelf, item: &Item, camera: Camera, backdrop: [u8; 3], side: u32) -> Result<RgbaImage, String> {
+pub fn lineup_sheet(
+    r: &mut Renderer,
+    shelf: &mut Shelf,
+    item: &Item,
+    camera: Camera,
+    backdrop: [u8; 3],
+    side: u32,
+) -> Result<RgbaImage, String> {
     // Step back a little, so that no shadow is cut off at the edge of its tile.
     let camera = Camera { zoom: camera.zoom * 0.86, ..camera };
     let n = item.lineup.len() as u32;
@@ -391,7 +415,12 @@ pub fn lineup_sheet(r: &mut Renderer, shelf: &mut Shelf, item: &Item, camera: Ca
         let mut s = dressed(r, shelf, item, d, camera)?;
         s.backdrop = Some(backdrop);
         let img = r.image(&s, side, side)?;
-        image::imageops::replace(&mut out, &img, i64::from(i as u32 % across * side), i64::from(i as u32 / across * side));
+        image::imageops::replace(
+            &mut out,
+            &img,
+            i64::from(i as u32 % across * side),
+            i64::from(i as u32 / across * side),
+        );
     }
     Ok(out)
 }

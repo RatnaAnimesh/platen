@@ -4,6 +4,7 @@ use crate::prep::{Edges, Histogram, distance_to};
 use crate::products::{INCH, Method, Product};
 use crate::project::{Dye, Item, Layer};
 use image::RgbaImage;
+use rayon::prelude::*;
 
 /// What was learned from the pixels. Independent of size, product and colour.
 #[derive(Clone, Debug)]
@@ -26,16 +27,14 @@ impl Study {
     pub fn new(img: &RgbaImage, width: u32, height: u32, vector: bool) -> Self {
         let (w, h) = (img.width() as usize, img.height() as usize);
         let alpha = |x: usize, y: usize| img.as_raw()[(y * w + x) * 4 + 3];
-        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-        let (mut drawn, mut soft) = (0_u32, 0_u32);
-        for y in 0..h {
+        let row = |y: usize| {
+            let (mut x0, mut x1, mut drawn, mut soft) = (w, 0, 0_u32, 0_u32);
             for x in 0..w {
                 let a = alpha(x, y);
                 if a < 8 {
                     continue;
                 }
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-                drawn += 1;
+                (x0, x1, drawn) = (x0.min(x), x + 1, drawn + 1);
                 if a < 245 {
                     // An outline has solid ink within two pixels; a fade does not change that fast.
                     let solid = (x.saturating_sub(2)..(x + 3).min(w)).any(|i| alpha(i, y) > 250)
@@ -45,30 +44,19 @@ impl Study {
                     soft += u32::from(!(solid && clear));
                 }
             }
-        }
+            (x0, if drawn > 0 { y } else { h }, x1, if drawn > 0 { y + 1 } else { 0 }, drawn, soft)
+        };
+        let (x0, y0, x1, y1, drawn, soft) = (0..h).into_par_iter().map(row).reduce(
+            || (w, h, 0, 0, 0, 0),
+            |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3), a.4 + b.4, a.5 + b.5),
+        );
         let visible = if drawn == 0 {
             [0.0, 0.0, 1.0, 1.0]
         } else {
             [x0 as f32 / w as f32, y0 as f32 / h as f32, x1 as f32 / w as f32, y1 as f32 / h as f32]
         };
 
-        // Granulometry: how much ink disappears when nothing narrower than a given width can be drawn.
-        let mut thin = vec![];
-        let ink: Vec<bool> = img.pixels().map(|p| p[3] > 127).collect();
-        let total = ink.iter().filter(|i| **i).count();
-        if total > 0 {
-            let depth = distance_to(&ink.iter().map(|i| !i).collect::<Vec<_>>(), w);
-            for r in [1.0_f32, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] {
-                let core: Vec<bool> = depth.iter().map(|d| *d > r).collect();
-                let lost = if core.iter().any(|c| *c) {
-                    let back = distance_to(&core, w);
-                    ink.iter().zip(back).filter(|(i, d)| **i && *d > r + 0.9).count()
-                } else {
-                    total
-                };
-                thin.push((r * 2.0 / w as f32, lost as f32 / total as f32));
-            }
-        }
+        let thin = strokes(img);
         let histogram = Histogram::new(img);
         Self {
             width,
@@ -91,6 +79,61 @@ impl Study {
         // Pixels are whole: reading between two measured widths would blame lines that are wide enough.
         self.thin.iter().rev().find(|(w, _)| *w <= limit / width).map_or(0.0, |t| t.1)
     }
+}
+
+/// How much of the ink sits in strokes narrower than each of ten widths (a share of the picture's width).
+fn strokes(img: &RgbaImage) -> Vec<(f32, f32)> {
+    const RADII: [f32; 10] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+    const MOST: f32 = 10.0;
+    const REACH: usize = 11;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let blank: Vec<bool> = img.pixels().map(|p| p[3] <= 127).collect();
+    let total = blank.iter().filter(|b| !**b).count();
+    if total == 0 {
+        return vec![];
+    }
+    // Local thickness: each pixel gets the radius of the largest disc of ink that covers it.
+    let depth = distance_to(&blank, w);
+    let broad: Vec<bool> = depth.iter().map(|d| *d > MOST).collect();
+    let from_broad = if broad.contains(&true) { distance_to(&broad, w) } else { vec![f32::MAX; w * h] };
+    // A disc inside a neighbour's disc adds nothing; those that remain run down the middle of strokes.
+    let spine = |x: usize, y: usize| {
+        let d = depth[y * w + x];
+        d > 0.0
+            && d <= MOST
+            && !(-1_i32..=1).any(|j| {
+                (-1_i32..=1).any(|i| {
+                    let (u, v) = (x.wrapping_add_signed(i as isize), y.wrapping_add_signed(j as isize));
+                    (i, j) != (0, 0) && u < w && v < h && depth[v * w + u] >= d + ((i * i + j * j) as f32).sqrt() - 0.01
+                })
+            })
+    };
+    const BAND: usize = 64;
+    let mut thick = vec![0.0_f32; w * h];
+    thick.par_chunks_mut(w * BAND).enumerate().for_each(|(n, band)| {
+        let (y0, y1) = (n * BAND, n * BAND + band.len() / w);
+        for y in y0.saturating_sub(REACH)..(y1 + REACH).min(h) {
+            for x in (0..w).filter(|x| spine(*x, y)) {
+                let d = depth[y * w + x];
+                let r = d + 0.9; // pixels have a size of their own
+                for v in (y as f32 - r).ceil().max(y0 as f32) as usize..=((y as f32 + r) as usize).min(y1 - 1) {
+                    let half = (r * r - (v as f32 - y as f32).powi(2)).max(0.0).sqrt();
+                    let (from, to) =
+                        ((x as f32 - half).ceil().max(0.0) as usize, ((x as f32 + half) as usize).min(w - 1));
+                    for t in &mut band[(v - y0) * w + from..=(v - y0) * w + to] {
+                        *t = t.max(d);
+                    }
+                }
+            }
+        }
+    });
+    let mut lost = [0_usize; RADII.len()];
+    for i in (0..w * h).filter(|i| !blank[*i] && from_broad[*i] > MOST + 0.9) {
+        for (n, r) in lost.iter_mut().zip(RADII) {
+            *n += usize::from(thick[i] <= r);
+        }
+    }
+    RADII.iter().zip(lost).map(|(r, n)| (r * 2.0 / w as f32, n as f32 / total as f32)).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,7 +211,12 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
         let lost = 1.0 - shows;
         let on = &dye.name;
         if shows < 0.35 {
-            say(Level::Stop, format!("Hard to see on {on}"), format!("{} of the design is close to the shirt colour.", percent(lost)), None);
+            say(
+                Level::Stop,
+                format!("Hard to see on {on}"),
+                format!("{} of the design is close to the shirt colour.", percent(lost)),
+                None,
+            );
         } else if lost > 0.06 {
             let same = "will print as ink that matches the shirt".to_string();
             let fix = (!prep.knockout).then_some(("Let the shirt show", Fix::Knockout));
@@ -199,7 +247,11 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     if thin > 0.012 {
         let mm = limits.line * 10.0;
         let level = if thin > 0.15 { Level::Stop } else { Level::Warn };
-        let detail = format!("{} of the ink is in lines under {mm:.1} mm, which {} tends to lose.", percent(thin), layer.method.name());
+        let detail = format!(
+            "{} of the ink is in lines under {mm:.1} mm, which {} tends to lose.",
+            percent(thin),
+            layer.method.name()
+        );
         say(level, "Very fine lines".into(), detail, None);
     }
 
@@ -231,7 +283,9 @@ pub fn repair(fix: &Fix, study: &Study, layer: &mut Layer, item: &Item) {
         Fix::Width(w) => layer.width = *w,
         Fix::Inks(n) => layer.prep.inks = *n,
         Fix::Fit => {
-            let Some(area) = item.product().area(&layer.area) else { return };
+            let Some(area) = item.product().area(&layer.area) else {
+                return;
+            };
             let fresh = item.place(&layer.file, layer.aspect, study.visible, area);
             layer.angle = 0.0;
             if fresh.width < layer.width {

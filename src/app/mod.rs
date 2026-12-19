@@ -1,0 +1,996 @@
+//! The window. Anything slower than a frame happens on another thread and reports back as a `Msg`.
+
+mod bars;
+pub mod home;
+mod look;
+mod stage;
+mod tag;
+#[cfg(test)]
+mod tests;
+
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
+use eframe::egui_wgpu::RenderState;
+use home::Settings;
+use look::Look;
+use notify::Watcher;
+use platen::export::{self, Want};
+use platen::link::{self, Editor, Event, Live};
+use platen::products::{Area, Product};
+use platen::project::{Dye, History, Item, Layer, Project, art_path, free_name, scene};
+use platen::render::{Camera, Canvas, Renderer, Scene, Texture};
+use platen::shelf::{self, Art, Shelf};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+pub struct Start {
+    dir: PathBuf,
+    project: Project,
+    /// An artwork to put on the project right away.
+    art: Option<PathBuf>,
+    settings: Settings,
+    /// Print the time from launch to a finished frame, then quit.
+    bench: Option<Instant>,
+    early: Vec<String>,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+}
+
+impl Start {
+    pub fn bench(mut self, since: Option<Instant>) -> Self {
+        self.bench = since;
+        self
+    }
+
+    pub fn art(mut self, file: Option<PathBuf>) -> Self {
+        self.art = file;
+        self
+    }
+
+    /// Opening a window takes the system a while. Meanwhile, read what it is going to show.
+    pub fn new(dir: PathBuf, project: Project, settings: Settings) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let product = project.item().product();
+        rayon::spawn(move || _ = product.mesh());
+        let mut early: Vec<String> =
+            project.item().layers.iter().filter(|l| !l.hidden).map(|l| l.file.clone()).collect();
+        early.sort();
+        early.dedup();
+        for file in early.clone() {
+            let (tx, path) = (tx.clone(), art_path(&dir, &file));
+            rayon::spawn(move || {
+                let art = read(path.as_deref());
+                let _ = tx.send(Msg::Art { file, draft: false, art });
+            });
+        }
+        Self { dir, project, art: None, settings, bench: None, early, tx, rx }
+    }
+}
+
+fn read(path: Option<&Path>) -> Result<Art, String> {
+    match path {
+        None => Err("This file is outside the project folder".into()),
+        Some(p) if !p.is_file() => Err("The file is missing from the project folder".into()),
+        Some(p) => Art::open(p),
+    }
+}
+
+enum Msg {
+    Art {
+        file: String,
+        draft: bool,
+        art: Result<Art, String>,
+    },
+    Texture {
+        key: u64,
+        texture: Texture,
+    },
+    Cut {
+        key: u64,
+        texture: Texture,
+    },
+    /// New artwork, already copied into the project.
+    Added {
+        file: String,
+        art: Art,
+        spot: Spot,
+    },
+    Made {
+        editor: &'static Editor,
+        file: String,
+        art: Art,
+        spot: Spot,
+    },
+    Changed(String),
+    Picked {
+        paths: Vec<PathBuf>,
+        spot: Spot,
+    },
+    OpenProject(PathBuf),
+    Located(&'static Editor, PathBuf),
+    Link(&'static str, Event),
+    Progress(f32, String),
+    Exported(Result<(PathBuf, usize), String>),
+    Saved(PathBuf),
+    Failed(String),
+}
+
+/// Where new artwork should go.
+#[derive(Clone)]
+struct Spot {
+    project: PathBuf,
+    product: &'static str,
+    area: &'static str,
+    /// cm from the top middle of the area, where it was dropped.
+    at: Option<glam::Vec2>,
+    /// Take the place of this layer instead.
+    replace: Option<usize>,
+}
+
+#[derive(Default)]
+struct Slot {
+    art: Option<Arc<Art>>,
+    thumb: Option<TextureHandle>,
+    error: Option<String>,
+    /// Showing unsaved work from an editor, which outranks the file.
+    draft: bool,
+    loading: bool,
+    again: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum View {
+    Worn,
+    Flat,
+    Colours,
+    Sizes,
+}
+
+struct Surface {
+    canvas: Canvas,
+    id: egui::TextureId,
+    drawn: Option<Scene>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Drag {
+    None,
+    Turn,
+    Pan,
+    Move { grab: glam::Vec2, from: glam::Vec2 },
+    Size { centre: egui::Pos2, reach: f32, width: f32 },
+    Rotate { centre: egui::Pos2, from: f32, angle: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkState {
+    Opening,
+    Live,
+    OnSave,
+}
+
+struct Toast {
+    text: String,
+    bad: bool,
+    show: Option<PathBuf>,
+    at: Instant,
+}
+
+pub struct App {
+    settings: Settings,
+    dir: PathBuf,
+    project: Project,
+    history: History,
+    saved: Project,
+    changed: Option<Instant>,
+    r: Renderer,
+    gpu: RenderState,
+    stage: Option<Surface>,
+    tiles: Vec<Surface>,
+    art: HashMap<String, Slot>,
+    /// The picture last shown for a layer, kept up until its next one is ready.
+    looks: HashMap<(usize, usize, [u8; 3]), u64>,
+    busy: HashSet<u64>,
+    cut: (u64, Option<u64>),
+    inks: HashMap<(u64, u8), Vec<[u8; 3]>>,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+    ctx: egui::Context,
+    watcher: Option<notify::RecommendedWatcher>,
+    selected: Option<usize>,
+    area: &'static str,
+    camera: Camera,
+    goal: Option<Camera>,
+    unfold: f32,
+    view: View,
+    drag: Drag,
+    links: HashMap<&'static str, (Live, LinkState)>,
+    want: Want,
+    export: Option<(f32, String, Arc<AtomicBool>)>,
+    toast: Option<Toast>,
+    look: Look,
+    painted: [u8; 3],
+    bench: Option<Instant>,
+    saw: Option<f32>,
+    frames: u32,
+}
+
+/// Send work to the pool and its answer back to the window.
+fn later(tx: &mpsc::Sender<Msg>, ctx: &egui::Context, work: impl FnOnce() -> Msg + Send + 'static) {
+    let (tx, ctx) = (tx.clone(), ctx.clone());
+    rayon::spawn(move || {
+        let _ = tx.send(work());
+        ctx.request_repaint();
+    });
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, start: Start) -> Self {
+        cc.egui_ctx.set_fonts(look::fonts());
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let gpu = cc.wgpu_render_state.clone().expect("the window is drawn with wgpu");
+        let look = Look::new(start.project.backdrop);
+        look.apply(&cc.egui_ctx);
+        let mut app = Self {
+            r: Renderer::new(&gpu.device, &gpu.queue),
+            gpu,
+            settings: start.settings,
+            history: History::new(&start.project),
+            saved: start.project.clone(),
+            painted: start.project.backdrop,
+            dir: PathBuf::new(),
+            project: start.project,
+            changed: None,
+            stage: None,
+            tiles: vec![],
+            art: HashMap::new(),
+            looks: HashMap::new(),
+            busy: HashSet::new(),
+            cut: (0, None),
+            inks: HashMap::new(),
+            tx: start.tx,
+            rx: start.rx,
+            ctx: cc.egui_ctx.clone(),
+            watcher: None,
+            selected: None,
+            area: "",
+            camera: Camera::default(),
+            goal: None,
+            unfold: 0.0,
+            view: View::Worn,
+            drag: Drag::None,
+            links: HashMap::new(),
+            want: Want::default(),
+            export: None,
+            toast: None,
+            look,
+            bench: start.bench,
+            saw: None,
+            frames: 0,
+        };
+        app.enter(start.dir);
+        for file in start.early {
+            app.art.entry(file).or_default().loading = true;
+        }
+        if let Some(path) = start.art {
+            let spot = app.spot();
+            app.add(vec![path], spot);
+        }
+        app
+    }
+
+    // --- Projects ------------------------------------------------------------------------------
+
+    /// Start working in a project folder; `self.project` is already its content.
+    fn enter(&mut self, dir: PathBuf) {
+        self.dir = std::path::absolute(&dir).unwrap_or(dir);
+        self.history = History::new(&self.project);
+        self.saved = self.project.clone();
+        self.changed = None;
+        self.art.clear();
+        self.looks.clear();
+        self.links.clear();
+        self.selected = None;
+        self.view = View::Worn;
+        self.face(self.item().product().areas[0].name);
+        (self.camera, self.goal) = (self.goal.unwrap_or_default(), None);
+        self.settings.last = Some(self.dir.clone());
+        self.settings.save();
+        let (tx, ctx, art) = (self.tx.clone(), self.ctx.clone(), self.dir.join("art"));
+        let _ = std::fs::create_dir_all(&art);
+        let watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            for p in e.into_iter().filter(|e| !e.kind.is_access()).flat_map(|e| e.paths) {
+                if let Some(n) = p.file_name() {
+                    let _ = tx.send(Msg::Changed(format!("art/{}", n.to_string_lossy())));
+                    ctx.request_repaint();
+                }
+            }
+        });
+        self.watcher = watcher.and_then(|mut w| w.watch(&art, notify::RecursiveMode::NonRecursive).map(|()| w)).ok();
+        if self.watcher.is_none() {
+            self.fail(
+                "Changes to artwork files will not show by themselves here. Reopen the project to see them.".into(),
+            );
+        }
+    }
+
+    fn open_project(&mut self, opened: Result<(PathBuf, Project), String>) {
+        self.save();
+        match opened {
+            Ok((dir, p)) => {
+                self.project = p;
+                self.enter(dir);
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    fn save(&mut self) {
+        if self.project != self.saved {
+            match self.project.save(&self.dir) {
+                Ok(()) => self.saved = self.project.clone(),
+                Err(e) => self.fail(e),
+            }
+        }
+        self.changed = None;
+    }
+
+    fn item(&self) -> &Item {
+        self.project.item()
+    }
+
+    fn product(&self) -> &'static Product {
+        self.item().product()
+    }
+
+    fn area(&self) -> &'static Area {
+        self.product().area(self.area).unwrap_or(&self.product().areas[0])
+    }
+
+    /// Turn the product so that an area faces the person, and make it the one new art goes to.
+    fn face(&mut self, area: &'static str) {
+        self.area = area;
+        let a = self.area();
+        let mut goal = Camera { yaw: a.yaw, pitch: a.pitch, ..Default::default() };
+        // The short way round.
+        let turns = ((self.camera.yaw - goal.yaw) / std::f32::consts::TAU).round();
+        goal.yaw += turns * std::f32::consts::TAU;
+        self.goal = Some(goal);
+    }
+
+    fn show_product(&mut self, p: &'static Product) {
+        let art = &self.art;
+        let seen = |f: &str| art.get(f).and_then(|s| s.art.as_ref()).map_or([0.0, 0.0, 1.0, 1.0], |a| a.study.visible);
+        self.project.show(p, seen);
+        self.selected = None;
+        let area = p.areas.iter().find(|a| a.name == self.area).unwrap_or(&p.areas[0]);
+        self.face(area.name);
+    }
+
+    fn select(&mut self, layer: Option<usize>) {
+        self.selected = layer.filter(|i| *i < self.item().layers.len());
+        if let Some(a) = self.selected.and_then(|i| self.product().area(&self.item().layers[i].area)) {
+            self.area = a.name;
+        }
+    }
+
+    // --- Artwork -------------------------------------------------------------------------------
+
+    fn spot(&self) -> Spot {
+        Spot { project: self.dir.clone(), product: self.product().id, area: self.area().name, at: None, replace: None }
+    }
+
+    /// Copy files into the project and place them.
+    fn add(&mut self, paths: Vec<PathBuf>, spot: Spot) {
+        for (n, path) in paths.into_iter().enumerate() {
+            let mut spot = spot.clone();
+            if n > 0 {
+                (spot.at, spot.replace) = (None, None);
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if !link::readable(&path) {
+                self.fail(format!("{name} is not a kind of artwork Platen can open"));
+                continue;
+            }
+            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+            later(&tx, &ctx, move || {
+                let art_dir = spot.project.join("art");
+                let inside = path.parent().and_then(|p| p.canonicalize().ok()) == art_dir.canonicalize().ok();
+                let to = if inside {
+                    path.clone()
+                } else {
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    free_name(&art_dir, &stem, &platen::art::extension(&path))
+                };
+                // Read before copying, so that a file nobody can open leaves nothing behind.
+                let opened = Art::open(&path).and_then(|_| {
+                    if !inside {
+                        std::fs::copy(&path, &to).map_err(|e| format!("Could not copy {name}: {e}"))?;
+                    }
+                    Art::open(&to)
+                });
+                let file = format!("art/{}", to.file_name().unwrap_or_default().to_string_lossy());
+                match opened {
+                    Ok(art) => Msg::Added { file, art, spot },
+                    Err(e) => Msg::Failed(e),
+                }
+            });
+        }
+    }
+
+    fn paste(&mut self, image: &egui::ColorImage) {
+        let (spot, [w, h]) = (self.spot(), image.resolution());
+        let data: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+        later(&self.tx, &self.ctx, move || {
+            let path = free_name(&spot.project.join("art"), "Pasted artwork", "png");
+            let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, data) else {
+                return Msg::Failed("The clipboard picture is damaged".into());
+            };
+            match platen::print::write_png(&path, &img, 300.0).and_then(|()| Art::open(&path)) {
+                Ok(art) => Msg::Added {
+                    file: format!("art/{}", path.file_name().unwrap_or_default().to_string_lossy()),
+                    art,
+                    spot,
+                },
+                Err(e) => Msg::Failed(e),
+            }
+        });
+    }
+
+    fn place(&mut self, file: String, art: Art, spot: &Spot, whole: bool) {
+        if spot.project != self.dir {
+            return; // the person has moved on to another project
+        }
+        let Some(i) = self.project.items.iter().position(|i| i.product == spot.product) else {
+            return;
+        };
+        let item = &mut self.project.items[i];
+        let Some(area) = item.product().area(spot.area) else {
+            return;
+        };
+        let aspect = art.study.height as f32 / art.study.width as f32;
+        let seen = art.study.visible;
+        match spot.replace.and_then(|n| item.layers.get_mut(n)) {
+            Some(l) => {
+                // Same place, same printed height.
+                let (middle, tall) = (glam::vec2(l.x, l.y), l.height());
+                l.width = if aspect > 0.0 { tall / aspect } else { l.width };
+                (l.file, l.aspect, l.x, l.y) = (file.clone(), aspect, middle.x, middle.y);
+                l.prep.swaps.clear();
+            }
+            None => {
+                let mut l = item.place(&file, aspect, seen, area);
+                if whole {
+                    // Drawn for this print area, so it covers it exactly.
+                    let room = area.size(item.large);
+                    (l.width, l.x, l.y) = (room.x, 0.0, room.y / 2.0);
+                } else if let Some(at) = spot.at {
+                    let half = l.drawn(seen).y / 2.0;
+                    l.align(seen, at - glam::vec2(0.0, half));
+                }
+                item.layers.push(l);
+            }
+        }
+        let last = item.layers.len() - 1;
+        self.took(file, art, false);
+        if i == self.project.current {
+            self.select(Some(spot.replace.unwrap_or(last)));
+            if self.view == View::Worn && spot.at.is_none() {
+                self.face(area.name);
+            }
+        }
+    }
+
+    /// Artwork has been read: keep it, with a small picture for the tag.
+    fn took(&mut self, file: String, art: Art, draft: bool) {
+        let small = platen::art::fit(&art.image, 420);
+        let size = [small.width() as usize, small.height() as usize];
+        let picture = egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw());
+        let thumb = self.ctx.load_texture(&file, picture, Default::default());
+        let slot = self.art.entry(file).or_default();
+        (slot.thumb, slot.error, slot.draft) = (Some(thumb), None, draft);
+        slot.art = Some(Arc::new(art));
+    }
+
+    /// Read a layer's file again, or for the first time.
+    fn load(&mut self, file: &str) {
+        let path = art_path(&self.dir, file);
+        let slot = self.art.entry(file.into()).or_default();
+        if slot.loading {
+            slot.again = true;
+            return;
+        }
+        // A change to a file that is already open arrives while it is still being written.
+        let wait = if slot.art.is_some() { 60 } else { 0 };
+        (slot.loading, slot.again) = (true, false);
+        let file = file.to_string();
+        later(&self.tx, &self.ctx, move || {
+            std::thread::sleep(Duration::from_millis(wait));
+            Msg::Art { file, draft: false, art: read(path.as_deref()) }
+        });
+    }
+
+    fn known(&self, file: &str) -> Option<&Arc<Art>> {
+        self.art.get(file)?.art.as_ref()
+    }
+
+    fn seen(&self, l: &Layer) -> [f32; 4] {
+        self.known(&l.file).map_or([0.0, 0.0, 1.0, 1.0], |a| a.study.visible)
+    }
+
+    /// The scene for an item in one colour. Whatever is not ready yet is asked for and follows soon.
+    fn scene(&mut self, item: &Item, dye: &Dye, camera: Camera) -> Scene {
+        let which = self.project.current;
+        let ground = item.ground(dye);
+        let mut keys: Vec<Option<u64>> = vec![];
+        for (n, l) in item.layers.iter().enumerate() {
+            if l.hidden {
+                keys.push(None);
+                continue;
+            }
+            if !self.art.contains_key(&l.file) {
+                self.load(&l.file);
+            }
+            let spot = (which, n, dye.rgb);
+            if let Some(art) = self.known(&l.file).cloned() {
+                let key = art.key(l, ground);
+                if self.r.has_art(key) {
+                    self.looks.insert(spot, key);
+                } else if self.busy.len() < 3 && self.busy.insert(key) {
+                    let l = l.clone();
+                    later(&self.tx, &self.ctx, move || Msg::Texture { key, texture: art.texture(&l, ground) });
+                }
+            }
+            keys.push(self.looks.get(&spot).copied());
+        }
+        let ready = |l: &Layer| keys[item.layers.iter().position(|o| std::ptr::eq(o, l))?];
+        let mut s = scene(item, camera, ready);
+        (s.color, s.heather) = (dye.rgb, dye.heather);
+        if item.product().id == "sticker" {
+            s.cut = self.sticker(item);
+        }
+        s
+    }
+
+    fn sticker(&mut self, item: &Item) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for l in item.layers.iter().filter(|l| !l.hidden) {
+            (self.known(&l.file)?.stamp, (l.x * 50.0) as i32, (l.y * 50.0) as i32).hash(&mut h);
+            ((l.width * 50.0) as i32, (l.angle * 10.0) as i32).hash(&mut h);
+        }
+        let key = h.finish();
+        if item.layers.is_empty() {
+            return None;
+        }
+        if self.cut.1 != Some(key) && self.cut.0 == 0 {
+            self.cut.0 = key;
+            let art: HashMap<String, Arc<Art>> =
+                item.layers.iter().filter_map(|l| Some((l.file.clone(), self.known(&l.file)?.clone()))).collect();
+            let item = item.clone();
+            later(&self.tx, &self.ctx, move || {
+                let cut = export::sticker_cut(&item, |l| art.get(&l.file).cloned());
+                Msg::Cut { key, texture: platen::art::texture(&cut) }
+            });
+        }
+        self.cut.1
+    }
+
+    /// A layer's inks before any are swapped. Finding them takes a moment, so they are remembered.
+    fn inks(&mut self, l: &Layer) -> Vec<[u8; 3]> {
+        let Some(art) = self.known(&l.file).cloned() else {
+            return vec![];
+        };
+        let n = l.prep_for(&art.study).inks;
+        self.inks.entry((art.stamp, n)).or_insert_with(|| art.palette(l)).clone()
+    }
+
+    // --- Editors -------------------------------------------------------------------------------
+
+    fn edit(&mut self, editor: &'static Editor, file: &str) {
+        let Some(path) = art_path(&self.dir, file) else {
+            return;
+        };
+        if let Some((live, _)) = self.links.get(editor.name)
+            && live.open(path)
+        {
+            return;
+        }
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let tell = move |e| {
+            let _ = tx.send(Msg::Link(editor.name, e));
+            ctx.request_repaint();
+        };
+        match Live::start(editor, &self.dir, Path::new(file), tell) {
+            Ok(live) => {
+                self.links.insert(editor.name, (live, LinkState::Opening));
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// A blank document the size of the print area, opened in its editor and already on the garment.
+    fn create(&mut self, editor: &'static Editor) {
+        let spot = self.spot();
+        let room = self.area().size(self.item().large);
+        let name = format!("{} {}", self.project.name, spot.area.to_lowercase());
+        later(&self.tx, &self.ctx, move || {
+            let path = free_name(&spot.project.join("art"), &name, editor.native);
+            match editor.create(&path, room).and_then(|()| Art::open(&path)) {
+                Ok(art) => Msg::Made {
+                    editor,
+                    file: format!("art/{}", path.file_name().unwrap_or_default().to_string_lossy()),
+                    art,
+                    spot,
+                },
+                Err(e) => Msg::Failed(e),
+            }
+        });
+    }
+
+    fn linked(&mut self, name: &'static str, e: Event) {
+        match e {
+            Event::Linked => {
+                if let Some(l) = self.links.get_mut(name) {
+                    l.1 = LinkState::Live;
+                }
+            }
+            Event::OnSave => {
+                if let Some(l) = self.links.get_mut(name) {
+                    l.1 = LinkState::OnSave;
+                }
+                self.say(format!("{name} was already open, so changes show here each time you save."), None);
+            }
+            Event::Draft { file, image } => {
+                static DRAFTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let stamp = DRAFTS.fetch_add(1, Ordering::Relaxed);
+                let vector = link::is_vector(Path::new(&file));
+                later(&self.tx, &self.ctx, move || Msg::Art {
+                    file,
+                    draft: true,
+                    art: Ok(Art::new(image, vector, stamp)),
+                });
+            }
+            Event::Settled { file } => self.settle(&file),
+            Event::Closed => {
+                self.links.remove(name);
+                let drafts: Vec<String> = self.art.iter().filter(|(_, s)| s.draft).map(|(f, _)| f.clone()).collect();
+                for f in drafts.iter().filter(|f| link::editor_for(Path::new(f)).name == name) {
+                    self.settle(f);
+                }
+            }
+            Event::Failed(e) => self.fail(e),
+        }
+    }
+
+    fn settle(&mut self, file: &str) {
+        if let Some(s) = self.art.get_mut(file) {
+            s.draft = false;
+        }
+        self.load(file);
+    }
+
+    // --- Leaving -------------------------------------------------------------------------------
+
+    fn start_export(&mut self) {
+        self.save();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.export = Some((0.0, "Starting".into(), stop.clone()));
+        let (tx, ctx, gpu) = (self.tx.clone(), self.ctx.clone(), self.gpu.clone());
+        let (project, dir, want) = (self.project.clone(), self.dir.clone(), self.want);
+        std::thread::spawn(move || {
+            let out = free_name(&dir.join("Exports"), &project.name, "");
+            let mut r = Renderer::new(&gpu.device, &gpu.queue);
+            let mut step = |done: f32, what: &str| {
+                let _ = tx.send(Msg::Progress(done, what.into()));
+                ctx.request_repaint();
+                !stop.load(Ordering::Relaxed)
+            };
+            let files = export::run(&project, &mut Shelf::new(&dir), &mut r, want, &out, &mut step);
+            if files.is_err() {
+                let _ = std::fs::remove_dir_all(&out); // half an export is worse than none
+            }
+            let _ = tx.send(Msg::Exported(files.map(|f| (out, f.len()))));
+            ctx.request_repaint();
+        });
+    }
+
+    fn fill_psd(&mut self) {
+        let (dir, item, area, name) = (self.dir.clone(), self.item().clone(), self.area(), self.project.name.clone());
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        // Not on the pool: the dialog stays up as long as the person likes.
+        std::thread::spawn(move || {
+            let Some(psd) = rfd::FileDialog::new()
+                .set_title("Choose a PSD mockup")
+                .add_filter("Photoshop", &["psd", "psb"])
+                .pick_file()
+            else {
+                return;
+            };
+            let filled = || -> Result<PathBuf, String> {
+                let design = platen::print::compose(&item, area, &item.color, &mut Shelf::new(&dir), 200.0)?;
+                let out_dir = dir.join("Exports");
+                std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+                let stem = psd.file_stem().unwrap_or_default().to_string_lossy();
+                let out = free_name(&out_dir, &format!("{name} - {stem}"), "png");
+                link::fill_psd(&psd, None, &design, &out)?;
+                Ok(out)
+            };
+            let _ = tx.send(filled().map_or_else(Msg::Failed, Msg::Saved));
+            ctx.request_repaint();
+        });
+        self.say("Filling the mockup. It is saved with your exports.".into(), None);
+    }
+
+    /// Ask for files without holding up the window.
+    fn pick(&self, title: &str, spot: Spot) {
+        let (tx, ctx, title) = (self.tx.clone(), self.ctx.clone(), title.to_string());
+        std::thread::spawn(move || {
+            let many = spot.replace.is_none();
+            let d = rfd::FileDialog::new().set_title(title).add_filter("Artwork", &link::extensions());
+            let paths = if many { d.pick_files() } else { d.pick_file().map(|f| vec![f]) };
+            if let Some(paths) = paths {
+                let _ = tx.send(Msg::Picked { paths, spot });
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn pick_project(&self) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            if let Some(d) = rfd::FileDialog::new()
+                .set_title("Choose a Platen project folder")
+                .set_directory(home::root())
+                .pick_folder()
+            {
+                let _ = tx.send(Msg::OpenProject(d));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn pick_editor(&self, editor: &'static Editor) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            if let Some(p) = rfd::FileDialog::new().set_title(format!("Where is {}?", editor.name)).pick_file() {
+                let _ = tx.send(Msg::Located(editor, p));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn say(&mut self, text: String, show: Option<PathBuf>) {
+        self.toast = Some(Toast { text, bad: false, show, at: Instant::now() });
+    }
+
+    fn fail(&mut self, text: String) {
+        self.toast = Some(Toast { text, bad: true, show: None, at: Instant::now() });
+    }
+
+    // --- Every frame ---------------------------------------------------------------------------
+
+    fn listen(&mut self) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Art { file, draft, art } => {
+                    let slot = self.art.entry(file.clone()).or_default();
+                    let again = if draft { false } else { std::mem::take(&mut slot.again) };
+                    if !draft {
+                        slot.loading = false;
+                    }
+                    // A file read that finishes late must not hide newer unsaved work.
+                    if draft || !slot.draft {
+                        match art {
+                            Ok(a) => self.took(file.clone(), a, draft),
+                            Err(e) => slot.error = Some(e),
+                        }
+                    }
+                    if again {
+                        self.load(&file);
+                    }
+                }
+                Msg::Texture { key, texture } => {
+                    self.busy.remove(&key);
+                    self.r.set_art(key, &texture);
+                }
+                Msg::Cut { key, texture } => {
+                    self.r.set_art(key, &texture);
+                    self.cut = (0, Some(key));
+                }
+                Msg::Added { file, art, spot } => self.place(file, art, &spot, false),
+                Msg::Made { editor, file, art, spot } => {
+                    let here = spot.project == self.dir;
+                    self.place(file.clone(), art, &spot, true);
+                    if here {
+                        self.edit(editor, &file);
+                    }
+                }
+                Msg::Changed(file) => {
+                    let stale = self.art.get(&file).is_some_and(|s| {
+                        let now = art_path(&self.dir, &file).map(|p| shelf::stamp(&p));
+                        !s.draft && s.art.as_ref().map(|a| a.stamp) != now
+                    });
+                    if stale {
+                        self.load(&file);
+                    }
+                }
+                Msg::Picked { paths, spot } => self.add(paths, spot),
+                Msg::OpenProject(dir) => self.open_project(home::open(&dir)),
+                Msg::Located(editor, path) => {
+                    editor.set_home(&path);
+                    if editor.name == link::PHOTO.name {
+                        self.settings.photocraft = Some(path);
+                    } else {
+                        self.settings.vectorcraft = Some(path);
+                    }
+                    self.settings.save();
+                    if editor.app().is_none() {
+                        self.fail(format!("That does not look like {}", editor.name));
+                    }
+                }
+                Msg::Link(name, e) => self.linked(name, e),
+                Msg::Progress(done, what) => {
+                    if let Some(e) = &mut self.export {
+                        (e.0, e.1) = (done, what);
+                    }
+                }
+                Msg::Exported(result) => {
+                    let stopped = self.export.take().is_some_and(|e| e.2.load(Ordering::Relaxed));
+                    match result {
+                        Ok((dir, n)) => self.say(format!("Exported {n} files"), Some(dir)),
+                        Err(_) if stopped => self.say("Export stopped".into(), None),
+                        Err(e) => self.fail(e),
+                    }
+                }
+                Msg::Saved(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.say(format!("Saved {name}"), Some(path));
+                }
+                Msg::Failed(e) => self.fail(e),
+            }
+        }
+    }
+
+    fn keys(&mut self, ui: &egui::Ui) {
+        let (cmd, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        let hit = |m, k| ui.ctx().input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
+        if hit(cmd | shift, Key::Z) || hit(cmd, Key::Y) {
+            self.history.redo(&mut self.project);
+            self.select(self.selected);
+        }
+        if hit(cmd, Key::Z) {
+            self.history.undo(&mut self.project);
+            self.select(self.selected);
+        }
+        if hit(cmd, Key::O) {
+            self.pick("Add artwork", self.spot());
+        }
+        if hit(cmd, Key::E) && self.export.is_none() {
+            self.start_export();
+        }
+        for (k, v) in
+            [(Key::Num1, View::Worn), (Key::Num2, View::Flat), (Key::Num3, View::Colours), (Key::Num4, View::Sizes)]
+        {
+            if hit(cmd, k) {
+                self.view = v;
+            }
+        }
+        let pasted = ui.input(|i| {
+            i.events.iter().find_map(|e| if let egui::Event::PasteImage(p) = e { Some(p.clone()) } else { None })
+        });
+        if let Some(p) = pasted {
+            self.paste(&p);
+        }
+        if ui.ctx().memory(|m| m.focused().is_some()) {
+            return; // the keys below belong to whatever has the focus
+        }
+        let Some(n) = self.selected else { return };
+        if hit(Modifiers::NONE, Key::Escape) {
+            self.selected = None;
+        } else if hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace) {
+            self.remove(n);
+        } else if let Some(l) = self.project.item_mut().layers.get_mut(n) {
+            for (k, x, y) in [
+                (Key::ArrowLeft, -1.0, 0.0),
+                (Key::ArrowRight, 1.0, 0.0),
+                (Key::ArrowUp, 0.0, -1.0),
+                (Key::ArrowDown, 0.0, 1.0),
+            ] {
+                for (m, step) in [(Modifiers::NONE, 0.1), (shift, 1.0)] {
+                    if hit(m, k) {
+                        (l.x, l.y) = (l.x + x * step, l.y + y * step);
+                    }
+                }
+            }
+        }
+    }
+
+    fn remove(&mut self, n: usize) {
+        let which = self.project.current;
+        self.project.item_mut().layers.remove(n);
+        self.looks.retain(|k, _| k.0 != which);
+        self.selected = None;
+    }
+
+    /// Note changes for undo, and save shortly after the last one.
+    fn rest(&mut self, ctx: &egui::Context) {
+        let quiet = ctx.input(|i| !i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        if quiet {
+            self.history.note(&self.project);
+        }
+        if self.project != self.saved {
+            const WAIT: Duration = Duration::from_millis(400);
+            let since = self.changed.get_or_insert_with(Instant::now).elapsed();
+            if since > WAIT && quiet {
+                self.save();
+            } else {
+                ctx.request_repaint_after(WAIT);
+            }
+        }
+        // Textures of looks long gone.
+        if self.frames.is_multiple_of(240) {
+            let used: HashSet<u64> = self.looks.values().copied().chain(self.cut.1).collect();
+            self.r.keep_art(|k| used.contains(&k));
+        }
+    }
+}
+
+impl eframe::App for App {
+    /// Also runs while another window covers this one, when nothing is drawn: an editor's news and
+    /// unsaved changes do not wait.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.listen();
+        self.rest(ctx);
+        if let Some(t) = self.bench {
+            self.measure(t);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.frames += 1;
+        if self.painted != self.project.backdrop {
+            self.painted = self.project.backdrop;
+            self.look = Look::new(self.painted);
+            self.look.apply(ui.ctx());
+        }
+        self.keys(ui);
+        let full = ui.max_rect();
+        let room = bars::room(full);
+        self.stage(ui, full, room);
+        self.bars(ui, full, room);
+        self.tag(ui, full);
+        self.toast(ui, full);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        self.look.paper.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self) {
+        self.save();
+    }
+}
+
+impl App {
+    /// Called before each frame, so the one it speaks of is already on its way to the screen.
+    fn measure(&mut self, started: Instant) {
+        let ms = started.elapsed().as_secs_f32() * 1000.0;
+        if self.frames == 1 && self.saw.is_none() {
+            self.saw = Some(ms);
+        }
+        let ready = self.stage.as_ref().and_then(|s| s.drawn.as_ref()).is_some_and(|s| !s.decals.is_empty());
+        if ready || ms > 5000.0 {
+            let first = self.saw.unwrap_or(f32::NAN);
+            println!(
+                "window {first:.0} ms, artwork {}",
+                if ready { format!("{ms:.0} ms") } else { "never: is the window covered?".into() }
+            );
+            self.bench = None;
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.ctx.request_repaint();
+    }
+}

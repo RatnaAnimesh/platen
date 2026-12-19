@@ -98,6 +98,10 @@ impl Shelf {
         Ok(art)
     }
 
+    pub fn known(&self, file: &str) -> Option<Arc<Art>> {
+        self.art.get(file).cloned()
+    }
+
     /// Hand the renderer everything an item needs, and say which texture belongs to which layer.
     pub fn dress(&mut self, r: &mut Renderer, item: &Item, dye: &Dye) -> Result<HashMap<String, u64>, String> {
         let mut keys = HashMap::new();

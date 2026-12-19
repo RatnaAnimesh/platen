@@ -1,0 +1,354 @@
+//! The real window, driven by its accessibility tree and by pointer, drawn without a screen.
+
+use super::*;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use platen::project::SAMPLE;
+
+struct Desk {
+    ui: Harness<'static, App>,
+    dir: PathBuf,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Desk {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("platen-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        home::TEST_ROOT.set(dir.clone());
+        let (project_dir, project) = home::resume(None).unwrap();
+        let mut d = Self { ui: open(project_dir, project, 1.0), dir };
+        d.until("the sample is on the shirt", |a| {
+            a.stage.as_ref().is_some_and(|s| s.drawn.as_ref().is_some_and(|s| !s.decals.is_empty()))
+        });
+        d.ui.run_steps(90);
+        d
+    }
+
+    /// Work happens on other threads, so give it real time.
+    fn until(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
+        let t = Instant::now();
+        while !ok(self.ui.state()) {
+            assert!(t.elapsed() < Duration::from_secs(60), "waited too long until {what}");
+            std::thread::sleep(Duration::from_millis(5));
+            self.ui.step();
+        }
+        self.ui.step();
+    }
+
+    fn button<'a>(&'a self, label: &'a str) -> egui_kittest::Node<'a> {
+        let all = self.ui.query_all_by_label(label);
+        let hit = all.into_iter().find(|n| !matches!(n.accesskit_node().role(), Role::Label | Role::TextRun));
+        hit.unwrap_or_else(|| panic!("no button called {label}"))
+    }
+
+    fn press(&mut self, label: &str) {
+        self.button(label).click();
+        self.ui.run_steps(3);
+    }
+
+    /// Where a spot on the garment is in the window, cm on the front panel.
+    fn spot(&self, at: glam::Vec2) -> egui::Pos2 {
+        let a = self.ui.state();
+        let s = a.stage.as_ref().unwrap().drawn.as_ref().unwrap();
+        let size = self.ui.ctx.content_rect().size();
+        let q = a.r.locate(s, size.x / size.y, a.area().panel, at).unwrap();
+        egui::pos2(q.x * size.x, q.y * size.y)
+    }
+
+    fn outline(&self) -> (glam::Vec2, glam::Vec2) {
+        let a = self.ui.state();
+        let l = &a.item().layers[a.selected.unwrap_or(0)];
+        let area = a.product().area(&l.area).unwrap();
+        let (c, h, _) = l.outline(a.seen(l), area.top * a.item().scale());
+        (c, h)
+    }
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        self.ui.hover_at(from);
+        self.ui.step();
+        self.ui.drag_at(from);
+        self.ui.step();
+        for i in 1..=8 {
+            self.ui.hover_at(from + (to - from) * (i as f32 / 8.0));
+            self.ui.step();
+        }
+        self.ui.drop_at(to);
+        self.ui.run_steps(3);
+    }
+}
+
+fn open(dir: PathBuf, project: Project, scale: f32) -> Harness<'static, App> {
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.device_descriptor = Arc::new(platen::render::device_descriptor);
+    let start = Start::new(dir, project, Settings::default());
+    Harness::builder()
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(scale)
+        .with_max_steps(400)
+        .wgpu_setup(setup.into())
+        .build_eframe(move |cc| App::new(cc, start))
+}
+
+#[test]
+fn artwork_is_moved_sized_turned_and_undone_on_the_cloth() {
+    let mut d = Desk::new("drag");
+    let (c, half) = d.outline();
+    let start = d.ui.state().item().layers[0].clone();
+    let (from, to) = (d.spot(c), d.spot(c + glam::vec2(5.0, -4.0)));
+    d.drag(from, to);
+    let (c2, _) = d.outline();
+    assert!((c2 - c - glam::vec2(5.0, -4.0)).length() < 0.5, "it follows the pointer on the cloth: {c} to {c2}");
+    assert_eq!(d.ui.state().selected, Some(0));
+
+    let (centre, corner) = (d.spot(c2), d.spot(c2 + half));
+    d.drag(corner, centre + (corner - centre) * 0.5);
+    let (c3, half3) = d.outline();
+    assert!((half3.x / half.x - 0.5).abs() < 0.03 && c3.distance(c2) < 0.05, "{half} to {half3}");
+
+    let corner = d.spot(c3 + half3);
+    let out = (corner - centre).normalized();
+    let from = centre + out * (corner.distance(centre) + 19.0);
+    d.drag(from, centre + egui::emath::Rot2::from_angle(std::f32::consts::FRAC_PI_2) * (from - centre));
+    assert!((d.ui.state().item().layers[0].angle - 90.0).abs() < 0.1, "{}", d.ui.state().item().layers[0].angle);
+
+    for _ in 0..3 {
+        d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        d.ui.run_steps(2);
+    }
+    assert_eq!(d.ui.state().item().layers[0], start, "three steps back");
+    d.ui.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    d.ui.run_steps(2);
+    assert!((d.outline().0 - c2).length() < 0.01, "and one forward");
+}
+
+#[test]
+fn dragging_the_background_turns_the_garment_and_keeps_the_art() {
+    let mut d = Desk::new("turn");
+    let before = d.ui.state().project.clone();
+    let yaw = d.ui.state().camera.yaw;
+    d.drag(egui::pos2(250.0, 500.0), egui::pos2(450.0, 500.0));
+    assert!((d.ui.state().camera.yaw - yaw).abs() > 1.0);
+    assert!(d.ui.state().project == before);
+    d.press("Back");
+    assert_eq!(d.ui.state().area, "Back");
+}
+
+#[test]
+fn everything_in_the_window_can_be_reached_by_name() {
+    let mut d = Desk::new("names");
+    for p in platen::products::PRODUCTS {
+        d.press(p.name);
+        assert_eq!(d.ui.state().product().id, p.id);
+        for a in p.areas.iter().filter(|_| p.areas.len() > 1) {
+            d.press(a.name);
+            assert_eq!(d.ui.state().area, a.name);
+        }
+        for v in ["Flat", "Colours", "3D"] {
+            d.press(v);
+            d.ui.run_steps(4);
+        }
+    }
+    d.press("T-shirt");
+    d.press("Sizes");
+    d.press("XL");
+    assert_eq!((d.ui.state().item().size.as_str(), d.ui.state().view), ("XL", View::Worn));
+    assert!(d.ui.query_by_label("Add artwork…").is_some() || d.ui.query_by_label("Placement").is_some());
+}
+
+#[test]
+fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
+    let mut d = Desk::new("drop");
+    let file = d.dir.join("My logo.png");
+    image::RgbaImage::from_pixel(1200, 600, image::Rgba([200, 30, 40, 255])).save(&file).unwrap();
+    let at = glam::vec2(8.0, 45.0);
+    let p = d.spot(at);
+    d.ui.hover_at(p);
+    d.ui.step();
+    d.ui.input_mut().dropped_files.push(dropped(&file));
+    d.until("the file is on the shirt", |a| a.item().layers.len() == 2);
+    let a = d.ui.state();
+    assert_eq!((a.item().layers[1].file.as_str(), a.selected), ("art/My logo.png", Some(1)));
+    assert!(a.dir.join("art/My logo.png").is_file());
+    assert!((d.outline().0 - at).length() < 0.6, "{:?}", d.outline());
+
+    // What an editor saves over the file shows up by itself.
+    let before = d.ui.state().known("art/My logo.png").unwrap().stamp;
+    std::thread::sleep(Duration::from_millis(20));
+    let inside = d.ui.state().dir.join("art/My logo.png");
+    image::RgbaImage::from_pixel(1200, 600, image::Rgba([20, 30, 240, 255])).save(inside).unwrap();
+    d.until("the new version shows", |a| a.known("art/My logo.png").unwrap().stamp != before);
+    let art = d.ui.state().known("art/My logo.png").unwrap().clone();
+    assert_eq!(art.image.get_pixel(5, 5).0, [20, 30, 240, 255]);
+
+    d.ui.key_press(Key::Delete);
+    d.ui.run_steps(2);
+    assert_eq!(d.ui.state().item().layers.len(), 1);
+    d.until("it is saved", |a| a.project == a.saved);
+    assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+}
+
+#[test]
+fn unreadable_files_are_refused_and_explained() {
+    let mut d = Desk::new("refuse");
+    let bad = d.dir.join("broken.png");
+    std::fs::write(&bad, "not a picture").unwrap();
+    for f in [bad, d.dir.join("settings.json")] {
+        d.ui.state_mut().toast = None;
+        d.ui.input_mut().dropped_files.push(dropped(&f));
+        d.until("there is an explanation", |a| a.toast.as_ref().is_some_and(|t| t.bad));
+    }
+    let a = d.ui.state();
+    assert_eq!(a.item().layers.len(), 1);
+    assert_eq!(std::fs::read_dir(a.dir.join("art")).unwrap().count(), 1, "nothing is left behind");
+}
+
+#[test]
+fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
+    let mut d = Desk::new("draft");
+    let name = link::VECTOR.name;
+    let red = |shade: u8| image::RgbaImage::from_pixel(600, 700, image::Rgba([shade, 0, 0, 255]));
+    let shown = |a: &App| a.known(SAMPLE.0).unwrap().image.get_pixel(50, 50).0[0];
+    let tell = |d: &Desk, e: Event| d.ui.state().tx.send(Msg::Link(name, e)).unwrap();
+    let clean = d.ui.state().known(SAMPLE.0).unwrap().stamp;
+
+    tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(200) });
+    d.until("the draft is on the shirt", |a| shown(a) == 200);
+    tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(210) });
+    d.until("the next one replaces it", |a| shown(a) == 210);
+    // Something else touches the file: the newer, unsaved work stays up.
+    d.ui.state().tx.send(Msg::Changed(SAMPLE.0.into())).unwrap();
+    d.ui.run_steps(40);
+    assert_eq!(shown(d.ui.state()), 210);
+    // Closed without saving: back to what the file says.
+    tell(&d, Event::Closed);
+    d.until("the file is back", |a| a.known(SAMPLE.0).unwrap().stamp == clean && !a.art[SAMPLE.0].draft);
+}
+
+#[test]
+fn artwork_sent_to_a_project_that_was_left_goes_nowhere() {
+    let mut d = Desk::new("left");
+    let art = Art::new(image::RgbaImage::from_pixel(9, 9, image::Rgba([1, 2, 3, 255])), false, 7);
+    let spot = d.ui.state().spot();
+    let made = home::create("Other");
+    d.ui.state_mut().open_project(made);
+    d.ui.run_steps(5);
+    d.ui.state().tx.send(Msg::Added { file: "art/late.png".into(), art, spot }).unwrap();
+    d.ui.run_steps(5);
+    assert!(d.ui.state().item().layers.is_empty());
+    assert!(d.ui.query_by_label_contains("Nothing printed here yet").is_some());
+}
+
+#[test]
+fn a_window_left_alone_draws_nothing() {
+    let mut d = Desk::new("idle");
+    let quiet = |d: &mut Desk, what: &str| {
+        d.ui.run_steps(150);
+        let causes = d.ui.ctx.repaint_causes();
+        assert!(!d.ui.ctx.has_requested_repaint(), "{what}: {causes:?}");
+    };
+    quiet(&mut d, "as opened");
+    let p = d.spot(d.outline().0);
+    d.ui.hover_at(p);
+    quiet(&mut d, "pointer over the art");
+    d.ui.drag_at(p);
+    d.ui.drop_at(p);
+    d.ui.run_steps(2);
+    assert_eq!(d.ui.state().selected, Some(0));
+    quiet(&mut d, "art selected");
+    for v in ["Flat", "Colours", "Sizes"] {
+        d.press(v);
+        quiet(&mut d, v);
+    }
+    d.ui.set_size(egui::vec2(1040.0, 660.0));
+    d.press("3D");
+    quiet(&mut d, "in the smallest window");
+}
+
+#[test]
+fn exports_from_the_button() {
+    let mut d = Desk::new("export");
+    d.ui.state_mut().want = Want { mockups: false, ..Want::default() };
+    d.press("Export");
+    d.press("Export everything ticked");
+    d.until("the export is done", |a| a.export.is_none() && a.toast.is_some());
+    let t = d.ui.state().toast.as_ref().unwrap();
+    assert!(!t.bad, "{}", t.text);
+    let out = t.show.clone().unwrap();
+    assert!(std::fs::read_dir(&out).unwrap().count() >= 2);
+    assert!(d.ui.query_by_label("Show files").is_some());
+}
+
+#[test]
+fn a_lost_artwork_file_is_reported_not_fatal() {
+    let mut d = Desk::new("lost");
+    let file = d.ui.state().dir.join(SAMPLE.0);
+    std::fs::remove_file(&file).unwrap();
+    d.until("the loss is noticed", |a| a.art[SAMPLE.0].error.is_some());
+    assert!(d.ui.state().known(SAMPLE.0).is_some(), "the last good picture stays up");
+    std::fs::write(&file, SAMPLE.1).unwrap();
+    d.until("it is back", |a| a.art[SAMPLE.0].error.is_none());
+}
+
+#[derive(Debug)]
+struct File(PathBuf);
+
+impl egui::DroppedFile for File {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn dropped(path: &Path) -> egui::DroppedFileHandle {
+    Arc::new(File(path.into()))
+}
+
+/// `SHOT=file.png cargo test --bin platen shot -- --ignored` draws the window to a file.
+/// `SHOT_DIR` opens another project; `SHOT_PRESS` presses things first: "Sizes|XL".
+#[test]
+#[ignore = "draws pictures for people"]
+fn shot() {
+    let mut d = Desk::new("shot");
+    let set = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(p) = set("SHOT_DIR") {
+        let copy = d.dir.join("shown");
+        std::fs::create_dir_all(copy.join("art")).unwrap();
+        for f in std::iter::once(Path::new(&p).join("project.json"))
+            .chain(std::fs::read_dir(Path::new(&p).join("art")).unwrap().map(|f| f.unwrap().path()))
+        {
+            std::fs::copy(&f, copy.join(f.strip_prefix(&p).unwrap())).unwrap();
+        }
+        let project = Project::load(&copy).unwrap();
+        d.ui = open(copy, project, 2.0);
+    } else {
+        let (dir, project) = home::resume(None).unwrap();
+        d.ui = open(dir, project, 2.0);
+    }
+    let rest = |d: &mut Desk| {
+        for _ in 0..150 {
+            d.ui.step();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    rest(&mut d);
+    for what in set("SHOT_PRESS").iter().flat_map(|s| s.split('|')) {
+        if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+            d.ui.drag_at(egui::pos2(x, y));
+            d.ui.drop_at(egui::pos2(x, y));
+        } else {
+            d.button(what).click();
+        }
+        rest(&mut d);
+    }
+    d.ui.render().unwrap().save(set("SHOT").expect("SHOT=file.png")).unwrap();
+}

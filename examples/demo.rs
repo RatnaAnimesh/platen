@@ -14,7 +14,8 @@ fn main() -> Result<(), String> {
     let seen = Study::new(&img, img.width(), img.height(), true).visible;
     let mut p = Project::sample();
     let tee = p.item_mut();
-    let back = Layer { method: Method::Screen, ..tee.place(SAMPLE.0, tee.layers[0].aspect, seen, &tee.product().areas[1]) };
+    let back =
+        Layer { method: Method::Screen, ..tee.place(SAMPLE.0, tee.layers[0].aspect, seen, &tee.product().areas[1]) };
     tee.layers[0].width = 14.0;
     tee.layers[0].align(seen, glam::vec2(9.0, 3.0));
     tee.layers[0].prep = Prep { knockout: true, edges: Edges::Halftone, ..Default::default() };

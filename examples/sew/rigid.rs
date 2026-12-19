@@ -56,7 +56,10 @@ pub fn mug() -> Mesh {
             let p = |k: isize| profile[(i as isize + k).clamp(0, profile.len() as isize - 1) as usize];
             let t = x - i as f32;
             let (a, b, c, d) = (p(-1), p(0), p(1), p(2));
-            (b * 2.0 + (c - a) * t + (a * 2.0 - b * 5.0 + c * 4.0 - d) * t * t + (b * 3.0 - a - c * 3.0 + d) * t * t * t)
+            (b * 2.0
+                + (c - a) * t
+                + (a * 2.0 - b * 5.0 + c * 4.0 - d) * t * t
+                + (b * 3.0 - a - c * 3.0 + d) * t * t * t)
                 * 0.5
         };
         grid(m, 96, steps, |u, v| {
@@ -66,7 +69,15 @@ pub fn mug() -> Mesh {
     };
     turn(
         &mut m,
-        &[vec2(0.0, 0.12), vec2(2.8, 0.12), vec2(3.1, 0.0), vec2(3.5, 0.0), vec2(3.85, 0.14), vec2(4.05, 0.34), vec2(r, bottom)],
+        &[
+            vec2(0.0, 0.12),
+            vec2(2.8, 0.12),
+            vec2(3.1, 0.0),
+            vec2(3.5, 0.0),
+            vec2(3.85, 0.14),
+            vec2(4.05, 0.34),
+            vec2(r, bottom),
+        ],
         36,
     );
     turn(

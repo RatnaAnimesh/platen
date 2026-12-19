@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 pub const NATIVE: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff", "svg"];
 
 /// Previews are sharp enough at this size; print files always use the full original.
-pub const PREVIEW_MAX: u32 = 3000;
+pub const PREVIEW_MAX: u32 = 2400;
 
 pub static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
     std::array::from_fn(|i| {
@@ -45,9 +45,8 @@ pub fn read_native(path: &Path, width: u32) -> Result<RgbaImage, String> {
         let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
         return read_svg(&data, path.parent(), width).map_err(|e| format!("{name}: {e}"));
     }
-    let mut reader = image::ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
-        .map_err(|e| format!("{name}: {e}"))?;
+    let mut reader =
+        image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| format!("{name}: {e}"))?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(4 << 30); // 20,000 × 20,000 px, the largest file printers accept
     reader.limits(limits);

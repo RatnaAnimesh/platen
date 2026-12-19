@@ -4,7 +4,7 @@ use crate::mesh::{Material, Vertex};
 use crate::products::{Method, Product};
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view::look_to_mat4};
-use glam::{vec2, vec4, Mat4, Vec2, Vec3, Vec4, vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
@@ -15,8 +15,8 @@ const COLOR_RAW: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
-/// A long lens, as products are photographed.
-const FOV: f32 = 0.40;
+/// Vertical field of view, radians: a long lens, as product photographers use.
+pub const FOV: f32 = 0.40;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -87,6 +87,8 @@ pub struct Guides {
     pub area: (Vec2, Vec2),
     pub inside: bool,
     pub selected: Option<(Vec2, Vec2, f32)>,
+    /// Being dragged: show the centre line once it has snapped to it.
+    pub moving: bool,
     pub accent: [u8; 3],
 }
 
@@ -110,6 +112,16 @@ pub struct Scene {
     /// The part of the picture to centre the product in: left, top, right, bottom, 0..1.
     /// The backdrop always fills the whole picture.
     pub window: [f32; 4],
+}
+
+/// A place on a product.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub panel: &'static str,
+    /// On the pattern piece, in real centimetres of this garment size.
+    pub at: Vec2,
+    /// The inside of the cloth, seen through an opening.
+    pub inside: bool,
 }
 
 /// The whole picture.
@@ -311,7 +323,9 @@ impl Renderer {
             mesh: true,
             cover: false,
         };
-        let shadow_pipe = pipe(Kind {
+        // Compiling shaders is most of the very first start, so do it all at once.
+        use rayon::join;
+        let shadow = Kind {
             first: &shadow_layout,
             vertex: "vs_shadow",
             fragment: "fs_shadow",
@@ -320,13 +334,14 @@ impl Renderer {
             compare: C::Less,
             mesh: true,
             cover: false,
-        });
-        let cloth_pipe =
-            pipe(Kind { color: Some(None), depth_write: true, compare: C::Less, cover: true, ..on_cloth("fs_cloth") });
-        let ink_pipe = pipe(on_cloth("fs_ink"));
-        let guide_pipe = pipe(on_cloth("fs_guides"));
-        let wall_pipe =
-            pipe(Kind { vertex: "vs_wall", color: Some(None), mesh: false, ..on_cloth("fs_wall") });
+        };
+        let cloth =
+            Kind { color: Some(None), depth_write: true, compare: C::Less, cover: true, ..on_cloth("fs_cloth") };
+        let wall = Kind { vertex: "vs_wall", color: Some(None), mesh: false, ..on_cloth("fs_wall") };
+        let ((cloth_pipe, ink_pipe), (shadow_pipe, (guide_pipe, wall_pipe))) = join(
+            || join(|| pipe(cloth), || pipe(on_cloth("fs_ink"))),
+            || join(|| pipe(shadow), || join(|| pipe(on_cloth("fs_guides")), || pipe(wall))),
+        );
 
         let shadow_view = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -468,7 +483,7 @@ impl Renderer {
     pub fn draw(&mut self, canvas: &Canvas, scene: &Scene) {
         self.model(scene.product);
         let model = &self.models[scene.product.id];
-        let view = View::new(scene, &model.panels, (model.low, model.high), canvas.width as f32 / canvas.height as f32);
+        let view = View::new(scene, model.panels, (model.low, model.high), canvas.width as f32 / canvas.height as f32);
         let globals = view.globals(scene);
         let globals = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -477,7 +492,12 @@ impl Renderer {
         });
 
         // Uniforms for every draw, spaced as dynamic offsets need.
-        let stride = self.device.limits().min_uniform_buffer_offset_alignment.max(size_of::<Piece>() as u32).next_multiple_of(256);
+        let stride = self
+            .device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(size_of::<Piece>() as u32)
+            .next_multiple_of(256);
         let mut pieces: Vec<u8> = vec![];
         let mut add = |p: Piece| {
             let offset = pieces.len() as u32;
@@ -492,6 +512,8 @@ impl Renderer {
                 material: p.material as u32,
                 stitch: stitch(&p.name, p.material),
                 tint: to_linear(scene.product.fixed).extend(if fixed { 1.0 } else { 0.0 }),
+                // Laid flat, one piece is worked on and its neighbours step back.
+                accent: Vec4::new(0.0, 0.0, 0.0, if p.name == scene.focus { 0.0 } else { scene.unfold * 0.8 }),
                 ..Default::default()
             }
         };
@@ -499,8 +521,12 @@ impl Renderer {
             model.panels.iter().map(|p| (add(plain(p)), p.indices.clone())).collect();
         let mut inks = vec![];
         for d in &scene.decals {
-            let Some(p) = model.panels.iter().find(|p| p.name == d.panel) else { continue };
-            let Some(art) = self.art.get(&d.art) else { continue };
+            let Some(p) = model.panels.iter().find(|p| p.name == d.panel) else {
+                continue;
+            };
+            let Some(art) = self.art.get(&d.art) else {
+                continue;
+            };
             let offset = add(Piece {
                 centre: d.centre,
                 half: d.half,
@@ -521,7 +547,13 @@ impl Renderer {
         let guides = scene.guides.as_ref().and_then(|g| {
             let p = model.panels.iter().find(|p| p.name == g.panel)?;
             let (centre, half, angle) = g.selected.unwrap_or_default();
-            let accent = to_linear(g.accent).extend(if g.selected.is_some() { 1.0 } else { 0.0 });
+            let accent = to_linear(g.accent).extend(if g.selected.is_none() {
+                0.0
+            } else if g.moving {
+                2.0
+            } else {
+                1.0
+            });
             let offset = add(Piece {
                 centre,
                 half,
@@ -671,9 +703,8 @@ impl Renderer {
         Ok(image::RgbaImage::from_raw(canvas.width, canvas.height, out).expect("sized above"))
     }
 
-    /// What lies under a point of the picture (0..1 from its top left): a panel and a position on it,
-    /// in real centimetres of this garment size.
-    pub fn pick(&mut self, scene: &Scene, aspect: f32, at: Vec2) -> Option<(String, Vec2)> {
+    /// What lies under a point of the picture (0..1 from its top left).
+    pub fn pick(&self, scene: &Scene, aspect: f32, at: Vec2) -> Option<Hit> {
         let mesh = scene.product.mesh();
         let view = View::new(scene, &mesh.panels, mesh.bounds(), aspect);
         let (origin, dir) = view.ray(at);
@@ -685,11 +716,24 @@ impl Renderer {
             let p = (o - d * (o.z / d.z)).truncate() + view.flat_centre;
             return mesh.panels.iter().find_map(|panel| {
                 let uv = p / scale - panel.flat;
-                (uv.cmpge(panel.uv_min).all() && uv.cmple(panel.uv_max).all()).then(|| (panel.name.clone(), uv * scale))
+                (uv.cmpge(panel.uv_min).all() && uv.cmple(panel.uv_max).all()).then(|| Hit {
+                    panel: &panel.name,
+                    at: uv * scale,
+                    inside: false,
+                })
             });
         }
         let s = vec3(scale.x, scale.y, scale.x);
-        mesh.raycast(o / s, d / s).map(|(i, uv, _)| (mesh.panels[i].name.clone(), uv * scale))
+        let (i, uv, _) = mesh.raycast(o / s, d / s)?;
+        let inside = mesh.at(&mesh.panels[i], uv).is_some_and(|(_, n)| n.dot(d) > 0.0);
+        Some(Hit { panel: &mesh.panels[i].name, at: uv * scale, inside })
+    }
+
+    /// How far back the camera stands at zoom 1, cm. Equalise it to show sizes at one scale.
+    pub fn distance(scene: &Scene, aspect: f32) -> f32 {
+        let mesh = scene.product.mesh();
+        let v = View::new(scene, &mesh.panels, mesh.bounds(), aspect);
+        v.eye.distance(v.axes[0] * scene.camera.pan.x + v.axes[1] * scene.camera.pan.y) * scene.camera.zoom
     }
 
     /// The reverse of `pick`: where a point of a panel appears in the picture, if it faces us.

@@ -137,10 +137,11 @@ fn export(args: &[String]) -> Result<i32, String> {
         clear: a.has("clear"),
     };
     let out = a.value("out").map_or_else(|| dir.join("Exports"), PathBuf::from);
-    let files = export::run(&project, &mut Shelf::new(&dir), &mut Renderer::headless()?, want, &out, &mut |_, what| {
-        eprintln!("{what}");
-        true
-    })?;
+    let files =
+        export::run(&project, &mut Shelf::new(&dir), &mut Renderer::headless()?, want, &out, &mut |_, what| {
+            eprintln!("{what}");
+            true
+        })?;
     files.iter().for_each(|f| println!("{}", f.display()));
     Ok(0)
 }
@@ -155,12 +156,20 @@ fn mockup(args: &[String]) -> Result<i32, String> {
     if let Some(c) = a.value("color") {
         item.color = match product.colors.iter().find(|s| s.name.eq_ignore_ascii_case(c)) {
             Some(s) => Dye::from(s),
-            None => Dye { name: c.into(), rgb: hex(c).ok_or_else(|| format!("No colour called {c}. See platen products"))?, heather: false },
+            None => Dye {
+                name: c.into(),
+                rgb: hex(c).ok_or_else(|| format!("No colour called {c}. See platen products"))?,
+                heather: false,
+            },
         };
     }
     let area = match a.value("area") {
         None => &product.areas[0],
-        Some(n) => product.areas.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("No print area called {n}"))?,
+        Some(n) => product
+            .areas
+            .iter()
+            .find(|x| x.name.eq_ignore_ascii_case(n))
+            .ok_or_else(|| format!("No print area called {n}"))?,
     };
     let dir = art.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let file = art.file_name().ok_or("ART must be a file")?.to_string_lossy().into_owned();

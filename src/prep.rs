@@ -105,7 +105,9 @@ impl Histogram {
 
     /// The `n` inks that reproduce this picture best, most-used first.
     pub fn palette(&self, n: usize) -> Vec<[u8; 3]> {
-        let Some(first) = self.bins.iter().max_by(|a, b| a.2.total_cmp(&b.2)) else { return vec![] };
+        let Some(first) = self.bins.iter().max_by(|a, b| a.2.total_cmp(&b.2)) else {
+            return vec![];
+        };
         let mut centres = vec![first.1];
         while centres.len() < n {
             let gap = |lab: Vec3| centres.iter().map(|c| c.distance_squared(lab)).fold(f32::MAX, f32::min);
@@ -116,7 +118,9 @@ impl Histogram {
             }
         }
         let nearest = |centres: &[Vec3], lab: Vec3| {
-            (0..centres.len()).min_by(|&a, &b| centres[a].distance_squared(lab).total_cmp(&centres[b].distance_squared(lab))).unwrap()
+            (0..centres.len())
+                .min_by(|&a, &b| centres[a].distance_squared(lab).total_cmp(&centres[b].distance_squared(lab)))
+                .unwrap()
         };
         for _ in 0..12 {
             let mut sums = vec![(Vec3::ZERO, 0.0); centres.len()];
@@ -267,7 +271,8 @@ pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 
                     .map(|(dx, dy)| alpha(xi + dx, yi + dy));
                 // A smoothed outline is not a fade: it should stay a clean edge, not grow dots.
                 let outline = around.iter().any(|a| *a > 250) && around.iter().any(|a| *a < 5);
-                let cut = if edges == Edges::Harden || outline { 0.5 } else { dot(x as f32, y as f32, px_per_cm, 45.0) };
+                let cut =
+                    if edges == Edges::Harden || outline { 0.5 } else { dot(x as f32, y as f32, px_per_cm, 45.0) };
                 p[3] = if f32::from(p[3]) / 255.0 > cut { 255 } else { 0 };
             }
         });
@@ -321,10 +326,19 @@ pub fn distance_to(inside: &[bool], w: usize) -> Vec<f32> {
         pass(&f, col);
     });
     let mut out = vec![0.0_f32; w * h];
-    out.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
-        let f: Vec<f32> = (0..w).map(|x| cols[x * h + y]).collect();
-        pass(&f, row);
-        row.iter_mut().for_each(|v| *v = v.sqrt());
+    // Sixteen rows at a time, so that each column's cache line is fetched once.
+    const N: usize = 16;
+    out.par_chunks_mut(w * N).enumerate().for_each(|(i, rows)| {
+        let mut f = vec![0.0_f32; rows.len()];
+        for (x, col) in cols.chunks_exact(h).enumerate() {
+            for (j, v) in col[i * N..].iter().take(rows.len() / w).enumerate() {
+                f[j * w + x] = *v;
+            }
+        }
+        for (f, row) in f.chunks_exact(w).zip(rows.chunks_exact_mut(w)) {
+            pass(f, row);
+            row.iter_mut().for_each(|v| *v = v.sqrt());
+        }
     });
     out
 }
@@ -388,8 +402,8 @@ mod tests {
     #[test]
     fn a_small_accent_gets_its_own_ink_but_blends_do_not() {
         let img = RgbaImage::from_fn(100, 100, |x, y| match (x, y) {
-            (40..50, 40..50) => Rgba([250, 245, 230, 255]),      // 1%: snow on the peaks
-            (0..30, 50) => Rgba([160, 105, 60, 255]),            // a smoothed edge
+            (40..50, 40..50) => Rgba([250, 245, 230, 255]), // 1%: snow on the peaks
+            (0..30, 50) => Rgba([160, 105, 60, 255]),       // a smoothed edge
             (_, 0..50) => Rgba([240, 180, 60, 255]),
             _ => Rgba([30, 110, 120, 255]),
         });
@@ -441,18 +455,33 @@ mod tests {
 
     #[test]
     fn smooth_outlines_do_not_grow_dots() {
-        let img = RgbaImage::from_fn(60, 60, |x, _| Rgba([0, 0, 0, if x < 30 { 255 } else if x == 30 { 120 } else { 0 }]));
+        let img = RgbaImage::from_fn(60, 60, |x, _| {
+            Rgba([
+                0,
+                0,
+                0,
+                if x < 30 {
+                    255
+                } else if x == 30 {
+                    120
+                } else {
+                    0
+                },
+            ])
+        });
         let out = apply(img.clone(), &Prep { edges: Edges::Halftone, ..Default::default() }, &[], [255; 3], 118.0);
         let column: Vec<u8> = (0..60).map(|y| out.get_pixel(30, y)[3]).collect();
         assert!(column.iter().all(|a| *a == column[0]));
     }
 
     fn flag() -> RgbaImage {
-        RgbaImage::from_fn(90, 60, |x, _| Rgba(match x / 30 {
-            0 => [200, 30, 40, 255],
-            1 => [250, 250, 245, 255],
-            _ => [20, 40, 120, 255],
-        }))
+        RgbaImage::from_fn(90, 60, |x, _| {
+            Rgba(match x / 30 {
+                0 => [200, 30, 40, 255],
+                1 => [250, 250, 245, 255],
+                _ => [20, 40, 120, 255],
+            })
+        })
     }
 
     #[test]

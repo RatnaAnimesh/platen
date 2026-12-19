@@ -49,7 +49,7 @@ pub fn compose(item: &Item, area: &Area, dye: &Dye, shelf: &mut Shelf, dpi: f32)
 }
 
 /// Draw `img` where the layer puts it, on an otherwise empty print area.
-fn stamp(img: &RgbaImage, layer: &Layer, (w, h): (u32, u32), px: f32) -> RgbaImage {
+pub fn stamp(img: &RgbaImage, layer: &Layer, (w, h): (u32, u32), px: f32) -> RgbaImage {
     let size = vec2(layer.width, layer.width * layer.aspect) * px;
     let mut mid = vec2(w as f32 / 2.0 + layer.x * px, layer.y * px);
     if layer.angle == 0.0 {
@@ -72,9 +72,12 @@ fn stamp(img: &RgbaImage, layer: &Layer, (w, h): (u32, u32), px: f32) -> RgbaIma
             let s = at * to - 0.5;
             let (f, i) = (s - s.floor(), s.floor().as_i64vec2());
             let mut sum = [0.0_f32; 4];
-            for (dx, dy, k) in
-                [(0, 0, (1.0 - f.x) * (1.0 - f.y)), (1, 0, f.x * (1.0 - f.y)), (0, 1, (1.0 - f.x) * f.y), (1, 1, f.x * f.y)]
-            {
+            for (dx, dy, k) in [
+                (0, 0, (1.0 - f.x) * (1.0 - f.y)),
+                (1, 0, f.x * (1.0 - f.y)),
+                (0, 1, (1.0 - f.x) * f.y),
+                (1, 1, f.x * f.y),
+            ] {
                 let (sx, sy) = ((i.x + dx).clamp(0, iw - 1), (i.y + dy).clamp(0, ih - 1));
                 let q = &src[((sy * iw + sx) * 4) as usize..][..4];
                 let a = f32::from(q[3]) / 255.0 * k;
@@ -95,7 +98,8 @@ fn stamp(img: &RgbaImage, layer: &Layer, (w, h): (u32, u32), px: f32) -> RgbaIma
     out
 }
 
-fn over(under: &mut RgbaImage, top: &RgbaImage) {
+/// Lay one picture over another, mixing as light does.
+pub fn over(under: &mut RgbaImage, top: &RgbaImage) {
     under.par_chunks_exact_mut(4).zip(top.as_raw().par_chunks_exact(4)).with_min_len(4096).for_each(|(u, t)| {
         if t[3] == 255 || u[3] == 0 {
             if t[3] > 0 {
@@ -189,7 +193,12 @@ pub fn films(img: RgbaImage, fabric: [u8; 3], dots: bool, dpi: f32) -> Vec<Film>
         let mut mask: Vec<bool> = map.par_iter().map(|m| *m as usize == i).collect();
         if !dots {
             let later: Vec<bool> = (0..256).map(|m| order[n + 1..].contains(&m)).collect();
-            mask = grow(&mask, w, TRAP * px).iter().zip(&mask).zip(&map).map(|((g, m), o)| *m || (*g && later[*o as usize])).collect();
+            mask = grow(&mask, w, TRAP * px)
+                .iter()
+                .zip(&mask)
+                .zip(&map)
+                .map(|((g, m), o)| *m || (*g && later[*o as usize]))
+                .collect();
         }
         out.push(film(hex(inks[i]), inks[i], &mask));
     }
@@ -229,7 +238,13 @@ pub fn film_pdf(films: &[Film], width: usize, room: Vec2, title: &str) -> Vec<u8
 }
 
 /// Films for every screen-printed area, for one garment colour.
-pub fn film_set(item: &Item, area: &Area, dye: &Dye, shelf: &mut Shelf, title: &str) -> Result<Option<(Vec<Film>, Vec<u8>)>, String> {
+pub fn film_set(
+    item: &Item,
+    area: &Area,
+    dye: &Dye,
+    shelf: &mut Shelf,
+    title: &str,
+) -> Result<Option<(Vec<Film>, Vec<u8>)>, String> {
     if !layers(item, area).any(|l| l.method == Method::Screen) {
         return Ok(None);
     }
@@ -254,7 +269,12 @@ mod tests {
         std::fs::create_dir_all(dir.join("art")).unwrap();
         img.save(dir.join("art/a.png")).unwrap();
         let mut item = Project::blank("t").item().clone();
-        let mut l = item.place("art/a.png", img.height() as f32 / img.width() as f32, [0.0, 0.0, 1.0, 1.0], &item.product().areas[0]);
+        let mut l = item.place(
+            "art/a.png",
+            img.height() as f32 / img.width() as f32,
+            [0.0, 0.0, 1.0, 1.0],
+            &item.product().areas[0],
+        );
         (l.width, l.x, l.y) = (width, 0.0, 10.0);
         item.layers.push(l);
         (Shelf::new(&dir), item)
@@ -283,7 +303,9 @@ mod tests {
 
     #[test]
     fn art_at_native_size_survives_pixel_for_pixel() {
-        let img = RgbaImage::from_fn(600, 400, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, ((x * 7 + y) % 256) as u8, if x > 5 { 255 } else { 0 }]));
+        let img = RgbaImage::from_fn(600, 400, |x, y| {
+            Rgba([(x % 256) as u8, (y % 256) as u8, ((x * 7 + y) % 256) as u8, if x > 5 { 255 } else { 0 }])
+        });
         let (mut shelf, item) = setup("native", &img, 600.0 / DPI * INCH);
         let out = compose(&item, &item.product().areas[0], &item.color, &mut shelf, DPI).unwrap();
         let at = art::trim(&out).unwrap();
@@ -293,7 +315,8 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_puts_the_top_on_the_right() {
-        let img = RgbaImage::from_fn(200, 100, |_, y| if y < 50 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 0, 255, 255]) });
+        let img =
+            RgbaImage::from_fn(200, 100, |_, y| if y < 50 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 0, 255, 255]) });
         let (mut shelf, mut item) = setup("turn", &img, 10.0);
         item.layers[0].angle = 90.0;
         let out = compose(&item, &item.product().areas[0], &item.color, &mut shelf, 100.0).unwrap();

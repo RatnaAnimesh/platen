@@ -1,0 +1,376 @@
+//! What stands around the garment: the project, the products, and where, which colour, what size.
+
+use super::look::{self, PAPERS, chip, choose, small, solid, strong, tick, word};
+use super::{App, Drag, View, home};
+use eframe::egui::{
+    self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
+    UiBuilder, pos2, vec2,
+};
+use platen::export::Want;
+use platen::link::{PHOTO, SITE, VECTOR};
+use platen::products::PRODUCTS;
+use platen::project::Dye;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+pub const TAG: f32 = 312.0;
+const LEFT: f32 = 168.0;
+const TOP: f32 = 58.0;
+const FOOT: f32 = 104.0;
+
+/// The part of the window the product has to itself.
+pub fn room(full: Rect) -> Rect {
+    Rect::from_min_max(full.min + vec2(LEFT, TOP), full.max - vec2(TAG + 34.0, FOOT))
+}
+
+/// Show a file or folder in Finder, Explorer or whatever there is.
+pub fn reveal(path: &Path) {
+    let mut c;
+    if cfg!(target_os = "macos") {
+        c = std::process::Command::new("/usr/bin/open");
+        if path.is_file() {
+            c.arg("-R");
+        }
+        c.arg(path);
+    } else if cfg!(windows) {
+        c = std::process::Command::new("explorer");
+        c.arg(path);
+    } else {
+        c = std::process::Command::new("xdg-open");
+        c.arg(if path.is_file() { path.parent().unwrap_or(path) } else { path });
+    }
+    let _ = c.spawn();
+}
+
+/// A pop-up that stays while you use what is in it.
+pub fn panel<R>(r: &Response, align: RectAlign, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    Popup::menu(r)
+        .align(align)
+        .gap(8.0)
+        .width(width)
+        .layout(Layout::top_down(Align::Min))
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(width);
+            add(ui)
+        })
+        .map(|r| r.inner)
+}
+
+fn row(ui: &mut Ui, text: &str) -> Response {
+    ui.add(Button::new(text).frame_when_inactive(false).min_size(vec2(ui.available_width(), 28.0)).right_text(""))
+}
+
+impl App {
+    pub fn bars(&mut self, ui: &mut Ui, full: Rect, room: Rect) {
+        self.header(ui, full, room);
+        self.catalogue(ui, full);
+        self.footer(ui, full, room);
+    }
+
+    fn header(&mut self, ui: &mut Ui, full: Rect, room: Rect) {
+        let look = self.look;
+        // With the title bar gone, this strip is what moves the window.
+        let strip = Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + 46.0));
+        let grip = ui.interact(strip, ui.scope_id().with("grip"), Sense::click_and_drag());
+        if grip.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if grip.double_clicked() {
+            let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        }
+
+        let left = if cfg!(target_os = "macos") { 84.0 } else { 22.0 };
+        let at = Rect::from_min_max(full.min + vec2(left, 9.0), pos2(room.center().x - 120.0, full.min.y + 46.0));
+        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let mut name = self.project.name.clone();
+            if name.chars().count() > 26 {
+                name = name.chars().take(25).collect::<String>() + "…";
+            }
+            let r = word(ui, &look, &name, strong(17.0), true).on_hover_text("Projects");
+            panel(&r, RectAlign::BOTTOM_START, 270.0, |ui| self.projects(ui));
+            let (undo, redo) = self.history.can();
+            ui.add_enabled_ui(undo, |ui| {
+                if word(ui, &look, "Undo", FontId::proportional(14.0), false).clicked() {
+                    self.history.undo(&mut self.project);
+                    self.select(self.selected);
+                }
+            });
+            if redo && word(ui, &look, "Redo", FontId::proportional(14.0), false).clicked() {
+                self.history.redo(&mut self.project);
+                self.select(self.selected);
+            }
+        });
+
+        let at = Rect::from_center_size(pos2(room.center().x, full.min.y + 28.0), vec2(264.0, 34.0));
+        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let mut v = self.view;
+            let cloth = self.product().is_cloth();
+            let options =
+                [(View::Worn, "3D"), (View::Flat, "Flat"), (View::Colours, "Colours"), (View::Sizes, "Sizes")];
+            let keep = if cloth && self.product().sizes.len() > 1 { 4 } else { 3 };
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let used = if keep == 4 { 246.0 } else { 188.0 };
+            ui.add_space((264.0_f32 - used).max(0.0) / 2.0);
+            if choose(ui, &look, &mut v, &options[..keep]) {
+                self.view = v;
+                self.drag = Drag::None;
+                if v == View::Flat {
+                    self.goal = Some(Default::default());
+                } else {
+                    self.face(self.area().name);
+                }
+            }
+        });
+
+        let at =
+            Rect::from_min_max(pos2(full.max.x - 340.0, full.min.y + 9.0), pos2(full.max.x - 24.0, full.min.y + 46.0));
+        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)), |ui| {
+            let text = self.export.as_ref().map_or("Export".to_string(), |e| format!("Exporting {:.0}%", e.0 * 100.0));
+            let r = solid(ui, &look, &text);
+            panel(&r, RectAlign::BOTTOM_END, 300.0, |ui| self.export_panel(ui));
+            let paper = word(ui, &look, "Backdrop", FontId::proportional(14.5), false);
+            panel(&paper, RectAlign::BOTTOM_END, 226.0, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                    for (name, c) in PAPERS {
+                        if chip(ui, &look, *c, 32.0, self.project.backdrop == *c, name).clicked() {
+                            self.project.backdrop = *c;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgb(&mut self.project.backdrop);
+                    ui.label(small(&look, "Your own colour"));
+                });
+            });
+        });
+    }
+
+    fn projects(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        ui.label(small(&look, "Project name"));
+        ui.add(egui::TextEdit::singleline(&mut self.project.name).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+        ui.add_space(4.0);
+        if row(ui, "New project").clicked() {
+            let made = home::create("Untitled");
+            self.open_project(made);
+        }
+        if row(ui, "Open a project folder…").clicked() {
+            self.pick_project();
+        }
+        if row(ui, "Show this project’s files").clicked() {
+            reveal(&self.dir);
+        }
+        let others: Vec<_> = home::projects().into_iter().filter(|p| *p != self.dir).take(8).collect();
+        if !others.is_empty() {
+            ui.add_space(4.0);
+            ui.label(small(&look, "Recent"));
+            for p in others {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if row(ui, &name).clicked() {
+                    self.open_project(home::open(&p));
+                }
+            }
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        let mut inches = self.settings.inches;
+        ui.horizontal(|ui| {
+            ui.label("Measure in");
+            if choose(ui, &look, &mut inches, &[(false, "cm"), (true, "inches")]) {
+                self.settings.inches = inches;
+                self.settings.save();
+            }
+        });
+        for e in [&PHOTO, &VECTOR] {
+            if e.app().is_none() {
+                ui.horizontal(|ui| {
+                    ui.label(small(&look, format!("{} not found.", e.name)));
+                    ui.hyperlink_to("Get it free", SITE);
+                    if ui.link("Locate…").clicked() {
+                        self.pick_editor(e);
+                    }
+                });
+            }
+        }
+    }
+
+    fn export_panel(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        if let Some((done, what, stop)) = &self.export {
+            ui.add(egui::ProgressBar::new(*done).fill(look.ink).desired_height(8.0));
+            ui.label(small(&look, what.clone()));
+            if ui.button("Stop").clicked() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 4] = [
+            (|w| &mut w.mockups, "Mockups", "Every product, colour and side"),
+            (|w| &mut w.prints, "Print files", "PNG at true size, 300 DPI"),
+            (|w| &mut w.films, "Screen-print films", "A PDF with one page per ink"),
+            (|w| &mut w.spec, "Spec sheet", "Sizes, positions and inks for the shop"),
+        ];
+        ui.visuals_mut().indent_has_left_vline = false;
+        for (field, name, about) in lines {
+            tick(ui, &look, field(&mut self.want), RichText::new(name).font(strong(15.0)));
+            ui.indent(name, |ui| {
+                ui.label(small(&look, about));
+                if name == "Mockups" && self.want.mockups {
+                    choose(ui, &look, &mut self.want.size, &[(1200, "1200 px"), (2000, "2000 px"), (4000, "4000 px")]);
+                    tick(ui, &look, &mut self.want.clear, "No background");
+                }
+            });
+        }
+        let any = self.want.mockups || self.want.prints || self.want.films || self.want.spec;
+        ui.add_enabled_ui(any, |ui| {
+            if solid(ui, &look, "Export everything ticked").clicked() {
+                self.start_export();
+            }
+        });
+        ui.separator();
+        let here = self.area().name.to_lowercase();
+        let r = ui.add_enabled(PHOTO.app().is_some(), Button::new("Fill a PSD mockup…").frame_when_inactive(false));
+        let r = r.on_hover_text(format!("Puts the {here} print into a Photoshop mockup’s smart object"));
+        if r.on_disabled_hover_text("This needs PhotoCraft, which is free").clicked() {
+            self.fill_psd();
+        }
+    }
+
+    /// The range, as a plain list. A dot marks products that already carry art.
+    fn catalogue(&mut self, ui: &mut Ui, full: Rect) {
+        let look = self.look;
+        let at =
+            Rect::from_min_max(full.min + vec2(24.0, TOP + 26.0), pos2(full.min.x + LEFT + 20.0, full.max.y - FOOT));
+        ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for p in PRODUCTS {
+                let on = self.product().id == p.id;
+                let r = word(ui, &look, p.name, strong(19.0), on);
+                let used = self.project.items.iter().any(|i| i.product == p.id && i.layers.iter().any(|l| !l.hidden));
+                if used {
+                    super::stage::dot(ui, r.rect.left_center() - vec2(3.0, -1.0));
+                }
+                if r.on_hover_text(p.blank).clicked() {
+                    self.show_product(p);
+                }
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut Ui, full: Rect, room: Rect) {
+        let look = self.look;
+        let product = self.product();
+        // Sides of the product, under the product.
+        if matches!(self.view, View::Worn | View::Flat) && product.areas.len() > 1 {
+            let width: f32 = product.areas.iter().map(|a| a.name.len() as f32 * 7.2 + 16.0).sum();
+            let at = Rect::from_center_size(pos2(room.center().x, full.max.y - 82.0), vec2(width, 30.0));
+            ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for a in product.areas {
+                    let on = self.area == a.name;
+                    if word(ui, &look, a.name, if on { strong(15.0) } else { FontId::proportional(15.0) }, on).clicked()
+                    {
+                        self.face(a.name);
+                        if self.selected.is_some_and(|i| self.item().layers.get(i).is_none_or(|l| l.area != a.name)) {
+                            self.selected = None;
+                        }
+                    }
+                }
+            });
+        }
+        let at = Rect::from_min_max(pos2(full.min.x + 28.0, full.max.y - 58.0), pos2(room.max.x, full.max.y - 14.0));
+        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 9.0;
+            let item = self.project.item_mut();
+            let fits = ((at.width() * 0.6) / 37.0) as usize;
+            for d in item.lineup.iter().take(fits.max(3)) {
+                if chip(ui, &look, d.rgb, 28.0, *d == item.color, &d.name).clicked() {
+                    item.color = d.clone();
+                }
+            }
+            let more = item.lineup.len().saturating_sub(fits.max(3));
+            let text = if more > 0 { format!("+{more} more") } else { "Edit colours".into() };
+            let r = word(ui, &look, &text, FontId::proportional(14.5), false);
+            panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
+        });
+        if product.sizes.len() > 1 {
+            let width: f32 = product.sizes.iter().map(|s| s.name.len() as f32 * 9.0 + 14.0).sum();
+            let at = Rect::from_min_max(
+                pos2(room.max.x - width - 10.0, full.max.y - 58.0),
+                pos2(room.max.x, full.max.y - 14.0),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for s in product.sizes.iter().rev() {
+                    let on = self.item().size == s.name;
+                    let r = word(ui, &look, s.name, if on { strong(15.0) } else { FontId::proportional(15.0) }, on);
+                    let l = self.settings.length();
+                    let about = format!("{} wide, {} long. Prints keep their size.", l.text(s.width), l.text(s.length));
+                    if r.on_hover_text(about).clicked() {
+                        self.project.item_mut().size = s.name.into();
+                    }
+                }
+            });
+        }
+    }
+
+    /// Which colours it is sold in.
+    fn colours(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        let product = self.product();
+        let title = if product.is_cloth() { "Garment colours" } else { "Colours" };
+        ui.label(RichText::new(title).font(strong(16.0)));
+        ui.label(small(&look, "Pick every colour you will sell."));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for c in product.colors {
+                let dye = Dye::from(c);
+                let on = self.item().lineup.contains(&dye);
+                if chip(ui, &look, c.rgb, 30.0, on, c.name).clicked() {
+                    self.toggle(dye);
+                }
+            }
+            let own: Vec<Dye> = self
+                .item()
+                .lineup
+                .iter()
+                .filter(|d| !product.colors.iter().any(|c| Dye::from(c) == **d))
+                .cloned()
+                .collect();
+            for d in own {
+                if chip(ui, &look, d.rgb, 30.0, true, &d.name).clicked() {
+                    self.toggle(d);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let id = ui.scope_id().with("own");
+            let mut c = ui.data(|d| d.get_temp::<[u8; 3]>(id)).unwrap_or([0x7A, 0x9E, 0x9F]);
+            ui.color_edit_button_srgb(&mut c);
+            ui.data_mut(|d| d.insert_temp(id, c));
+            if ui.button("Add this colour").clicked() {
+                self.toggle(Dye { name: look::hex(c), rgb: c, heather: false });
+            }
+        });
+    }
+
+    fn toggle(&mut self, dye: Dye) {
+        let item = self.project.item_mut();
+        match item.lineup.iter().position(|d| *d == dye) {
+            Some(i) if item.lineup.len() > 1 => {
+                item.lineup.remove(i);
+                if item.color == dye {
+                    item.color = item.lineup[0].clone();
+                }
+            }
+            Some(_) => {}
+            None => {
+                item.lineup.push(dye.clone());
+                item.color = dye;
+            }
+        }
+    }
+}

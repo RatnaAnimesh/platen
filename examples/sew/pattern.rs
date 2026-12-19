@@ -145,12 +145,8 @@ pub fn top(t: &Top) -> Garment {
             tip,
         );
         let bottom = vec2(0.0, len - neck_drop);
-        let half_neck = bezier(
-            neck_pt,
-            neck_pt + vec2(-0.6, -neck_drop * 0.62),
-            bottom + vec2(t.neck * 0.30, 0.0),
-            bottom,
-        );
+        let half_neck =
+            bezier(neck_pt, neck_pt + vec2(-0.6, -neck_drop * 0.62), bottom + vec2(t.neck * 0.30, 0.0), bottom);
         let mut neck = half_neck.clone();
         neck.extend(mirror(&half_neck).into_iter().skip(1));
         let hem = if t.band > 0.0 { Finish::Seam } else { Finish::Hem };
@@ -217,7 +213,9 @@ pub fn top(t: &Top) -> Garment {
                 edge(mirror(&cap_half), Finish::Seam),
                 edge(mirror(&under), Finish::Seam),
             ],
-            place: Box::new(move |p| around_arm(p, side, reach, |v| wrist + (w - wrist) * (v / (sleeve - cap)).clamp(0.0, 1.0))),
+            place: Box::new(move |p| {
+                around_arm(p, side, reach, |v| wrist + (w - wrist) * (v / (sleeve - cap)).clamp(0.0, 1.0))
+            }),
             flat: vec2(side * (t.chest + w + 9.0), t.length - t.shoulder_drop - sleeve),
         });
         // Seen from outside, the wearer's left sleeve has its front half on the left.

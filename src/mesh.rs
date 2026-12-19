@@ -91,8 +91,7 @@ impl Mesh {
     /// 20 bytes a vertex: positions and UVs to 16 bits of their bounding box, the rest to 8.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (lo, hi) = self.bounds();
-        let (uv_lo, uv_hi) =
-            self.vertices.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), v| (a.min(v.uv), b.max(v.uv)));
+        let (uv_lo, uv_hi) = self.vertices.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), v| (a.min(v.uv), b.max(v.uv)));
         let mut out = MAGIC.to_vec();
         let mut put = |bytes: &[u8]| out.extend_from_slice(bytes);
         for n in [self.vertices.len(), self.indices.len(), self.panels.len()] {

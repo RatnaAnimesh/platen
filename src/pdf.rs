@@ -132,7 +132,7 @@ impl Pdf {
         let xref = out.len();
         let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", at.len() + 1);
         for a in &at {
-            let _ = write!(out, "{a:010} 00000 n \n");
+            let _ = writeln!(out, "{a:010} 00000 n ");
         }
         let _ = write!(out, "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n", at.len() + 1);
         out

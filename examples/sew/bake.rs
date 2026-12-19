@@ -143,15 +143,18 @@ impl Bvh {
             m.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|i| m.vertices[t[i] as usize].pos)).collect();
         let mut nodes = vec![];
         fn build(tris: &mut [[Vec3; 3]], at: usize, nodes: &mut Vec<(Vec3, Vec3, usize, usize)>) {
-            let (lo, hi) = tris
-                .iter()
-                .flatten()
-                .fold((Vec3::MAX, Vec3::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+            let (lo, hi) = tris.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |(a, b), &p| (a.min(p), b.max(p)));
             let me = nodes.len();
             nodes.push((lo, hi, at, tris.len()));
             if tris.len() > 6 {
                 let size = hi - lo;
-                let axis = if size.x > size.y && size.x > size.z { 0 } else if size.y > size.z { 1 } else { 2 };
+                let axis = if size.x > size.y && size.x > size.z {
+                    0
+                } else if size.y > size.z {
+                    1
+                } else {
+                    2
+                };
                 let mid = tris.len() / 2;
                 let mean = |t: &[Vec3; 3]| t[0][axis] + t[1][axis] + t[2][axis];
                 tris.select_nth_unstable_by(mid, |a, b| mean(a).total_cmp(&mean(b)));

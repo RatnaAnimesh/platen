@@ -5,7 +5,9 @@ use glam::{Vec3, vec3};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Form {
-    Person { head: bool },
+    Person {
+        head: bool,
+    },
     /// Soft contents that keep a bag from hanging like a sheet.
     Contents,
 }
@@ -91,11 +93,7 @@ impl Form {
     pub fn sample(self, p: Vec3) -> (f32, Vec3) {
         let d = self.raw(p);
         const E: f32 = 0.05;
-        let g = vec3(
-            self.raw(p + Vec3::X * E) - d,
-            self.raw(p + Vec3::Y * E) - d,
-            self.raw(p + Vec3::Z * E) - d,
-        ) / E;
+        let g = vec3(self.raw(p + Vec3::X * E) - d, self.raw(p + Vec3::Y * E) - d, self.raw(p + Vec3::Z * E) - d) / E;
         let slope = g.length().max(0.2);
         (d / slope.max(1.0), g / slope)
     }

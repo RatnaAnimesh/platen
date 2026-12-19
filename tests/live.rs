@@ -20,7 +20,11 @@ fn follow_a_real_editor() {
         let what = match e {
             Event::Linked => "linked".into(),
             Event::OnSave => "on save only".into(),
-            Event::Draft { file, image } => format!("draft of {file}, {:?}, middle {:?}", image.dimensions(), image.get_pixel(image.width() / 2, image.height() / 2)),
+            Event::Draft { file, image } => format!(
+                "draft of {file}, {:?}, middle {:?}",
+                image.dimensions(),
+                image.get_pixel(image.width() / 2, image.height() / 2)
+            ),
             Event::Settled { file } => format!("settled {file}"),
             Event::Failed(e) => format!("failed: {e}"),
             Event::Closed => "closed".into(),

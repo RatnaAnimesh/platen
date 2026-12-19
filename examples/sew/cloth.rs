@@ -56,10 +56,7 @@ fn to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 }
 
 fn to_edges<'a>(p: Vec2, edges: impl Iterator<Item = &'a Edge>) -> f32 {
-    edges
-        .flat_map(|e| e.line.windows(2))
-        .map(|w| to_segment(p, w[0], w[1]))
-        .fold(platen::mesh::EDGE_MAX, f32::min)
+    edges.flat_map(|e| e.line.windows(2)).map(|w| to_segment(p, w[0], w[1])).fold(platen::mesh::EDGE_MAX, f32::min)
 }
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -97,8 +94,7 @@ impl Cloth {
                 cdt.add_constraint(handles[i], handles[(i + 1) % handles.len()]);
             }
             let mut points = outline.clone();
-            let (lo, hi) =
-                outline.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+            let (lo, hi) = outline.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), &p| (a.min(p), b.max(p)));
             let row = spacing * 0.866;
             for j in 0..=((hi.y - lo.y) / row) as i32 {
                 for i in 0..=((hi.x - lo.x) / spacing) as i32 + 1 {
@@ -282,9 +278,7 @@ impl Cloth {
                     for dy in -1..=1 {
                         for dz in -1..=1 {
                             for &j in grid.get(&(c + glam::IVec3::new(dx, dy, dz))).into_iter().flatten() {
-                                if j > i
-                                    && self.pos[i].distance(self.pos[j]) < cell
-                                    && !self.neighbours[i].contains(&j)
+                                if j > i && self.pos[i].distance(self.pos[j]) < cell && !self.neighbours[i].contains(&j)
                                 {
                                     found.push((i, j));
                                 }
@@ -341,8 +335,7 @@ mod tests {
                 sides.entry((p.min(q), p.max(q))).or_insert((0, c.uv[a], c.uv[b])).0 += 1;
             }
         }
-        let open: Vec<&Edge> =
-            g.pieces.iter().flat_map(|p| &p.edges).filter(|e| e.finish != Finish::Seam).collect();
+        let open: Vec<&Edge> = g.pieces.iter().flat_map(|p| &p.edges).filter(|e| e.finish != Finish::Seam).collect();
         sides
             .into_values()
             .filter(|(n, a, b)| *n == 1 && to_edges((*a + *b) / 2.0, open.iter().copied()) > 0.1)

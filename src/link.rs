@@ -35,8 +35,8 @@ pub static PHOTO: Editor = Editor {
     bin: "photocraft",
     native: "pcraft",
     reads: &[
-        "pcraft", "psd", "psb", "xcf", "kra", "exr", "hdr", "heic", "heif", "avif", "jxl", "jp2", "tga", "bmp", "gif", "dds",
-        "dng", "nef", "cr2", "cr3", "arw", "raf",
+        "pcraft", "psd", "psb", "xcf", "kra", "exr", "hdr", "heic", "heif", "avif", "jxl", "jp2", "tga", "bmp", "gif",
+        "dds", "dng", "nef", "cr2", "cr3", "arw", "raf",
     ],
     config: "PHOTOCRAFT_CONFIG_DIR",
     home: RwLock::new(None),
@@ -74,7 +74,11 @@ pub fn extensions() -> Vec<&'static str> {
 /// A new empty folder only this user can look into.
 fn private_dir(name: &str) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!("platen-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!(
+        "platen-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
@@ -170,7 +174,11 @@ impl Editor {
     /// Whether the person already has it open. Elsewhere than on a Mac the app sorts that out itself.
     fn running(&self) -> bool {
         cfg!(target_os = "macos")
-            && Command::new("/usr/bin/pgrep").args(["-x", self.name]).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
+            && Command::new("/usr/bin/pgrep")
+                .args(["-x", self.name])
+                .stdout(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
     }
 
     /// Open a file the ordinary way, in the copy that is already running if there is one.
@@ -195,7 +203,10 @@ fn finish(mut c: Command, name: &str) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let err = String::from_utf8_lossy(&out.stderr);
-    Err(format!("{name}: {}", err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("stopped without saying why").trim()))
+    Err(format!(
+        "{name}: {}",
+        err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("stopped without saying why").trim()
+    ))
 }
 
 /// Read any artwork. Vector art is drawn `width` pixels across; pictures come at their own size.
@@ -288,7 +299,9 @@ impl<R: BufRead, W: Write> Line<R, W> {
             if self.from.read_line(&mut reply).map_err(gone)? == 0 {
                 return Err("the editor closed".into());
             }
-            let Ok(mut v) = serde_json::from_str::<Value>(&reply) else { continue };
+            let Ok(mut v) = serde_json::from_str::<Value>(&reply) else {
+                continue;
+            };
             if v["id"] != json!(self.id) {
                 continue;
             }
@@ -307,9 +320,14 @@ pub enum Event {
     /// The app was already running: changes show when saved.
     OnSave,
     /// An unsaved state of a file in the art folder.
-    Draft { file: String, image: RgbaImage },
+    Draft {
+        file: String,
+        image: RgbaImage,
+    },
     /// The file on disk is the truth again.
-    Settled { file: String },
+    Settled {
+        file: String,
+    },
     Closed,
     Failed(String),
 }
@@ -322,7 +340,12 @@ pub struct Live {
 
 impl Live {
     /// Open `file` (relative to the project folder `dir`) and report what happens to it.
-    pub fn start(editor: &'static Editor, dir: &Path, file: &Path, tell: impl Fn(Event) + Send + 'static) -> Result<Self, String> {
+    pub fn start(
+        editor: &'static Editor,
+        dir: &Path,
+        file: &Path,
+        tell: impl Fn(Event) + Send + 'static,
+    ) -> Result<Self, String> {
         let app = editor.app().ok_or_else(|| format!("{} is not installed. It is free: {SITE}", editor.name))?;
         // The editors report real paths, so compare with real paths.
         let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -364,7 +387,8 @@ fn follow(
     let token = temp.0.join("token");
     let art_dir = dir.join("art");
     // shortcut: the port could be taken between here and the editor's start; then only saves show.
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+    let port =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
 
     let mut c = if cfg!(target_os = "macos") {
         // Through Launch Services, so macOS asks for permissions in the editor's name, not ours.
@@ -436,7 +460,9 @@ fn watch<R: BufRead, W: Write>(
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         // Its window closing is an ordinary end, not an error.
-        let Ok(doc) = active(line, editor, art_dir) else { return Ok(()) };
+        let Ok(doc) = active(line, editor, art_dir) else {
+            return Ok(());
+        };
         let now = doc.as_ref().map(|d| (d.file.clone(), d.revision));
         if let Some((file, _)) = &shown
             && doc.as_ref().is_none_or(|d| d.file != *file || !d.dirty)
@@ -471,7 +497,10 @@ fn active<R: BufRead, W: Write>(line: &mut Line<R, W>, editor: &Editor, art_dir:
     let d = if editor.bin == PHOTO.bin {
         let mut s = line.ask("ui.inspect", json!({}))?["session"].take();
         let n = s["active"].as_u64();
-        s["documents"].as_array_mut().and_then(|a| a.iter_mut().find(|d| d["index"].as_u64() == n).map(Value::take)).unwrap_or_default()
+        s["documents"]
+            .as_array_mut()
+            .and_then(|a| a.iter_mut().find(|d| d["index"].as_u64() == n).map(Value::take))
+            .unwrap_or_default()
     } else {
         match line.ask("document.inspect", json!({"depth": 0})) {
             Err(e) if e.contains("document") => Value::Null,
@@ -486,7 +515,12 @@ fn active<R: BufRead, W: Write>(line: &mut Line<R, W>, editor: &Editor, art_dir:
 }
 
 /// A picture of unsaved work. The document keeps its name, its history and its unsaved mark.
-fn draft<R: BufRead, W: Write>(line: &mut Line<R, W>, editor: &Editor, temp: &Path, d: &Doc) -> Result<RgbaImage, String> {
+fn draft<R: BufRead, W: Write>(
+    line: &mut Line<R, W>,
+    editor: &Editor,
+    temp: &Path,
+    d: &Doc,
+) -> Result<RgbaImage, String> {
     if editor.bin == PHOTO.bin {
         let name = format!("draft-{}.png", d.revision);
         line.ask("app.save", json!({"path": name}))?;
@@ -548,7 +582,9 @@ mod tests {
                     "ui.inspect" => {
                         polls += 1;
                         // Clean, then two strokes in quick succession, then a third, then saved.
-                        let (rev, dirty) = [(1, false), (2, true), (3, true), (3, true), (3, true), (4, true), (4, true), (4, false)][(polls - 1).min(7)];
+                        let (rev, dirty) =
+                            [(1, false), (2, true), (3, true), (3, true), (3, true), (4, true), (4, true), (4, false)]
+                                [(polls - 1).min(7)];
                         if polls == 10 {
                             return;
                         }
@@ -557,7 +593,9 @@ mod tests {
                             {"index": 1, "path": "a.pcraft", "revision": rev, "dirty": dirty}]}})
                     }
                     "app.save" => {
-                        RgbaImage::from_pixel(2, 2, Rgba([7, 8, 9, 255])).save(out.join(ask["params"]["path"].as_str().unwrap())).unwrap();
+                        RgbaImage::from_pixel(2, 2, Rgba([7, 8, 9, 255]))
+                            .save(out.join(ask["params"]["path"].as_str().unwrap()))
+                            .unwrap();
                         json!({})
                     }
                     m => panic!("unexpected {m}"),
@@ -571,7 +609,9 @@ mod tests {
         let (_keep, requests) = mpsc::channel();
         watch(&mut line, &PHOTO, &root.join("art"), &root, &requests, &|e| {
             seen.lock().unwrap().push(match e {
-                Event::Draft { file, image } => format!("draft {file} {}", image.get_pixel(0, 0)[0]),
+                Event::Draft { file, image } => {
+                    format!("draft {file} {}", image.get_pixel(0, 0)[0])
+                }
                 Event::Settled { file } => format!("settled {file}"),
                 _ => "other".into(),
             });

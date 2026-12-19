@@ -26,7 +26,7 @@ struct Piece {
     method: u32,
     inside: u32,
     area: vec4f,     // printable rectangle, min xy max zw
-    accent: vec4f,   // guide colour, w = 1 when an artwork is selected
+    accent: vec4f,   // guides: their colour, w = 1 when an artwork is selected, 2 while it moves. Cloth and ink: w = how far it has faded into the paper
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -312,7 +312,13 @@ fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4
         alpha = clamp((cut - 0.5) / w + 0.5, 0.0, 1.0);
         if alpha <= 0.0 { discard; }
     }
-    return vec4f(tone(c), alpha);
+    let at = g.view_proj * vec4f(s.world, 1.0);
+    return vec4f(mix(tone(c), g.backdrop.rgb * falloff(at.xy / at.w), piece.accent.w), alpha);
+}
+
+// The paper darkens a little towards the edges of the picture.
+fn falloff(ndc: vec2f) -> f32 {
+    return 1.0 - 0.10 * smoothstep(0.5, 1.7, length(ndc));
 }
 
 // --- Ink ---------------------------------------------------------------------------------------
@@ -402,7 +408,7 @@ fn fs_ink(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f 
     }
     let n = bend(n0, dpx, dpy, dux, duy, slope);
     let c = tone(light(colour, n, v, ao, sun, finish) + extra);
-    return vec4f(c * alpha, alpha);
+    return vec4f(c * alpha, alpha) * (1.0 - piece.accent.w);
 }
 
 // --- Guides ------------------------------------------------------------------------------------
@@ -430,7 +436,7 @@ fn fs_guides(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let corner = max(abs(abs(d.x) - piece.half.x), abs(abs(d.y) - piece.half.y)) / px;
         a = max(a, 1.0 - smoothstep(4.0, 5.0, corner));
         // Dead centre: show the axis it has snapped to.
-        if abs(piece.centre.x - mid.x) < 0.02 && abs(q.y) < half.y {
+        if piece.accent.w > 1.5 && abs(piece.centre.x - mid.x) < 0.02 && abs(q.y) < half.y {
             a = max(a, (1.0 - smoothstep(0.5, 1.2, abs(q.x) / px)) * 0.8);
         }
         if corner < 3.2 { return vec4f(1.0); }
@@ -468,9 +474,8 @@ fn fs_wall(w: Wall) -> @location(0) vec4f {
     }
     let at = eye + ray * t;
     let lit = mix(shadow(at, n, w.clip.xy), 1.0, g.fold.x);
-    let fall = 1.0 - 0.10 * smoothstep(0.5, 1.7, length(w.ndc));
     // A breath of grain hides banding in the wide, smooth gradient.
     let grain = (hash(w.clip.xy) - 0.5) / 255.0;
-    let c = g.backdrop.rgb * mix(0.62, 1.0, lit) * fall + grain;
+    let c = g.backdrop.rgb * mix(0.62, 1.0, lit) * falloff(w.ndc) + grain;
     return vec4f(c, 1.0);
 }

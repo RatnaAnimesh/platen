@@ -136,7 +136,7 @@ fn main() {
             started.elapsed()
         );
         if let Some(dir) = &preview {
-            let views: Vec<_> = [0.0, 0.6, 3.1416].map(|yaw| bake::preview(&m, yaw, 900)).into();
+            let views: Vec<_> = [0.0, 0.6, std::f32::consts::PI].map(|yaw| bake::preview(&m, yaw, 900)).into();
             let mut sheet = image::RgbImage::new(2700, 900);
             for (i, v) in views.iter().enumerate() {
                 image::imageops::replace(&mut sheet, v, i as i64 * 900, 0);

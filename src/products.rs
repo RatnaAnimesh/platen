@@ -185,8 +185,13 @@ const COTTON: &[Swatch] = &[
     dye("Lavender", 0xB9ABD6),
 ];
 
-const CANVAS: &[Swatch] =
-    &[dye("Natural", 0xE7DCC4), dye("Black", 0x1C1B1C), dye("Navy", 0x1F2940), dye("Red", 0xA6222C), dye("Forest", 0x234232)];
+const CANVAS: &[Swatch] = &[
+    dye("Natural", 0xE7DCC4),
+    dye("Black", 0x1C1B1C),
+    dye("Navy", 0x1F2940),
+    dye("Red", 0xA6222C),
+    dye("Forest", 0x234232),
+];
 
 const CAP: &[Swatch] = &[
     dye("Black", 0x1A1A1C),

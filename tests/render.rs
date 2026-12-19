@@ -3,7 +3,7 @@
 use glam::{Vec2, vec2};
 use image::{Rgba, RgbaImage};
 use platen::products::{Method, PRODUCTS, find};
-use platen::render::{Camera, Decal, Renderer, Scene};
+use platen::render::{Camera, Decal, Hit, Renderer, Scene};
 
 fn scene(id: &str) -> Scene {
     let product = find(id).unwrap();
@@ -129,33 +129,39 @@ fn transparent_export_has_clear_corners_and_a_solid_product() {
 
 #[test]
 fn clicking_the_cloth_finds_the_pattern() {
-    let mut r = Renderer::headless().unwrap();
+    let r = Renderer::headless().unwrap();
     let mut s = scene("tee");
-    let (panel, at) = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    let Hit { panel, at, inside } = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    assert!(!inside);
     assert_eq!(panel, "front");
     assert!(at.x.abs() < 3.0 && (20.0..55.0).contains(&at.y), "{at}");
     assert!(r.pick(&s, 1.0, vec2(0.01, 0.01)).is_none());
+    let neck = r.pick(&Scene { camera: Camera { pitch: 0.6, ..s.camera }, ..s.clone() }, 1.0, vec2(0.5, 0.13)).unwrap();
+    assert!(neck.panel == "back" && neck.inside, "through the neck you see the inside of the back: {neck:?}");
     s.camera.yaw = std::f32::consts::PI;
-    assert_eq!(r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap().0, "back");
+    assert_eq!(r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap().panel, "back");
     s.unfold = 1.0;
-    let (panel, at) = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    let Hit { panel, at, inside } = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    assert!(!inside);
     assert_eq!(panel, "front");
     assert!(at.distance(vec2(0.0, 38.0)) < 0.5, "{at}");
 }
 
 #[test]
 fn clicks_and_outlines_agree_wherever_the_product_stands() {
-    let mut r = Renderer::headless().unwrap();
+    let r = Renderer::headless().unwrap();
     let mut s = scene("tee");
-    for (window, size, yaw, unfold) in
-        [([0.0, 0.0, 1.0, 1.0], 3, 0.0, 0.0), ([0.15, 0.1, 0.7, 0.85], 6, 0.4, 0.0), ([0.0, 0.2, 0.6, 1.0], 0, 0.0, 1.0)]
-    {
+    for (window, size, yaw, unfold) in [
+        ([0.0, 0.0, 1.0, 1.0], 3, 0.0, 0.0),
+        ([0.15, 0.1, 0.7, 0.85], 6, 0.4, 0.0),
+        ([0.0, 0.2, 0.6, 1.0], 0, 0.0, 1.0),
+    ] {
         (s.window, s.size, s.camera.yaw, s.unfold) = (window, size, yaw, unfold);
         for (x, y) in [(0.0, 40.0), (8.0, 52.0), (-10.0, 30.0)] {
             let want = vec2(x, y);
             let at = r.locate(&s, 1.6, "front", want).expect("the front faces us");
             assert!(at.x > window[0] && at.x < window[2] && at.y > window[1] && at.y < window[3], "{at} in {window:?}");
-            let (panel, got) = r.pick(&s, 1.6, at).unwrap();
+            let Hit { panel, at: got, .. } = r.pick(&s, 1.6, at).unwrap();
             assert!(panel == "front" && got.distance(want) < 0.1, "{panel} {got}, wanted {want}");
         }
     }

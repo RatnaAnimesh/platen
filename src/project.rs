@@ -137,7 +137,43 @@ impl Item {
     }
 }
 
+/// Usual places to print, as (name, width of the drawn part, top middle of it), in cm.
+pub fn presets(item: &Item, area: &Area) -> Vec<(&'static str, f32, Vec2)> {
+    let room = area.size(item.large);
+    let body = item.product().is_cloth() && room.x > 25.0;
+    match area.panel {
+        // The left chest is the wearer's left, so it is on the right as you look at it.
+        "front" if body => vec![
+            ("Full front", room.x, vec2(0.0, 0.0)),
+            ("Centre chest", 22.0, vec2(0.0, 1.5)),
+            ("Left chest", 8.5, vec2(8.5, 1.5)),
+        ],
+        "back" if body && !area.inside => {
+            vec![
+                ("Full back", room.x, vec2(0.0, 0.0)),
+                ("Upper back", 28.0, vec2(0.0, 0.0)),
+                ("Nape", 7.0, vec2(0.0, 0.0)),
+            ]
+        }
+        _ => vec![],
+    }
+}
+
 impl Layer {
+    /// Move to one of the usual places, smaller if it would not fit there.
+    pub fn go_to(&mut self, v: [f32; 4], room: Vec2, (_, width, at): (&str, f32, Vec2)) {
+        let (vw, vh) = ((v[2] - v[0]).max(0.01), (v[3] - v[1]).max(0.01) * self.aspect);
+        self.angle = 0.0;
+        self.width = (width.min(room.x - at.x.abs() * 2.0) / vw).min((room.y - at.y) / vh);
+        self.align(v, at);
+    }
+
+    /// Whether a point of the pattern piece (cm, y up) is on the drawn part. `margin` widens it.
+    pub fn covers(&self, v: [f32; 4], top: Vec2, at: Vec2, margin: f32) -> bool {
+        let (c, half, angle) = self.outline(v, top);
+        Vec2::from_angle(-angle).rotate(at - c).abs().cmple(half + margin).all()
+    }
+
     pub fn height(&self) -> f32 {
         self.width * self.aspect
     }
@@ -192,7 +228,7 @@ impl Project {
             method: Method::Dtf,
             ..item.place(SAMPLE.0, 1400.0 / 1200.0, [0.13, 0.08, 0.87, 0.93], area)
         });
-        Self { version: VERSION, name: "High Tide".into(), items: vec![item], current: 0, backdrop: [0xDD, 0xDA, 0xD3] }
+        Self { version: VERSION, name: "High Tide".into(), items: vec![item], current: 0, backdrop: [0xC3, 0xD1, 0xD2] }
     }
 
     pub fn blank(name: &str) -> Self {
@@ -233,7 +269,8 @@ impl Project {
             }
         }
         // Keep the same colour story where the new product comes in it.
-        let dyes: Vec<Dye> = from.lineup.iter().filter(|d| product.colors.iter().any(|c| c.name == d.name)).cloned().collect();
+        let dyes: Vec<Dye> =
+            from.lineup.iter().filter(|d| product.colors.iter().any(|c| c.name == d.name)).cloned().collect();
         if !dyes.is_empty() && product.is_cloth() {
             item.color = dyes.iter().find(|d| **d == from.color).unwrap_or(&dyes[0]).clone();
             item.lineup = dyes;
@@ -281,6 +318,64 @@ impl Project {
     }
 }
 
+/// Undo. Told about the project whenever things are at rest, it works out by itself what changed.
+pub struct History {
+    past: Vec<Project>,
+    future: Vec<Project>,
+    last: Project,
+}
+
+impl History {
+    pub fn new(p: &Project) -> Self {
+        Self { past: vec![], future: vec![], last: p.clone() }
+    }
+
+    /// Looking at another product, size or colour is not a change to the work.
+    fn same_work(a: &Project, b: &Project) -> bool {
+        let same = |a: &Item, b: &Item| {
+            (&a.product, &a.lineup, a.large, &a.layers) == (&b.product, &b.lineup, b.large, &b.layers)
+        };
+        a.name == b.name
+            && a.backdrop == b.backdrop
+            && a.items.len() == b.items.len()
+            && a.items.iter().zip(&b.items).all(|(a, b)| same(a, b))
+    }
+
+    pub fn note(&mut self, now: &Project) {
+        if self.last == *now {
+            return;
+        }
+        let before = std::mem::replace(&mut self.last, now.clone());
+        if !Self::same_work(&before, now) {
+            self.past.push(before);
+            self.future.clear();
+            if self.past.len() > 500 {
+                self.past.remove(0);
+            }
+        }
+    }
+
+    pub fn can(&self) -> (bool, bool) {
+        (!self.past.is_empty(), !self.future.is_empty())
+    }
+
+    pub fn undo(&mut self, now: &mut Project) {
+        self.note(now);
+        if let Some(p) = self.past.pop() {
+            self.future.push(std::mem::replace(now, p));
+            self.last = now.clone();
+        }
+    }
+
+    pub fn redo(&mut self, now: &mut Project) {
+        self.note(now);
+        if let Some(p) = self.future.pop() {
+            self.past.push(std::mem::replace(now, p));
+            self.last = now.clone();
+        }
+    }
+}
+
 /// Where a layer's file is. Paths that would leave the project folder are refused: projects get shared.
 pub fn art_path(dir: &Path, file: &str) -> Option<PathBuf> {
     let rel = Path::new(file);
@@ -310,7 +405,16 @@ pub fn scene(item: &Item, camera: Camera, look: impl Fn(&Layer) -> Option<u64>) 
         .filter_map(|l| {
             let area = product.area(&l.area)?;
             let (centre, half, angle) = l.outline([0.0, 0.0, 1.0, 1.0], area.top * item.scale());
-            Some(Decal { art: look(l)?, panel: area.panel, centre, half, angle, method: l.method, inside: area.inside, area: item.rect(area) })
+            Some(Decal {
+                art: look(l)?,
+                panel: area.panel,
+                centre,
+                half,
+                angle,
+                method: l.method,
+                inside: area.inside,
+                area: item.rect(area),
+            })
         })
         .collect();
     Scene {
@@ -415,6 +519,59 @@ mod tests {
         p.show(products::find("hoodie").unwrap(), |_| ALL);
         assert!(p.item().layers.is_empty(), "going back must not undo what was done there");
         assert_eq!(p.items.len(), 3);
+    }
+
+    #[test]
+    fn undo_steps_through_work_but_not_through_looking_around() {
+        let mut p = Project::sample();
+        let mut h = History::new(&p);
+        let start = p.clone();
+        p.item_mut().size = "S".into();
+        h.note(&p);
+        assert_eq!(h.can(), (false, false), "choosing a size to look at is not an edit");
+        p.item_mut().layers[0].x = 3.0;
+        h.note(&p);
+        h.note(&p);
+        p.item_mut().layers.clear();
+        h.undo(&mut p); // not noted yet, still undone
+        assert_eq!(p.item().layers[0].x, 3.0);
+        h.undo(&mut p);
+        assert_eq!(p.item().layers, start.item().layers);
+        h.undo(&mut p);
+        h.redo(&mut p);
+        h.redo(&mut p);
+        assert!(p.item().layers.is_empty());
+        h.undo(&mut p);
+        p.name = "New".into();
+        h.note(&p);
+        assert_eq!(h.can(), (true, false), "a new edit ends the redo trail");
+    }
+
+    #[test]
+    fn presets_stay_inside_and_can_be_clicked() {
+        for id in ["tee", "long", "crew", "hoodie", "tote"] {
+            let mut item = Item::new(products::find(id).unwrap());
+            for large in [false, true] {
+                item.large = large;
+                for area in item.product().areas {
+                    for preset in presets(&item, area) {
+                        for (aspect, v) in [(1.2, ALL), (0.3, [0.2, 0.1, 0.8, 0.5]), (4.0, ALL)] {
+                            let mut l = item.place("a", aspect, v, area);
+                            l.go_to(v, area.size(large), preset);
+                            let top = area.top * item.scale();
+                            let (c, half, _) = l.outline(v, top);
+                            let (lo, hi) = item.rect(area);
+                            assert!(
+                                (c - half).cmpge(lo - 0.01).all() && (c + half).cmple(hi + 0.01).all(),
+                                "{id} {} {aspect}",
+                                preset.0
+                            );
+                            assert!(l.covers(v, top, c, 0.0) && !l.covers(v, top, c + half * 1.1, 0.0));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
