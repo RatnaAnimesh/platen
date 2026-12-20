@@ -542,11 +542,23 @@ impl Cloth {
 
     /// Where a point of a piece hangs. Beyond the cloth, where it would if there were more of it.
     fn locate(&self, piece: &Cut, at: Vec2) -> Option<Vec3> {
-        let (on, w) = locate(&self.uv, &self.tris[piece.tris.clone()], at)?;
-        // Not too far beyond, or a narrow triangle would throw it across the room.
-        let w = if w.min_element() < -1.5 { Vec3::splat(1.0 / 3.0) } else { w };
-        let [a, b, c] = on.map(|i| self.pos[self.particle[i]]);
-        Some(a * w.x + b * w.y + c * w.z)
+        let tris = &self.tris[piece.tris.clone()];
+        let (on, w) = locate(&self.uv, tris, at)?;
+        let hung = |t: [usize; 3]| t.map(|i| self.pos[self.particle[i]]);
+        if w.min_element() > -0.5 {
+            let [a, b, c] = hung(on);
+            return Some(a * w.x + b * w.y + c * w.z);
+        }
+        // Farther beyond it goes straight on from the nearest triangle, without its stretch.
+        let mid = |t: &[usize; 3]| t.iter().map(|i| self.uv[*i]).sum::<Vec2>() / 3.0;
+        let near = *tris.iter().min_by(|s, t| mid(s).distance(at).total_cmp(&mid(t).distance(at)))?;
+        let ([a, b, c], [p, q, r]) = (near.map(|i| self.uv[i]), hung(near));
+        let (u, v, along, down) = (b - a, c - a, q - p, r - p);
+        let turned = u.perp_dot(v).signum();
+        let x = ((along * v.y - down * u.y) * turned).normalize_or_zero();
+        let y = ((down * u.x - along * v.x) * turned).normalize_or_zero();
+        let far = at - mid(&near);
+        Some((p + q + r) / 3.0 + x * far.x + y * far.y)
     }
 
     /// The particle nearest to a point of a piece.

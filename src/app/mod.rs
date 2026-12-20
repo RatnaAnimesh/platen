@@ -5,10 +5,12 @@ mod desk;
 pub mod home;
 mod look;
 mod own;
+mod pattern;
 mod stage;
 mod tag;
 #[cfg(test)]
 mod tests;
+mod trims;
 mod wheel;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
@@ -138,6 +140,10 @@ enum Msg {
         old: Option<String>,
     },
     GotSculta(Result<(), String>),
+    /// How a garment hangs while its pattern is changed, with the number of who sews it.
+    Worn(u32, platen::sew::live::Look),
+    /// A garment sewn for good, and the product it was till now.
+    Sewn(String, Result<(String, platen::own::Own), String>),
     Changed(String),
     Picked {
         paths: Vec<PathBuf>,
@@ -197,6 +203,8 @@ enum View {
     Sizes,
     Vector,
     Photo,
+    /// The flat pattern of a garment, and the garment being sewn from it.
+    Pattern,
 }
 
 struct Surface {
@@ -262,6 +270,7 @@ pub struct App {
     /// Models being made into products.
     bringing: usize,
     recipes: own::Recipes,
+    table: pattern::Table,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors open inside the window.
     rooms: HashMap<&'static str, desk::Room>,
@@ -325,6 +334,7 @@ impl App {
             setup: false,
             bringing: 0,
             recipes: own::Recipes::default(),
+            table: pattern::Table::default(),
             links: HashMap::new(),
             rooms: HashMap::new(),
             getting: HashSet::new(),
@@ -417,6 +427,8 @@ impl App {
         self.looks.clear();
         self.links.clear();
         self.rooms.clear();
+        self.table.clear();
+        self.table.export = false;
         self.selected = None;
         self.setup = false;
         self.view = View::Worn;
@@ -518,6 +530,10 @@ impl App {
                 self.bring(path, spot.project);
                 continue;
             }
+            if platen::dxf::readable(&path) {
+                self.tailor(pattern::Start::File(path));
+                continue;
+            }
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if !link::readable(&path) {
                 self.fail(format!("{name} is not a kind of artwork Platen can open"));
@@ -571,7 +587,9 @@ impl App {
         if spot.project != self.dir {
             return; // the person has moved on to another project
         }
-        let Some(i) = self.project.items.iter().position(|i| i.product == spot.product) else {
+        // A garment of one's own goes by another name once it has been sewn for good.
+        let here = || self.item().own.is_some().then_some(self.project.current);
+        let Some(i) = self.project.items.iter().position(|i| i.product == spot.product).or_else(here) else {
             return;
         };
         let item = &mut self.project.items[i];
@@ -832,6 +850,9 @@ impl App {
     // --- Leaving -------------------------------------------------------------------------------
 
     fn start_export(&mut self) {
+        if self.wait_for_tailor() {
+            return;
+        }
         self.save();
         let stop = Arc::new(AtomicBool::new(false));
         self.export = Some((0.0, "Starting".into(), stop.clone()));
@@ -975,6 +996,8 @@ impl App {
                 Msg::Brought { own, project } => self.brought(own, &project),
                 Msg::Built { own, project, old } => self.built(own, &project, old),
                 Msg::GotSculta(done) => self.got_sculta(done),
+                Msg::Worn(n, look) => self.worn(n, look),
+                Msg::Sewn(old, done) => self.sewn(old, done),
                 Msg::OpenProject(dir) if self.may_leave() => self.open_project(home::open(&dir)),
                 Msg::OpenProject(_) => {}
                 Msg::Located(editor, path) => {
@@ -1057,8 +1080,14 @@ impl App {
             self.paste(&p);
         }
         self.paste_recipe(ui);
+        if hit(cmd, Key::Num5) && self.design().is_some() {
+            self.open_pattern();
+        }
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return; // the keys below belong to whatever has the focus
+        }
+        if self.view == View::Pattern {
+            return self.table_keys(ui);
         }
         let Some(n) = self.selected else { return };
         if hit(Modifiers::NONE, Key::Escape) {
@@ -1092,7 +1121,9 @@ impl App {
     fn rest(&mut self, ctx: &egui::Context) {
         let quiet = ctx.input(|i| !i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
         if quiet {
+            self.catch_up();
             self.history.note(&self.project);
+            self.finish();
         }
         if self.project != self.saved {
             const WAIT: Duration = Duration::from_millis(400);
@@ -1135,7 +1166,14 @@ impl eframe::App for App {
         self.keys(ui);
         let full = ui.max_rect();
         let room = bars::room(full);
-        if self.view.editor().is_some() {
+        if self.view == View::Pattern && self.design().is_none() {
+            self.view = View::Worn; // undo may have taken the garment away
+        }
+        if self.view == View::Pattern {
+            self.pattern(ui, full);
+            self.header(ui, full, room);
+            self.tag(ui, full);
+        } else if self.view.editor().is_some() {
             self.stage(ui, full, Self::beside(full));
             self.desks(ui, full, frame);
             self.header(ui, full, room);

@@ -27,6 +27,11 @@ pub struct Length {
 }
 
 impl Length {
+    /// Any other unit, to be shown as it is.
+    pub const fn plain(unit: &'static str) -> Self {
+        Self { per: 1.0, unit, digits: 1 }
+    }
+
     pub fn number(self, cm: f32) -> String {
         format!("{:.*}", self.digits, cm / self.per)
     }

@@ -2,6 +2,7 @@
 
 use super::bars::{TAG, panel};
 use super::look::{self, Look, chip, choose, mark, small, solid, strong, tick, word};
+use super::pattern::Start;
 use super::{App, LinkState, View, wheel};
 use eframe::egui::{
     self, Align, Button, Color32, CornerRadius, DragValue, FontId, Layout, Rect, RectAlign, RichText, Sense, Shape,
@@ -57,6 +58,7 @@ impl App {
             let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(TAG - 42.0);
                 match self.selected.filter(|i| *i < self.item().layers.len()) {
+                    _ if self.view == View::Pattern => self.pattern_tag(ui),
                     Some(n) => self.artwork(ui, n),
                     None if self.setup && self.item().own.is_some() => self.set_up(ui),
                     None => self.place_tag(ui),
@@ -111,8 +113,21 @@ impl App {
         if solid(ui, &look, "Add artwork…").clicked() {
             self.pick("Add artwork", self.spot());
         }
-        if self.item().own.is_some() && ui.button("Size and print areas…").clicked() {
-            self.enter_setup();
+        if self.design().is_some() {
+            if ui.button("Change its pattern…").clicked() {
+                self.open_pattern();
+            }
+        } else if self.item().own.is_some() {
+            if ui.button("Size and print areas…").clicked() {
+                self.enter_setup();
+            }
+        } else if let Some(name) = platen::sew::blocks::of(self.product().id)
+            && self.bringing == 0
+        {
+            let r = ui.button("Change its pattern…");
+            if r.on_hover_text("Adds a copy that is yours, with the artwork that is on this one").clicked() {
+                self.tailor(Start::Block(name));
+            }
         }
         ui.add_space(6.0);
         ui.label(RichText::new("Draw something new").font(strong(15.0)));

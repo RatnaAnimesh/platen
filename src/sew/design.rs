@@ -451,6 +451,11 @@ impl Piece {
         Print { name: name.into(), top: (lo + hi) / 2.0 + vec2(0.0, size.y / 2.0), size, inside: false }
     }
 
+    /// Whether one half is the mirror image of the other.
+    pub fn symmetric(&self) -> bool {
+        (0..self.points.len()).all(|n| self.partner(None, n).is_some())
+    }
+
     /// The point that is the mirror image of another on an even piece.
     fn partner(&self, line: Option<usize>, n: usize) -> Option<usize> {
         let at = self.list(line).get(n)?.at;
@@ -686,6 +691,18 @@ impl Design {
             if let Some(m) = partner {
                 let twin = list[n].mirrored();
                 (list[m].before, list[m].after) = (twin.before, twin.after);
+            }
+        });
+    }
+
+    /// Say how far a point moves from one size to the next.
+    pub fn grow_point(&mut self, id: u32, line: Option<usize>, n: usize, by: Vec2) {
+        self.alter(id, |p| {
+            let partner = p.partner(line, n).filter(|_| p.even);
+            let list = p.list_mut(line);
+            list[n].grow = if partner == Some(n) { vec2(0.0, by.y) } else { by };
+            if let Some(m) = partner.filter(|m| *m != n) {
+                list[m].grow = vec2(-by.x, by.y);
             }
         });
     }
@@ -932,6 +949,62 @@ impl Design {
             }
         }
         self.seams.push(Seam { a, b });
+    }
+
+    /// The same place on the other half of an even piece, or on its twin.
+    pub fn across(&self, (id, edge, t): (u32, usize, f32)) -> Option<(u32, usize, f32)> {
+        let p = self.piece(id)?;
+        let at = *slice(&p.line(edge), 0.0, t).last()?;
+        let (other, edge) = match p.twin.and_then(|t| self.piece(t)) {
+            Some(twin) => (twin, p.across(edge)),
+            None if p.even => (p, p.pair(edge)?),
+            None => return None,
+        };
+        Some((other.id, edge, nearest(&other.line(edge), vec2(-at.x, at.y)).0))
+    }
+
+    /// Where a seam starts or ends along an edge: marks that meet when it is sewn.
+    pub fn notches(&self, id: u32) -> Vec<Vec2> {
+        let Some(p) = self.piece(id) else { return vec![] };
+        let mine = self.seams.iter().flat_map(|s| [s.a, s.b]).filter(|r| r.piece == id && r.edge < p.points.len());
+        let mut out: Vec<Vec2> = vec![];
+        for r in mine {
+            for t in [r.from, r.to].into_iter().filter(|t| (0.002..0.998).contains(t)) {
+                let at = slice(&p.line(r.edge), 0.0, t).last().copied().unwrap_or_default();
+                if out.iter().all(|o| o.distance(at) > 0.1) {
+                    out.push(at);
+                }
+            }
+        }
+        out
+    }
+
+    /// What is worth a look before it is cut: the piece it is about, and what is wrong in words.
+    pub fn checks(&self) -> Vec<(u32, String)> {
+        let mut all = vec![];
+        for p in &self.pieces {
+            if !p.still && !self.seams.iter().any(|s| s.a.piece == p.id || s.b.piece == p.id) {
+                all.push((p.id, format!("“{}” is not sewn to anything", p.name)));
+            }
+        }
+        let elastic = |r: &Run| {
+            let p = self.piece(r.piece);
+            p.and_then(|p| p.ends(r.edge).map(|(l, i, _)| p.list(l)[i].elastic)).unwrap_or(1.0)
+        };
+        let knit = |r: &Run| self.piece(r.piece).map_or(0.0, |p| self.fabrics[p.fabric].stretch[0]);
+        for s in &self.seams {
+            let [a, b] = [s.a, s.b].map(|r| self.run_length(&r) * elastic(&r));
+            let (least, most) = (a.min(b), a.max(b));
+            // Ribbing is cut short on purpose, to be pulled to fit.
+            let eased = if a < b { knit(&s.a) } else { knit(&s.b) } >= 35.0;
+            if most - least > 0.6 && most > least * if eased { 1.6 } else { 1.04 } {
+                let name = |r: &Run| self.piece(r.piece).map_or("", |p| p.name.as_str());
+                let (short, long) = if a < b { (name(&s.a), name(&s.b)) } else { (name(&s.b), name(&s.a)) };
+                let more = (most / least.max(0.1) - 1.0) * 100.0;
+                all.push((s.a.piece, format!("“{long}” is {more:.0}% longer than “{short}” where they are sewn")));
+            }
+        }
+        all
     }
 
     /// How long a run is, cm.

@@ -29,7 +29,7 @@ fn handles(p: &egui::Painter, frame: &[Pos2]) {
 }
 
 /// Where a point of the screen falls in the picture, 0..1.
-fn within(full: Rect, p: Pos2) -> Vec2 {
+pub fn within(full: Rect, p: Pos2) -> Vec2 {
     let q = (p - full.min) / full.size();
     Vec2::new(q.x, q.y)
 }
@@ -85,6 +85,10 @@ impl App {
                 if let Some(frame) = frame {
                     handles(&ui.painter().with_clip_rect(full), &frame);
                 }
+                if self.rough() {
+                    let (at, font) = (pos2(room.center().x, room.min.y + 6.0), FontId::proportional(14.0));
+                    ui.painter().text(at, Align2::CENTER_TOP, "Sewing it finely…", font, self.look.soft);
+                }
                 if dropping {
                     let text = format!("Drop to print on the {}", self.area().name.to_lowercase());
                     ui.painter().text(
@@ -101,7 +105,7 @@ impl App {
     }
 
     /// Ease the turntable, and unfold or fold the garment.
-    fn moving(&mut self, ui: &Ui) {
+    pub fn moving(&mut self, ui: &Ui) {
         let dt = ui.input(|i| i.stable_dt).min(0.05);
         if let Some(g) = self.goal {
             let k = 1.0 - (-dt * 11.0).exp();
@@ -194,15 +198,7 @@ impl App {
                 _ => CursorIcon::Grab,
             };
             ui.ctx().set_cursor_icon(icon);
-            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let k = pinch * (scroll * 0.0035).exp();
-            if k != 1.0 {
-                self.goal = None;
-                self.camera.zoom = (self.camera.zoom * k).clamp(0.5, 14.0);
-                if self.camera.zoom <= 1.0 {
-                    self.camera.pan *= 0.8;
-                }
-            }
+            self.zoom(ui);
         }
 
         if r.drag_started()
@@ -263,7 +259,20 @@ impl App {
         }
     }
 
-    fn dragging(&mut self, ui: &Ui, full: Rect, r: &Response, s: &Scene, p: Pos2) {
+    /// Closer or farther, by the wheel or with two fingers.
+    pub fn zoom(&mut self, ui: &Ui) {
+        let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        let k = pinch * (scroll * 0.0035).exp();
+        if k != 1.0 {
+            self.goal = None;
+            self.camera.zoom = (self.camera.zoom * k).clamp(0.5, 14.0);
+            if self.camera.zoom <= 1.0 {
+                self.camera.pan *= 0.8;
+            }
+        }
+    }
+
+    pub fn dragging(&mut self, ui: &Ui, full: Rect, r: &Response, s: &Scene, p: Pos2) {
         let d = r.drag_delta();
         let free = ui.input(|i| i.modifiers.alt);
         let selected = self.selected;
@@ -390,7 +399,7 @@ impl App {
         s.id
     }
 
-    fn paint(&mut self, ui: &Ui, full: Rect, scene: Scene) {
+    pub fn paint(&mut self, ui: &Ui, full: Rect, scene: Scene) {
         let ppp = ui.ctx().pixels_per_point();
         let px = |v: f32| (v * ppp).round().max(1.0) as u32;
         let id = self.refresh(usize::MAX, px(full.width()), px(full.height()), scene);

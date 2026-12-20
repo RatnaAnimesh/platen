@@ -506,6 +506,18 @@ const SIZES: &[&str] = &["XS", "S", "M", "L", "XL", "2XL", "3XL"];
 pub const ALL: &[&str] =
     &["T-shirt", "Boxy T-shirt", "Long sleeve", "Tank top", "Crewneck", "Hoodie", "Joggers", "Shorts", "Tote bag"];
 
+/// The pattern a product of the range could be sewn from.
+pub fn of(product: &str) -> Option<&'static str> {
+    Some(match product {
+        "tee" => "T-shirt",
+        "long" => "Long sleeve",
+        "crew" => "Crewneck",
+        "hoodie" => "Hoodie",
+        "tote" => "Tote bag",
+        _ => return None,
+    })
+}
+
 /// A pattern by its name in [`ALL`].
 pub fn start(name: &str) -> Option<Design> {
     let upper = |t: &Top| sizes(grow(top(t), &top(&t.larger())), SIZES, "L");
@@ -534,6 +546,13 @@ pub fn start(name: &str) -> Option<Design> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_wrong_with_a_pattern_to_start_from() {
+        for name in ALL {
+            assert_eq!(start(name).unwrap().checks(), vec![], "{name}");
+        }
+    }
 
     #[test]
     fn what_is_sewn_together_is_as_long_unless_it_is_gathered() {

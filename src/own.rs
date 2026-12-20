@@ -178,6 +178,8 @@ struct Kept {
     /// A garment as it was sewn. shortcut: it stays in memory for good, about a megabyte each time one is finished;
     /// count references when people finish hundreds in one sitting.
     garment: Option<Arc<Mesh>>,
+    /// Which state of the pattern the product was made from.
+    stamp: u64,
     product: Option<&'static Product>,
 }
 
@@ -443,9 +445,9 @@ impl Own {
         self.sizes[0].1 / self.solid().extent(self.up).y.max(1e-3)
     }
 
-    /// Whether the pattern has changed since the garment was sewn.
+    /// Whether the pattern the product was made from has changed since the garment was sewn.
     pub fn stale(&self) -> bool {
-        self.design.as_ref().is_some_and(|d| self.sewn != Some(d.stamp()))
+        self.design.is_some() && self.sewn != Some(self.kept.stamp)
     }
 
     /// Whether the product is still the one this described before its pattern was changed.
@@ -475,6 +477,7 @@ impl Own {
     /// The product a pattern makes.
     fn make_garment(&mut self, id: &str, design: &Arc<Design>) {
         let mut mesh = self.kept.garment.clone().expect("a garment is sewn before it is used");
+        self.kept.stamp = design.stamp();
         // Where pieces lie on the table is all that can change without sewing it again.
         let table = |name: &str| design.pieces.iter().find(|p| p.name == name).map(|p| p.at);
         if mesh.panels.iter().any(|p| table(p.name).is_some_and(|at| at != p.flat)) {

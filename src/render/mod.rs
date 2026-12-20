@@ -789,6 +789,15 @@ impl Renderer {
         v.eye.distance(v.axes[0] * scene.camera.pan.x + v.axes[1] * scene.camera.pan.y) * scene.camera.zoom
     }
 
+    /// Where a point of the product gets to when it is pulled to another place in the picture, no nearer and no farther.
+    pub fn pull(&self, scene: &Scene, aspect: f32, from: Vec3, at: Vec2) -> Vec3 {
+        let mesh = scene.mesh();
+        let view = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
+        let (origin, dir) = view.ray(at);
+        let far = (view.model.transform_point3(from) - origin).dot(view.axes[2]) / dir.dot(view.axes[2]);
+        view.model.inverse().transform_point3(origin + dir * far)
+    }
+
     /// The reverse of `pick`: where a point of a panel appears in the picture, if it faces us.
     pub fn locate(&self, scene: &Scene, aspect: f32, panel: &str, at: Vec2) -> Option<Vec2> {
         let mesh = scene.mesh();
@@ -935,7 +944,12 @@ impl View {
 
     fn globals(&self, scene: &Scene) -> Globals {
         let light = vec3(-0.50, 0.80, 0.95).normalize();
-        let r = self.radius * 1.05;
+        // Whoever wears it is larger than it, and has a shadow too.
+        let reach = scene.live.as_ref().map_or(0.0, |l| {
+            let (low, high) = l.mesh.bounds();
+            low.abs().max(high.abs()).length()
+        });
+        let r = self.radius.max(reach) * 1.05;
         let light_view = look_to_mat4(light * r * 2.0, -light, Vec3::Y);
         let light_proj = proj::orthographic(-r, r, -r, r, 0.0, r * 4.0) * light_view;
         let s = scene.scale();

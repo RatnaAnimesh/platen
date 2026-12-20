@@ -623,6 +623,63 @@ fn smooth(raw: &Raw) -> Mesh {
     m
 }
 
+/// The two halves of a .glb file in one.
+fn packed(json: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
+    let mut json = json.to_string().into_bytes();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF\x02\0\0\0".to_vec();
+    out.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
+    for (kind, part) in [(b"JSON", &json[..]), (b"BIN\0", bin)] {
+        out.extend((part.len() as u32).to_le_bytes());
+        out.extend(kind);
+        out.extend(part);
+    }
+    out
+}
+
+/// A product as a .glb file, in metres, every panel an object of its own. Its UVs are centimetres on the pattern.
+pub fn glb(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3]) -> Vec<u8> {
+    let mut bin: Vec<u8> = m.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+    let mut views = vec![serde_json::json!({ "buffer": 0, "byteLength": bin.len() })];
+    let mut add = |values: Vec<f32>| {
+        let at = bin.len();
+        bin.extend(values.into_iter().flat_map(f32::to_le_bytes));
+        views.push(serde_json::json!({ "buffer": 0, "byteOffset": at, "byteLength": bin.len() - at }));
+    };
+    add(m.vertices.iter().flat_map(|v| (v.pos / 100.0).to_array()).collect());
+    add(m.vertices.iter().flat_map(|v| v.normal.normalize_or(Vec3::Y).to_array()).collect());
+    add(m.vertices.iter().flat_map(|v| [v.uv.x, -v.uv.y]).collect());
+    let (lo, hi) = m.bounds();
+    let all = |view: usize, kind: &str| serde_json::json!({ "bufferView": view, "componentType": 5126, "count": m.vertices.len(), "type": kind });
+    let mut accessors = vec![all(1, "VEC3"), all(2, "VEC3"), all(3, "VEC2")];
+    accessors[0]["min"] = (lo / 100.0).to_array().to_vec().into();
+    accessors[0]["max"] = (hi / 100.0).to_array().to_vec().into();
+    let (mut meshes, mut nodes, mut materials) = (vec![], vec![], vec![]);
+    for (n, p) in m.panels.iter().enumerate() {
+        accessors.push(serde_json::json!({
+            "bufferView": 0, "byteOffset": p.indices.start * 4, "componentType": 5125,
+            "count": p.indices.len(), "type": "SCALAR",
+        }));
+        let [r, g, b] = color(p).map(|v| crate::art::LINEAR[v as usize]);
+        materials.push(serde_json::json!({
+            "name": p.name, "doubleSided": true,
+            "pbrMetallicRoughness": { "baseColorFactor": [r, g, b, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9 },
+        }));
+        let attributes = serde_json::json!({ "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 });
+        let primitive = serde_json::json!({ "attributes": attributes, "indices": 3 + n, "material": n });
+        meshes.push(serde_json::json!({ "name": p.name, "primitives": [primitive] }));
+        nodes.push(serde_json::json!({ "name": p.name, "mesh": n }));
+    }
+    let json = serde_json::json!({
+        "asset": { "version": "2.0", "generator": "Platen" },
+        "scene": 0,
+        "scenes": [{ "nodes": (0..nodes.len()).collect::<Vec<_>>() }],
+        "nodes": nodes, "meshes": meshes, "materials": materials, "accessors": accessors, "bufferViews": views,
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+    packed(&json, &bin)
+}
+
 /// Models to try things on, made here so that no file of anybody else's is needed.
 #[cfg(test)]
 pub mod tests {
@@ -649,16 +706,7 @@ pub mod tests {
             ],
             "buffers": [{ "byteLength": bin.len() }],
         });
-        let mut json = json.to_string().into_bytes();
-        json.resize(json.len().next_multiple_of(4), b' ');
-        let mut out = b"glTF\x02\0\0\0".to_vec();
-        out.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
-        for (kind, part) in [(b"JSON", &json), (b"BIN\0", &bin)] {
-            out.extend((part.len() as u32).to_le_bytes());
-            out.extend(kind);
-            out.extend(part);
-        }
-        out
+        packed(&json, &bin)
     }
 
     /// A closed tube around the y axis, through (radius, height) at each step from the bottom up.

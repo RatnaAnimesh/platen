@@ -219,7 +219,9 @@ impl Figure {
         let (w, d) = (w * k, d * k);
         // A slightly squared ellipse reads as a ribcage rather than a tube.
         let q = ((p.x / w).abs().powf(2.3) + ((p.z - z) / d).abs().powf(2.3)).powf(1.0 / 2.3);
-        let mut out = ((q - 1.0) * w.min(d)).max((p.y - TORSO[0].0) * 0.7).max((CROTCH - p.y) * 0.8);
+        let side = ((q - 1.0) * w.min(d)).max((p.y - TORSO[0].0) * 0.7);
+        // Rounded off below, where the legs take over.
+        let mut out = -smooth_min(-side, (p.y - CROTCH) * 0.8, 8.0);
         if self.body.bust > 0.0 && p.y > WAIST {
             let at = vec3(8.6 * k, CHEST - 3.0, z + d - 6.5 + self.body.bust / self.s);
             out = smooth_min(out, ellipsoid(m - at, vec3(6.6, 6.6, 6.5) * (0.7 + 0.3 * k)), 3.0);

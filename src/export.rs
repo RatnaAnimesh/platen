@@ -1,6 +1,9 @@
 //! Everything that leaves Platen: mockups, print files, films and the spec sheet.
 
 use crate::art;
+use crate::dxf;
+use crate::model;
+use crate::paper;
 use crate::pdf::{Page, Pdf};
 use crate::prep;
 use crate::print::{self, hex};
@@ -19,6 +22,8 @@ pub struct Want {
     pub prints: bool,
     pub films: bool,
     pub spec: bool,
+    /// What it takes to cut and sew the garments that have a pattern.
+    pub patterns: bool,
     /// Pixels a side for mockups.
     pub size: u32,
     /// Mockups on transparency instead of the backdrop.
@@ -27,7 +32,7 @@ pub struct Want {
 
 impl Default for Want {
     fn default() -> Self {
-        Self { mockups: true, prints: true, films: true, spec: true, size: 2000, clear: false }
+        Self { mockups: true, prints: true, films: true, spec: true, patterns: true, size: 2000, clear: false }
     }
 }
 
@@ -98,7 +103,9 @@ pub fn run(
     if items.is_empty() {
         return Err("There is no artwork to export yet".into());
     }
-    let mut total = usize::from(want.spec);
+    let cut = |i: &&&Item| want.patterns && i.own.as_ref().is_some_and(|o| o.design.is_some());
+    let sewn: Vec<&Item> = items.iter().filter(cut).copied().collect();
+    let mut total = usize::from(want.spec) + sewn.len();
     for i in &items {
         let areas = i.product().areas.iter().filter(|a| print::layers(i, a).next().is_some()).count();
         total += i.lineup.len() * shots(i).len() * usize::from(want.mockups);
@@ -200,6 +207,10 @@ pub fn run(
             }
         }
     }
+    for item in sewn {
+        tick(&format!("{} pattern", item.product().name))?;
+        files.extend(pattern(item, &out.join("Patterns"))?);
+    }
     if want.spec {
         tick("Spec sheet")?;
         std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
@@ -237,6 +248,31 @@ pub fn file_name(title: &str, ext: &str) -> String {
     let safe: String =
         title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
     format!("{}.{ext}", safe.trim_matches([' ', '.']))
+}
+
+/// The pattern of a garment of one's own: for a cutting machine, for a printer at home, laid out on cloth, and in 3D.
+pub fn pattern(item: &Item, out: &Path) -> Result<Vec<PathBuf>, String> {
+    let design = item.own.as_ref().and_then(|o| o.design.as_ref()).ok_or("This product has no pattern")?;
+    let (product, size) = (item.product(), item.product().size_index(&item.size));
+    let sizes: Vec<usize> = (0..design.sizes.len()).collect();
+    let (name, of) = (product.name, &design.sizes[size.min(sizes.len() - 1)]);
+    let mesh = model::glb(&product.mesh(), |p| product.tint(p.name).unwrap_or(item.color.rgb));
+    let mut files = vec![
+        (name.to_string(), "dxf", dxf::write(design, &sizes, name).into_bytes()),
+        (format!("{name} to print at home in {of}"), "pdf", paper::sheets(design, size, name)),
+        (name.to_string(), "glb", mesh),
+    ];
+    for cut in paper::lay(design, &[size], paper::BOLT) {
+        let stem = format!("{name} cut from {} in {of}", design.fabrics[cut.fabric].name);
+        files.push((stem, "svg", paper::svg(design, &cut).into_bytes()));
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
+    let write = |(stem, ext, data): (String, &str, Vec<u8>)| {
+        let path = out.join(file_name(&stem, ext));
+        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
+    };
+    files.into_iter().map(write).collect()
 }
 
 fn cm(v: f32) -> String {

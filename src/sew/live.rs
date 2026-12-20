@@ -38,8 +38,8 @@ impl Map {
         match self {
             Map::Cloth => ("", ""),
             Map::Stretch => ("as cut", "20% longer"),
-            Map::Fit => ("loose", "too tight to wear"),
-            Map::Room => ("8 cm off the body", "touching"),
+            Map::Fit => ("loose", "too tight"),
+            Map::Room => ("8 cm off", "touching"),
         }
     }
 }
@@ -388,14 +388,12 @@ mod tests {
         // A longer front and back: the garment grows where it hangs.
         let tall = |l: &Look| l.mesh.bounds().1.y - l.mesh.bounds().0.y;
         for id in [1, 2] {
-            for n in [0, 1] {
-                let at = d.piece(id).unwrap().points[n].at;
-                d.move_point(id, None, n, at - Vec2::Y * 20.0);
-            }
+            let at = d.piece(id).unwrap().points[0].at;
+            d.move_point(id, None, 0, at - Vec2::Y * 20.0); // the other corner of the hem goes along
         }
         t.tell(Order::Sew(Arc::new(d.clone())));
         let longer = until(&rx, |l| !l.moving);
-        assert!((tall(&longer) - tall(&hung) - 20.0).abs() < 5.0, "{} to {}", tall(&hung), tall(&longer));
+        assert!((tall(&longer) - tall(&hung) - 20.0).abs() < 2.0, "{} to {}", tall(&hung), tall(&longer));
 
         // A pattern that cannot be cut is explained, and the last good one stays up.
         let mut bad = d.clone();

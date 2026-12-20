@@ -112,12 +112,15 @@ impl App {
             }
         });
 
-        let at = Rect::from_min_size(pos2(room.center().x - 132.0, full.min.y + 11.0), vec2(500.0, 34.0));
+        let at = Rect::from_min_size(pos2(room.center().x - 132.0, full.min.y + 11.0), vec2(560.0, 34.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut v = self.view;
             let mut product = vec![(View::Worn, "3D"), (View::Flat, "Flat"), (View::Colours, "Colours")];
             if self.product().sizes.len() > 1 {
                 product.push((View::Sizes, "Sizes"));
+            }
+            if self.design().is_some() {
+                product.push((View::Pattern, "Pattern"));
             }
             choose(ui, &look, &mut v, &product);
             // Places to make what goes on it.
@@ -128,7 +131,9 @@ impl App {
             if v != self.view {
                 self.view = v;
                 self.drag = Drag::None;
-                if v == View::Flat {
+                if v == View::Pattern {
+                    self.open_pattern();
+                } else if v == View::Flat {
                     self.goal = Some(Default::default());
                 } else {
                     self.face(self.area().name);
@@ -246,7 +251,7 @@ impl App {
         let text = egui::TextEdit::multiline(&mut self.feedback).char_limit(800).desired_rows(5);
         let r = ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Your feedback"));
-        let view = ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft"][self.view as usize];
+        let view = ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft", "Pattern"][self.view as usize];
         let gpu = self.gpu.adapter.get_info().name;
         let (version, os) = (update::VERSION, std::env::consts::OS);
         // What someone calls a product of their own is nobody else's business.
@@ -334,14 +339,16 @@ impl App {
             }
             return;
         }
-        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 4] = [
+        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 5] = [
             (|w| &mut w.mockups, "Mockups", "Every product, colour and side"),
             (|w| &mut w.prints, "Print files", "PNG at true size, 300 DPI"),
             (|w| &mut w.films, "Screen-print films", "A PDF with one page per ink"),
             (|w| &mut w.spec, "Spec sheet", "Sizes, positions and inks for the shop"),
+            (|w| &mut w.patterns, "Patterns", "DXF, PDF, cutting layouts and 3D of garments you sewed"),
         ];
+        let sewn = self.project.items.iter().any(|i| i.own.as_ref().is_some_and(|o| o.design.is_some()));
         ui.visuals_mut().indent_has_left_vline = false;
-        for (field, name, about) in lines {
+        for (field, name, about) in lines.into_iter().filter(|l| sewn || l.1 != "Patterns") {
             tick(ui, &look, field(&mut self.want), RichText::new(name).font(strong(15.0)));
             ui.indent(name, |ui| {
                 ui.label(small(&look, about));

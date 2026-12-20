@@ -85,6 +85,32 @@ impl Desk {
         (c, h)
     }
 
+    /// Where a spot of a piece lies on the cutting table, cm from its middle.
+    fn table(&self, piece: &str, at: glam::Vec2) -> egui::Pos2 {
+        let a = self.ui.state();
+        let p = a.design().unwrap().pieces.iter().find(|p| p.name == piece).unwrap();
+        a.sheet(pattern::halves(self.ui.ctx.content_rect()).0).at(p.at + at)
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.ui.hover_at(at);
+        self.ui.step();
+        self.ui.drag_at(at);
+        self.ui.step();
+        self.ui.drop_at(at);
+        self.ui.run_steps(2);
+    }
+
+    /// Wait until the garment hangs still, and say how tall it is.
+    fn hangs(&mut self) -> f32 {
+        // The tailor hears of a change when the window is next drawn.
+        self.ui.run_steps(3);
+        std::thread::sleep(Duration::from_millis(150));
+        self.until("it hangs still", |a| a.table.look.as_ref().is_some_and(|l| !l.moving));
+        let (lo, hi) = self.ui.state().table.look.as_ref().unwrap().frame;
+        hi.y - lo.y
+    }
+
     fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
         self.ui.hover_at(from);
         self.ui.step();
@@ -702,6 +728,117 @@ fn exports_from_the_button() {
 }
 
 #[test]
+fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
+    let mut d = Desk::new("sew");
+    d.press("Add your own…");
+    d.press("Tank top");
+    d.until("the table is laid", |a| a.view == View::Pattern && a.design().is_some());
+    assert_eq!(d.ui.state().product().name, "My tank top");
+    assert_eq!(d.ui.state().item().layers.len(), 1, "the artwork comes along");
+    let tall = d.hangs();
+    d.ui.run_steps(150);
+    assert!(!d.ui.ctx.has_requested_repaint(), "it goes on drawing: {:?}", d.ui.ctx.repaint_causes());
+
+    // Choose the front, take a corner of its hem, and the other corner comes along.
+    let hem = |d: &Desk| {
+        let p = &d.ui.state().design().unwrap().pieces[0];
+        assert_eq!(p.name, "front");
+        (p.points[0].at, p.points[1].at)
+    };
+    let (a, b) = hem(&d);
+    d.click(d.table("front", glam::Vec2::ZERO));
+    assert_eq!(d.ui.state().table.pick, pattern::Pick::Piece(1));
+    for piece in ["front", "back"] {
+        d.click(d.table(piece, glam::Vec2::ZERO));
+        d.drag(d.table(piece, a), d.table(piece, a - glam::Vec2::Y * 12.0));
+    }
+    let (a2, b2) = hem(&d);
+    assert!((a - a2 - glam::Vec2::Y * 12.0).length() < 0.6, "{a} to {a2}");
+    assert!((b.y - b2.y - (a.y - a2.y)).abs() < 1e-3 && a2.x == -b2.x, "{a2} and {b2}");
+    let longer = d.hangs();
+    assert!((longer - tall - 12.0).abs() < 4.0, "{tall} to {longer}");
+
+    // Away from the table it is sewn finely, which is no step of its own.
+    d.press("3D");
+    assert!(d.ui.state().item().own.as_ref().unwrap().stale());
+    d.until("it is sewn", |a| !a.item().own.as_ref().unwrap().stale());
+    assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad));
+    for _ in 0..2 {
+        d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        d.ui.run_steps(2);
+    }
+    assert_eq!(hem(&d), (a, b), "two steps back");
+    d.until("it is sewn again", |a| !a.item().own.as_ref().unwrap().stale());
+
+    // It prints and exports as any other product does.
+    d.ui.state_mut().want = Want { mockups: false, films: false, spec: false, ..Want::default() };
+    d.press("Export");
+    d.press("Export everything ticked");
+    d.until("the export is done", |a| a.export.is_none() && a.toast.is_some());
+    let t = d.ui.state().toast.as_ref().unwrap();
+    assert!(!t.bad, "{}", t.text);
+    let out = t.show.clone().unwrap().join("Patterns");
+    let mut made: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().path()).collect();
+    made.sort();
+    let kinds: Vec<_> = made.iter().map(|p| p.extension().unwrap().to_str().unwrap()).collect();
+    assert_eq!(kinds.len(), 5, "{made:?}");
+
+    // Its own cutting file makes the same garment again.
+    let file = made.iter().find(|p| platen::dxf::readable(p)).unwrap().clone();
+    d.ui.input_mut().dropped_files.push(dropped(&file));
+    let n = d.ui.state().project.items.len();
+    d.until("the file is on the table", |a| a.project.items.len() > n && a.view == View::Pattern);
+    assert_eq!(d.ui.state().design().unwrap().pieces.len(), 3);
+}
+
+#[test]
+fn a_garment_is_drawn_and_sewn_from_nothing() {
+    use glam::vec2;
+    let mut d = Desk::new("draw");
+    d.press("Add your own…");
+    d.press("Empty table");
+    d.until("the table is laid", |a| a.view == View::Pattern && a.design().is_some());
+    let first = d.ui.state().design().unwrap().pieces[0].name.clone();
+    d.hangs();
+    // Room for a second piece beside the first.
+    let (lo, hi) = d.ui.state().design().unwrap().pieces[0].bounds();
+    d.press("Draw");
+    let corners = [vec2(hi.x + 5.0, lo.y), vec2(hi.x + 5.0, hi.y), vec2(hi.x + 35.0, hi.y), vec2(hi.x + 35.0, lo.y)];
+    d.ui.hover_at(d.table(&first, glam::Vec2::ZERO));
+    for _ in 0..14 {
+        d.ui.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -30.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        d.ui.run_steps(4);
+    }
+    for at in corners.iter().chain(&corners[..1]) {
+        d.click(d.table(&first, *at));
+    }
+    let a = d.ui.state();
+    assert_eq!(a.design().unwrap().pieces.len(), 2, "{:?}", a.design().unwrap().pieces);
+    let second = a.design().unwrap().pieces[1].clone();
+    assert_eq!((second.points.len(), a.table.tool), (4, pattern::Tool::Edit));
+    let size = second.bounds().1 - second.bounds().0;
+    assert!((size - vec2(30.0, hi.y - lo.y)).length() < 0.5, "{size}");
+
+    d.press("Sew");
+    d.click(d.table(&first, vec2(hi.x, (lo.y + hi.y) / 2.0)));
+    d.click(d.table(&second.name, vec2(-15.0, 0.0)));
+    let seams = &d.ui.state().design().unwrap().seams;
+    assert_eq!(seams.len(), 1);
+    assert_eq!((seams[0].a.piece, seams[0].b.piece), (d.ui.state().design().unwrap().pieces[0].id, second.id));
+    d.hangs();
+    assert!(d.ui.state().table.look.as_ref().unwrap().trouble.is_none());
+    d.ui.key_press(Key::Delete);
+    d.ui.run_steps(2);
+    assert!(d.ui.state().design().unwrap().seams.is_empty(), "the seam was chosen, and is taken out");
+}
+
+#[test]
 fn a_design_covers_the_whole_garment_and_can_be_moved_over_a_seam() {
     let mut d = Desk::new("whole");
     let before = d.ui.state().item().layers.clone();
@@ -808,7 +945,7 @@ fn the_buttons_open_a_real_editor() {
 }
 
 /// `SHOT=file.png cargo test --bin platen shot -- --ignored` draws the window to a file.
-/// `SHOT_DIR` opens another project; `SHOT_PRESS` presses things first: "Sizes|XL".
+/// `SHOT_DIR` opens another project; `SHOT_PRESS` presses things first: "Sizes|XL|600,300|wait 5".
 #[test]
 #[ignore = "draws pictures for people"]
 fn shot() {
@@ -834,7 +971,13 @@ fn shot() {
     }
     rest(&mut d);
     for what in set("SHOT_PRESS").iter().flat_map(|s| s.split('|')) {
-        if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+        if let Some(s) = what.strip_prefix("wait ") {
+            let until = Instant::now() + Duration::from_secs(s.parse().unwrap());
+            while Instant::now() < until {
+                d.ui.step();
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        } else if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
             d.ui.drag_at(egui::pos2(x, y));
             d.ui.drop_at(egui::pos2(x, y));
         } else {
