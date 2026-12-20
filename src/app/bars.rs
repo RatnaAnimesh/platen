@@ -164,6 +164,46 @@ impl App {
         });
     }
 
+    /// Asks about a newer version when Platen has just been opened.
+    pub fn offer_update(&mut self, ui: &Ui) {
+        let Some((version, wanted)) = self.offer.clone() else { return };
+        let look = self.look.on_tag();
+        let (mut now, mut later) = (false, false);
+        let frame = egui::Frame::popup(ui.style()).inner_margin(22);
+        let shown = egui::Modal::new(egui::Id::unique("offer")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(330.0);
+            ui.label(RichText::new(format!("Platen {version} is out")).font(strong(20.0)));
+            ui.add_space(4.0);
+            if wanted {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Getting it. Platen then opens again by itself.");
+                });
+            } else {
+                ui.label(format!(
+                    "You have {}. Your work is saved, and Platen opens again by itself.",
+                    update::VERSION
+                ));
+            }
+            let news = format!("{}/releases/tag/v{version}", update::SITE);
+            ui.hyperlink_to(RichText::new("See what is new").underline(), news);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                now = !wanted && solid(ui, &look, "Update now").clicked();
+                let r = word(ui, &look, "Later", FontId::proportional(15.0), false);
+                later = r.on_hover_text("You get it the next time you open Platen").clicked();
+            });
+        });
+        if later || shown.should_close() {
+            self.offer = None;
+        } else if now {
+            match self.newer.clone() {
+                Some((_, place)) => self.restart(&place),
+                None => self.offer = Some((version, true)),
+            }
+        }
+    }
+
     fn feedback_panel(&mut self, ui: &mut Ui) {
         let look = self.look.on_tag();
         ui.label(RichText::new("What do you think of Platen?").font(strong(16.0)));

@@ -36,13 +36,18 @@ pub fn place() -> Option<PathBuf> {
 }
 
 /// Install the newest release over `place` if it is newer than `have`, and say which it is. What is running keeps
-/// running. No connection is not worth a word: there is always a next time.
-pub fn update(have: &str, place: &Path) -> Result<Option<String>, String> {
-    update_from(RELEASES, have, place)
+/// running. `found` hears of it before the download. No connection is not worth a word: there is always a next time.
+pub fn update(have: &str, place: &Path, found: impl FnOnce(&str)) -> Result<Option<String>, String> {
+    update_from(RELEASES, have, place, found)
 }
 
 /// The same from another address, laid out like GitHub’s releases.
-pub fn update_from(releases: &str, have: &str, place: &Path) -> Result<Option<String>, String> {
+pub fn update_from(
+    releases: &str,
+    have: &str,
+    place: &Path,
+    found: impl FnOnce(&str),
+) -> Result<Option<String>, String> {
     // Next to the program, because only within one disk can things be swapped in a single step.
     let stage = place.with_file_name(STAGE);
     clear(&stage);
@@ -60,6 +65,7 @@ pub fn update_from(releases: &str, have: &str, place: &Path) -> Result<Option<St
             format!("Platen {new} is out, but this copy cannot replace itself in {folder}. Get it from {SITE}/releases")
         })?,
     }
+    found(&new);
     let archive = stage.join(&file);
     let done = if fetch(&format!("{releases}/download/v{new}/{file}"), &archive) {
         install(&archive, &sum, &new, &stage, place).map(|()| Some(new)).map_err(|e| format!("Could not update: {e}"))

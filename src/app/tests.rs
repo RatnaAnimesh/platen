@@ -494,6 +494,43 @@ fn an_update_that_was_installed_offers_to_restart() {
 }
 
 #[test]
+fn a_new_version_is_offered_in_a_box_when_platen_opens() {
+    let mut d = Desk::new("offer");
+    let offered = |d: &Desk| d.ui.query_by_label("Platen 9.0.0 is out").is_some();
+    let send = |d: &mut Desk, m| {
+        d.ui.state().post.send(m);
+        d.ui.run_steps(3);
+    };
+    assert!(!offered(&d));
+
+    send(&mut d, Msg::Found("9.0.0".into()));
+    assert!(offered(&d));
+    d.press("Later");
+    assert!(!offered(&d));
+    let place = d.dir.join("no such program");
+    send(&mut d, Msg::Updated("9.0.0".into(), place.clone()));
+    assert!(d.ui.query_by_label("Restart to update").is_some(), "and it can still be had from the top");
+
+    // Wanted, but the connection goes.
+    d.ui.state_mut().newer = None;
+    send(&mut d, Msg::Found("9.0.0".into()));
+    d.press("Update now");
+    assert!(offered(&d) && d.ui.query_by_label("Update now").is_none(), "it says that it is at it");
+    send(&mut d, Msg::NotUpdated(None));
+    assert!(!offered(&d) && d.ui.state().toast.as_ref().is_some_and(|t| t.bad));
+
+    // Wanted, and there: Platen starts again without another question.
+    d.ui.state_mut().toast = None;
+    send(&mut d, Msg::Found("9.0.0".into()));
+    d.press("Update now");
+    d.ui.state().post.send(Msg::Updated("9.0.0".into(), place));
+    d.ui.step();
+    let closes = d.ui.output().viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close));
+    assert!(closes || d.ui.state().toast.as_ref().is_some_and(|t| t.bad), "it starts again, or says why not");
+    assert!(!offered(&d));
+}
+
+#[test]
 fn artwork_sent_to_a_project_that_was_left_goes_nowhere() {
     let mut d = Desk::new("left");
     let art = Art::new(image::RgbaImage::from_pixel(9, 9, image::Rgba([1, 2, 3, 255])), false, 7);

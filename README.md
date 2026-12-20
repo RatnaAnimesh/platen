@@ -65,7 +65,7 @@ The builds are not signed with a paid Apple or Microsoft certificate, so the sys
 - **Linux** (`.tar.gz`): unpack it and run `./install.sh`, or just `./platen`. It needs a graphics driver with Vulkan, which
   current distributions include.
 
-From then on Platen updates itself: it looks for a new release while it is open, installs it, and offers to restart.
+From then on Platen updates itself: when you open it and there is a new release, it asks whether you want it now.
 
 Or build it yourself, which avoids the question, but then updating is up to you as well. You need [Rust](https://rustup.rs):
 

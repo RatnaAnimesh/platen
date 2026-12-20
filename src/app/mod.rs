@@ -152,7 +152,11 @@ enum Msg {
     Progress(f32, String),
     Exported(Result<(PathBuf, usize), String>),
     Saved(PathBuf),
+    /// Platen has just been opened, and there is a newer version. It is being fetched.
+    Found(String),
     Updated(String, PathBuf),
+    /// There is nothing newer, or it could not be had.
+    NotUpdated(Option<String>),
     Failed(String),
 }
 
@@ -259,6 +263,8 @@ pub struct App {
     toast: Option<Toast>,
     /// A newer version that is already installed, and where: it starts next time.
     newer: Option<(String, PathBuf)>,
+    /// The version the box on opening is about, and whether the person has asked for it.
+    offer: Option<(String, bool)>,
     feedback: String,
     look: Look,
     painted: [u8; 3],
@@ -312,6 +318,7 @@ impl App {
             export: None,
             toast: None,
             newer: None,
+            offer: None,
             feedback: String::new(),
             look,
             bench: start.bench,
@@ -339,16 +346,24 @@ impl App {
         let (Some(have), Some(place)) = (update::RELEASED, update::place()) else { return };
         let (post, mut have) = (self.post.clone(), have.to_string());
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(2)); // the window comes first
+            std::thread::sleep(Duration::from_millis(500)); // the window comes first
+            let mut opening = true;
             loop {
-                match update::update(&have, &place) {
+                // Later on, a box would get in the way of work: then there is only the word at the top.
+                let found = |new: &str| {
+                    if opening {
+                        post.send(Msg::Found(new.into()))
+                    }
+                };
+                match update::update(&have, &place, found) {
                     Ok(Some(new)) => {
                         have.clone_from(&new);
                         post.send(Msg::Updated(new, place.clone()));
                     }
-                    Ok(None) => {}
-                    Err(e) => return post.send(Msg::Failed(e)),
+                    Ok(None) => post.send(Msg::NotUpdated(None)),
+                    Err(e) => return post.send(Msg::NotUpdated(Some(e))),
                 }
+                opening = false;
                 std::thread::sleep(Duration::from_secs(600));
             }
         });
@@ -356,10 +371,14 @@ impl App {
 
     fn restart(&mut self, place: &Path) {
         self.save();
+        self.offer = None;
         let mac = cfg!(target_os = "macos");
-        let mut c = std::process::Command::new(if mac { "/usr/bin/open".as_ref() } else { place });
+        let mut c = std::process::Command::new(if mac { "/bin/sh".as_ref() } else { place });
         if mac {
-            c.arg("-n").arg(place);
+            // Two copies open at once leave a second icon in the Dock, so the new one waits until this one is gone.
+            // Without -n, macOS may still take this one for running and open nothing.
+            c.args(["-c", r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n "$0""#]);
+            c.arg(place).arg(std::process::id().to_string());
         }
         match c.spawn() {
             Ok(_) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -950,7 +969,21 @@ impl App {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     self.say(format!("Saved {name}"), Some(path));
                 }
-                Msg::Updated(version, place) => self.newer = Some((version, place)),
+                Msg::Found(version) => self.offer = Some((version, false)),
+                Msg::Updated(version, place) => {
+                    if self.offer.as_ref().is_some_and(|o| o.1) {
+                        self.restart(&place);
+                    }
+                    self.newer = Some((version, place));
+                }
+                Msg::NotUpdated(why) => {
+                    let wanted = self.offer.take().is_some_and(|o| o.1);
+                    let offline =
+                        || "The new version could not be downloaded. Platen tries again in ten minutes".into();
+                    if let Some(e) = why.or_else(|| wanted.then(offline)) {
+                        self.fail(e);
+                    }
+                }
                 Msg::Failed(e) => self.fail(e),
             }
         }
@@ -1069,6 +1102,7 @@ impl eframe::App for App {
         self.bars(ui, full, room);
         self.tag(ui, full);
         self.toast(ui, full);
+        self.offer_update(ui);
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
