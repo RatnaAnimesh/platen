@@ -140,7 +140,7 @@ impl App {
             (Ok(own), Some(n)) if project == self.dir => {
                 self.bringing -= 1;
                 self.project.items[n].reshape(own);
-                self.looks.clear(); // another shape may take other methods
+                self.looks.clear(); // a layer may have gone with its area, and they are known by their number
                 self.face(self.area().name);
             }
             (own, _) => self.brought(own, project),

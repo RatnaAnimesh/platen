@@ -94,8 +94,9 @@ impl Sculta {
         if !fetch(&format!("{SITE}/releases/download/v{VERSION}/sculta-{file}"), &archive) {
             return Err("Could not get Sculta from GitHub. Check your connection and try again".into());
         }
-        intact(&archive, sum)?;
-        unpack(&archive, &temp.0)?;
+        intact(&archive, sum)
+            .and_then(|()| unpack(&archive, &temp.0))
+            .map_err(|e| format!("Could not get Sculta: {e}"))?;
         let fresh = temp.0.join(format!("sculta{}", std::env::consts::EXE_SUFFIX));
         let mut c = quiet(&fresh);
         c.arg("--version");
