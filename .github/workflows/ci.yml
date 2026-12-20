@@ -14,6 +14,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45 # a test that hangs says nothing until the run ends
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2

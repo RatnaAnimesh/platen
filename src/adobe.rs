@@ -256,7 +256,7 @@ mod tests {
             pub fn new(editor: &'static Editor) -> Self {
                 let mut temp = Temp::new("test-fake").unwrap();
                 // As `Live::start` does: the apps report real paths.
-                temp.0 = temp.0.canonicalize().unwrap();
+                temp.0 = crate::link::real(&temp.0).unwrap();
                 std::fs::create_dir(temp.0.join("art")).unwrap();
                 std::fs::write(temp.0.join("art/a é.psd"), "").unwrap();
                 RgbaImage::from_pixel(2, 2, image::Rgba([7, 8, 9, 255])).save(temp.0.join("page.png")).unwrap();
@@ -268,9 +268,16 @@ mod tests {
             pub fn state(&self, more: &str) {
                 let path = json!(self.0.0.join("art/a é.psd")).to_string().replace('é', "\\u00e9");
                 let text = format!("{{app: \"{}\", path: {path}, shown: true, {more}}}", self.1.name);
-                // In one go, as the fake may be reading it.
-                std::fs::write(self.0.0.join("next"), text).unwrap();
-                std::fs::rename(self.0.0.join("next"), self.0.0.join("state.js")).unwrap();
+                // In one go, as the fake may be reading it. Windows then refuses for a moment.
+                let (next, state) = (self.0.0.join("next"), self.0.0.join("state.js"));
+                std::fs::write(&next, text).unwrap();
+                let moved = (0..100).any(|_| {
+                    std::fs::rename(&next, &state).is_ok() || {
+                        std::thread::sleep(Duration::from_millis(20));
+                        false
+                    }
+                });
+                assert!(moved, "{} cannot be replaced", state.display());
             }
 
             pub fn script(&self) -> Script {
@@ -306,7 +313,7 @@ mod tests {
                     return false;
                 }
                 let path = std::env::temp_dir().join("platen-fake.wsc");
-                let text = r#"<component><registration progid="Platen.Fake" classid="{6b0b2f0e-3c55-4a1e-9d0a-5d8f1f6f7a11}" version="1"/><public><method name="DoJavaScript"><parameter name="code"/></method></public><script language="JScript"><![CDATA[function DoJavaScript(code) { return eval(code); }]]></script></component>"#;
+                let text = r#"<component><registration progid="Platen.Fake" classid="{6b0b2f0e-3c55-4a1e-9d0a-5d8f1f6f7a11}" version="1"/><public><method name="DoJavaScript"><parameter name="code"/></method></public><script language="JScript">function DoJavaScript(code) { return eval(code); }</script></component>"#;
                 std::fs::write(&path, text).unwrap();
                 let done = Command::new("regsvr32").arg("/s").arg(&path).status().unwrap();
                 assert!(done.success(), "could not register the fake: {done}");
@@ -363,9 +370,8 @@ mod tests {
                     assert_eq!(next(), "settled art/a é.psd");
                     fake.log();
                     open.send("/some/where é.psd".into()).unwrap();
-                    while fake.log() != "open /some/where é.psd\nfront fake\n" {
-                        assert!(calm());
-                    }
+                    assert!(calm());
+                    assert_eq!(fake.log(), "open /some/where <e9>.psd\nfront fake\n");
                     fake.state("saved: false, step: 4");
                     assert_eq!(next(), draft);
                     drop(open);
@@ -405,7 +411,7 @@ mod tests {
         let red = RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]));
         let go = |layer| fill(fake.script(), &fake.0.0, &psd, layer, &red, &out);
         assert!(go(Some("Sleeve")).unwrap_err().contains("no smart object"));
-        assert!(fake.log().ends_with("close a é.psd unsaved\n"));
+        assert!(fake.log().ends_with("close a <e9>.psd unsaved\n"));
         go(Some("front")).unwrap();
         let name = format!("{}.psd", fake.0.0.file_name().unwrap().to_string_lossy());
         let log = fake.log();

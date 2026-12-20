@@ -137,6 +137,23 @@ impl Drop for Temp {
     }
 }
 
+/// The path with nothing left to resolve, so that two ways to the same file are equal.
+pub(crate) fn real(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(plain)
+}
+
+/// Windows puts `\\?\` before a resolved path. Adobe's scripts, and Windows' own, do not know what that is.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_str().unwrap_or_default();
+    if let Some(shared) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{shared}").into();
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.get(1..3) == Some(r":\") => rest.into(),
+        _ => path,
+    }
+}
+
 /// The app a Mac knows, given that or the program inside it.
 fn bundle(app: &Path) -> &Path {
     app.ancestors().find(|p| extension(p) == "app").unwrap_or(app)
@@ -427,9 +444,9 @@ impl Live {
     ) -> Result<Self, String> {
         let app = editor.app().ok_or_else(|| format!("{} is not installed. It is free: {SITE}", editor.name))?;
         // The editors report real paths, so compare with real paths.
-        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = real(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (open, requests) = mpsc::channel();
-        let first = dir.join(file);
+        let first = real(&dir.join(file)).unwrap_or_else(|_| dir.join(file));
         std::thread::spawn(move || {
             if editor.adobe {
                 if let Err(e) = crate::adobe::follow(editor, &app, &dir, &first, &requests, &tell) {
@@ -454,7 +471,7 @@ impl Live {
 
     /// Open another file in the same window. False when the editor has gone.
     pub fn open(&self, path: PathBuf) -> bool {
-        self.open.send(path).is_ok()
+        self.open.send(real(&path).unwrap_or(path)).is_ok()
     }
 }
 
@@ -604,7 +621,7 @@ fn active<R: BufRead, W: Write>(line: &mut Line<R, W>, editor: &Editor, art_dir:
     };
     Ok(d["path"].as_str().and_then(|p| {
         let path = art_dir.join(p);
-        let rel = path.canonicalize().unwrap_or(path).strip_prefix(art_dir).ok()?.to_string_lossy().replace('\\', "/");
+        let rel = real(&path).unwrap_or(path).strip_prefix(art_dir).ok()?.to_string_lossy().replace('\\', "/");
         Some(Doc { file: format!("art/{rel}"), revision: d["revision"].as_u64()?, dirty: d["dirty"].as_bool()? })
     }))
 }
@@ -650,6 +667,18 @@ mod tests {
     }
 
     #[test]
+    fn real_paths_are_ones_every_program_knows() {
+        for (from, to) in [
+            (r"\\?\C:\Mé\art", r"C:\Mé\art"),
+            (r"\\?\UNC\nas\merch\art", r"\\nas\merch\art"),
+            (r"\\?\Volume{1}\art", r"\\?\Volume{1}\art"),
+            ("/Users/me/art", "/Users/me/art"),
+        ] {
+            assert_eq!(plain(from.into()), Path::new(to));
+        }
+    }
+
+    #[test]
     fn a_conversation_skips_chatter_and_reports_errors() {
         let replies = "hello\n{\"id\":9,\"ok\":true}\n{\"id\":1,\"ok\":true,\"result\":{\"a\":1}}\n{\"id\":2,\"ok\":false,\"error\":\"no\"}\n";
         let mut line = Line { from: replies.as_bytes(), to: vec![], id: 0 };
@@ -662,7 +691,7 @@ mod tests {
     #[test]
     fn unsaved_work_is_reported_once_per_change_and_settles_on_save() {
         let temp = Temp::new("test-watch").unwrap();
-        let root = temp.0.canonicalize().unwrap();
+        let root = real(&temp.0).unwrap();
         std::fs::create_dir_all(root.join("art")).unwrap();
         std::fs::write(root.join("art/a.pcraft"), "x").unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
