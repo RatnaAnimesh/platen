@@ -58,6 +58,7 @@ impl App {
                 ui.set_width(TAG - 42.0);
                 match self.selected.filter(|i| *i < self.item().layers.len()) {
                     Some(n) => self.artwork(ui, n),
+                    None if self.setup && self.item().own.is_some() => self.set_up(ui),
                     None => self.place_tag(ui),
                 }
                 ui.add_space(6.0);
@@ -109,6 +110,9 @@ impl App {
         }
         if solid(ui, &look, "Add artwork…").clicked() {
             self.pick("Add artwork", self.spot());
+        }
+        if self.item().own.is_some() && ui.button("Size and print areas…").clicked() {
+            self.enter_setup();
         }
         ui.add_space(6.0);
         ui.label(RichText::new("Draw something new").font(strong(15.0)));

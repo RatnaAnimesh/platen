@@ -3,6 +3,7 @@
 mod bars;
 pub mod home;
 mod look;
+mod own;
 mod stage;
 mod tag;
 #[cfg(test)]
@@ -133,6 +134,11 @@ enum Msg {
         paths: Vec<PathBuf>,
         spot: Spot,
     },
+    /// A 3D model, made into a product and already in the project's folder.
+    Brought {
+        own: Result<platen::own::Own, String>,
+        project: PathBuf,
+    },
     OpenProject(PathBuf),
     Located(&'static Editor, PathBuf),
     Link(&'static str, Event),
@@ -233,6 +239,10 @@ pub struct App {
     unfold: f32,
     view: View,
     drag: Drag,
+    /// Whether the tag shows how a product of one's own is set up, and a press on it marks where the print goes.
+    setup: bool,
+    /// Models being made into products.
+    bringing: usize,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors found on this computer. Looked for again whenever the window is returned to.
     installed: Vec<&'static str>,
@@ -285,6 +295,8 @@ impl App {
             unfold: 0.0,
             view: View::Worn,
             drag: Drag::None,
+            setup: false,
+            bringing: 0,
             links: HashMap::new(),
             installed: vec![],
             want: Want::default(),
@@ -357,6 +369,7 @@ impl App {
         self.looks.clear();
         self.links.clear();
         self.selected = None;
+        self.setup = false;
         self.view = View::Worn;
         self.face(self.item().product().areas[0].name);
         (self.camera, self.goal) = (self.goal.unwrap_or_default(), None);
@@ -427,7 +440,7 @@ impl App {
         let art = &self.art;
         let seen = |f: &str| art.get(f).and_then(|s| s.art.as_ref()).map_or([0.0, 0.0, 1.0, 1.0], |a| a.study.visible);
         self.project.show(p, seen);
-        self.selected = None;
+        (self.selected, self.setup) = (None, false);
         let area = p.areas.iter().find(|a| a.name == self.area).unwrap_or(&p.areas[0]);
         self.face(area.name);
     }
@@ -451,6 +464,10 @@ impl App {
             let mut spot = spot.clone();
             if n > 0 {
                 (spot.at, spot.replace) = (None, None);
+            }
+            if platen::model::readable(&path) {
+                self.bring(path, spot.project);
+                continue;
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if !link::readable(&path) {
@@ -888,6 +905,7 @@ impl App {
                     }
                 }
                 Msg::Picked { paths, spot } => self.add(paths, spot),
+                Msg::Brought { own, project } => self.brought(own, &project),
                 Msg::OpenProject(dir) => self.open_project(home::open(&dir)),
                 Msg::Located(editor, path) => {
                     editor.set_home(&path);

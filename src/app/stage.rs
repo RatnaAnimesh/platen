@@ -62,7 +62,9 @@ impl App {
                 let chosen = self.selected.and_then(|i| item.layers.get(i));
                 let dropping = ui.input(|i| !i.raw.hovered_files.is_empty());
                 let over = chosen.filter(|l| !l.hidden && item.all_over(l)).cloned();
-                if over.is_none() && (chosen.is_some() || r.hovered() && self.drag == Drag::None || dropping) {
+                if over.is_none()
+                    && (self.setup || chosen.is_some() || r.hovered() && self.drag == Drag::None || dropping)
+                {
                     let a = self.area();
                     s.guides = Some(Guides {
                         panel: a.panel,
@@ -188,6 +190,7 @@ impl App {
                 (d, Some(_)) if d < CORNER => CursorIcon::ResizeNwSe,
                 (d, Some(c)) if d < CORNER * 2.2 && c.distance(p) > corners[0].distance(c) => CursorIcon::Alias,
                 _ if under.as_ref().and_then(|h| self.layer_at(item, h)).is_some() => CursorIcon::Move,
+                _ if self.setup && under.is_some() => CursorIcon::Crosshair,
                 _ => CursorIcon::Grab,
             };
             ui.ctx().set_cursor_icon(icon);
@@ -244,6 +247,12 @@ impl App {
             let under = self.hit(full, s, p);
             let on = under.as_ref().and_then(|h| self.layer_at(item, h));
             self.select(on);
+            if self.setup && on.is_none() && self.view == View::Worn {
+                if let Some(h) = under {
+                    self.mark(h.pos);
+                }
+                return;
+            }
             // Clicking bare cloth makes it the place new art goes.
             if on.is_none()
                 && let Some(a) =
