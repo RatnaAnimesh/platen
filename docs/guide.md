@@ -1,6 +1,7 @@
 # User guide
 
-Platen opens with a sample project, High Tide, so there is something to try straight away.
+The first time, Platen opens with a blank hoodie. After that it opens what you worked on last. Every new project starts with a
+blank hoodie too; pick another product on the left.
 
 ## Projects
 
@@ -153,16 +154,17 @@ The choice of method changes how the print looks on screen, and which problems P
 
 - **3D**: the product as worn.
 - **Flat**: the sewing pattern, for judging the design without folds. You can edit here too.
-- **Colours**: every garment colour you sell. “Edit colours” at the bottom left chooses which those are.
+- **Colours**: every garment colour you sell. **Colour wheel** at the bottom left chooses which those are.
 - **Sizes**: every size at one scale. The print stays the same size on all of them, as it will when printed.
 
 Press any picture in Colours or Sizes to continue with that one.
 
 ## Colours
 
-**Edit colours** at the bottom left has the colours blanks are commonly sold in. Press each one you will sell.
+Press **Colour wheel** at the bottom left to change the colour of the product. At the top are the colours blanks are commonly sold
+in. Press each one you will sell.
 
-Under them is a colour wheel to mix your own: drag on the ring for the hue and in the square for how pale or dark it is. The
+Under them is the wheel, to mix your own: drag on the ring for the hue and in the square for how pale or dark it is. The
 garment changes as you drag. Or type or paste a code such as `#1D3557` in the field below. **Mix another** adds a second
 colour of your own, **Remove** takes the current one away. Ask your supplier whether they can dye cloth in a mixed colour, or use
 the All-over method, which prints the garment colour too.

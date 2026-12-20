@@ -1,6 +1,6 @@
 //! The colour wheel: a ring of hues around a square that goes from white to the hue and down to black.
 
-use super::look::{Look, rgb};
+use super::look::{self, Look, rgb, strong};
 use eframe::egui::{
     self, Color32, CursorIcon, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
@@ -30,12 +30,14 @@ pub fn from_hsv([h, s, v]: [f32; 3]) -> [u8; 3] {
     })
 }
 
-/// The same colour some way round the ring. A grey has no place on it, so that gets some colour first.
+/// Turning the hue of a white, grey or black shows nothing, so those get some colour first.
+fn vivid([h, s, v]: [f32; 3]) -> [f32; 3] {
+    if s < 0.05 || v < 0.12 { [h, 0.6, 0.85] } else { [h, s, v] }
+}
+
+/// The same colour some way round the ring.
 pub fn turned(c: [u8; 3], by: f32) -> [u8; 3] {
-    let [h, s, v] = match to_hsv(c) {
-        [h, s, v] if s < 0.05 || v < 0.05 => [h, 0.6, v.max(0.5)],
-        hsv => hsv,
-    };
+    let [h, s, v] = vivid(to_hsv(c));
     from_hsv([(h + by).fract(), s, v])
 }
 
@@ -49,6 +51,40 @@ fn knob(ui: &Ui, at: Pos2, color: [u8; 3]) {
     let p = ui.painter();
     p.circle(at, 8.0, rgb(color), Stroke::new(2.5, Color32::WHITE));
     p.circle_stroke(at, 9.75, Stroke::new(1.0, Color32::from_black_alpha(110)));
+}
+
+/// All hues, from red at the top round to red.
+fn hues(mesh: &mut Mesh, middle: Pos2, inner: f32, outer: f32) {
+    const STEPS: u32 = 120;
+    let first = mesh.vertices.len() as u32;
+    for i in 0..=STEPS {
+        let hue = i as f32 / STEPS as f32;
+        for r in [inner, outer] {
+            mesh.colored_vertex(middle + ray(hue) * r, rgb(from_hsv([hue, 1.0, 1.0])));
+        }
+        if i > 0 {
+            let n = first + i * 2;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n, n + 1);
+        }
+    }
+}
+
+/// What opens the wheel: a small one, around the colour there is now.
+pub fn opener(ui: &mut Ui, look: &Look, color: [u8; 3], text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.into(), strong(14.5), Color32::PLACEHOLDER);
+    let (rect, r) = ui.allocate_exact_size(vec2(40.0 + galley.size().x, 32.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    let (p, middle) = (ui.painter(), rect.left_center() + vec2(16.0, 0.0));
+    let mut mesh = Mesh::default();
+    hues(&mut mesh, middle, 8.0, 15.0);
+    p.add(Shape::mesh(mesh));
+    p.circle(middle, 8.0, rgb(color), Stroke::new(1.5, look.paper));
+    p.circle_stroke(middle, 15.0, Stroke::new(1.5, look.paper));
+    let at = pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0);
+    p.galley_with_override_text_color(at, galley, if r.hovered() { look.ink } else { look.soft });
+    look::ring(ui, &r, 6);
+    r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Pick a colour by eye. True while it changes.
@@ -71,10 +107,7 @@ pub fn wheel(ui: &mut Ui, look: &Look, color: &mut [u8; 3]) -> bool {
         (hsv[1], hsv[2]) = (t.x, 1.0 - t.y);
     } else if let Some(at) = held(&ring) {
         let d = at - middle;
-        hsv[0] = (d.x.atan2(-d.y) / TAU).rem_euclid(1.0);
-        if hsv[1] == 0.0 || hsv[2] == 0.0 {
-            (hsv[1], hsv[2]) = (0.6, 0.85); // turning the ring on a grey or on black would show nothing
-        }
+        hsv = vivid([(d.x.atan2(-d.y) / TAU).rem_euclid(1.0), hsv[1], hsv[2]]);
     }
     let picked = from_hsv(hsv);
     let changed = (held(&shade).is_some() || held(&ring).is_some()) && picked != *color;
@@ -84,18 +117,7 @@ pub fn wheel(ui: &mut Ui, look: &Look, color: &mut [u8; 3]) -> bool {
     ui.data_mut(|d| d.insert_temp(id, (*color, hsv)));
 
     let mut mesh = Mesh::default();
-    const STEPS: u32 = 120;
-    for i in 0..=STEPS {
-        let hue = i as f32 / STEPS as f32;
-        for r in [inner, outer] {
-            mesh.colored_vertex(middle + ray(hue) * r, rgb(from_hsv([hue, 1.0, 1.0])));
-        }
-        if i > 0 {
-            let n = i * 2;
-            mesh.add_triangle(n - 2, n - 1, n);
-            mesh.add_triangle(n - 1, n, n + 1);
-        }
-    }
+    hues(&mut mesh, middle, inner, outer);
     let first = mesh.vertices.len() as u32;
     const CELLS: u32 = 16;
     for y in 0..=CELLS {

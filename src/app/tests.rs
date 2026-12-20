@@ -22,7 +22,7 @@ impl Desk {
         let dir = std::env::temp_dir().join(format!("platen-ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         home::TEST_ROOT.set(dir.clone());
-        let (project_dir, project) = home::resume(None).unwrap();
+        let (project_dir, project) = home::sample();
         let mut d = Self { ui: open(project_dir, project, 1.0), dir };
         d.until("the sample is on the shirt", |a| {
             a.stage.as_ref().is_some_and(|s| s.drawn.as_ref().is_some_and(|s| !s.decals.is_empty()))
@@ -112,6 +112,27 @@ fn window(start: Start, scale: f32) -> Harness<'static, App> {
         .with_max_steps(400)
         .wgpu_setup(setup.into())
         .build_eframe(move |cc| App::new(cc, start))
+}
+
+#[test]
+fn the_first_start_is_a_blank_hoodie() {
+    let dir = std::env::temp_dir().join(format!("platen-ui-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    home::TEST_ROOT.set(dir.clone());
+    let (project_dir, project) = home::resume(None).unwrap();
+    let mut d = Desk { ui: open(project_dir, project, 1.0), dir };
+    d.until("it is drawn", |a| a.stage.as_ref().is_some_and(|s| s.drawn.is_some()));
+    let a = d.ui.state();
+    assert_eq!((a.product().id, a.item().layers.len(), a.project.items.len()), ("hoodie", 0, 1));
+    assert!(d.ui.query_by_label_contains("Nothing printed here yet").is_some());
+
+    // The first thing to try: somewhere on the ring. The hoodie is nearly white, which has no hue to turn.
+    d.press("Colour wheel");
+    let r = d.button("Hue").rect();
+    let blue = r.center() + egui::vec2(-0.5, 0.866) * (r.width() / 2.0 - 11.0);
+    d.drag(blue, blue);
+    let [r, g, b] = d.ui.state().item().color.rgb;
+    assert!(b > 190 && b - r > 90 && b - g > 40, "a blue one can see: {r} {g} {b}");
 }
 
 #[test]
@@ -408,7 +429,7 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
 fn a_garment_colour_is_mixed_on_the_wheel_and_shows_at_once() {
     let mut d = Desk::new("wheel");
     let stock = d.ui.state().item().lineup.clone();
-    d.press("Edit colours");
+    d.press("Colour wheel");
     let hold = |d: &mut Desk, label: &str, at: egui::Vec2| {
         let r = d.button(label).rect();
         let to = r.center() + at * r.size() / 2.0;

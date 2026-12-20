@@ -1121,11 +1121,13 @@ impl App {
         if self.frames == 1 && self.saw.is_none() {
             self.saw = Some(ms);
         }
-        let ready = self.stage.as_ref().and_then(|s| s.drawn.as_ref()).is_some_and(|s| !s.decals.is_empty());
+        let empty = self.item().layers.iter().all(|l| l.hidden);
+        let drawn = self.stage.as_ref().and_then(|s| s.drawn.as_ref());
+        let ready = drawn.is_some_and(|s| empty || !s.decals.is_empty());
         if ready || ms > 5000.0 {
             let first = self.saw.unwrap_or(f32::NAN);
             println!(
-                "window {first:.0} ms, artwork {}",
+                "window {first:.0} ms, product {}",
                 if ready { format!("{ms:.0} ms") } else { "never: is the window covered?".into() }
             );
             self.bench = None;

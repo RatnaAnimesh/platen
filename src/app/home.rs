@@ -2,7 +2,7 @@
 
 use platen::link::{PHOTO, VECTOR};
 use platen::products::INCH;
-use platen::project::{self, FILE, Project, SAMPLE, free_name};
+use platen::project::{self, FILE, Project, free_name};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -100,21 +100,24 @@ pub fn create(name: &str) -> Result<(PathBuf, Project), String> {
     Ok((dir, p))
 }
 
-fn sample() -> Result<(PathBuf, Project), String> {
+/// A project with something in it, to try things on.
+#[cfg(test)]
+pub fn sample() -> (PathBuf, Project) {
+    let (file, art) = project::SAMPLE;
     let p = Project::sample();
     let dir = free_name(&root(), &p.name, "");
-    p.save(&dir)?;
-    std::fs::write(dir.join(SAMPLE.0), SAMPLE.1).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok((dir, p))
+    p.save(&dir).unwrap();
+    std::fs::write(dir.join(file), art).unwrap();
+    (dir, p)
 }
 
-/// What to show when nothing was asked for: the last project, else the newest, else the sample.
+/// What to show when nothing was asked for: the last project, else the newest, else a new one.
 pub fn resume(last: Option<&Path>) -> Result<(PathBuf, Project), String> {
     last.map(Path::to_path_buf)
         .into_iter()
         .chain(projects())
         .find_map(|d| Project::load(&d).ok().map(|p| (d, p)))
-        .map_or_else(sample, Ok)
+        .map_or_else(|| create("Untitled"), Ok)
 }
 
 /// Open what was named on the command line. A folder that does not exist yet becomes a project.
@@ -136,11 +139,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_run_gets_the_sample_then_the_last_project() {
+    fn first_run_gets_a_blank_hoodie_then_the_last_project() {
         let dir = std::env::temp_dir().join(format!("platen-home-{}", std::process::id()));
         TEST_ROOT.set(dir.clone());
         let (first, p) = resume(None).unwrap();
-        assert!(p.name == "High Tide" && first.join(SAMPLE.0).is_file());
+        assert!(p.name == "Untitled" && p.item().product == "hoodie" && p.item().layers.is_empty());
         let (second, _) = create("Tour/2027").unwrap();
         assert_eq!(second.file_name().unwrap(), "Tour-2027");
         assert_eq!(create("Tour/2027").unwrap().0.file_name().unwrap(), "Tour-2027 2");

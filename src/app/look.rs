@@ -157,7 +157,7 @@ pub fn fonts() -> egui::FontDefinitions {
 }
 
 /// A ring around whatever the keyboard is on.
-fn ring(ui: &Ui, r: &Response, round: u8) {
+pub fn ring(ui: &Ui, r: &Response, round: u8) {
     if r.has_focus() {
         let stroke = Stroke::new(2.0, rgb(ACCENT));
         ui.painter().rect_stroke(r.rect.expand(2.0), CornerRadius::same(round + 2), stroke, StrokeKind::Outside);
