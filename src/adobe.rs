@@ -406,7 +406,7 @@ mod tests {
             return;
         }
         let fake = Fake::new(&PHOTOSHOP);
-        let (psd, out) = (fake.0.0.join("mock.psd"), fake.0.0.join("out.png"));
+        let (psd, out) = (fake.0.0.join("mock.psd"), fake.0.0.join("filled.png"));
         std::fs::write(&psd, "").unwrap();
         let red = RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]));
         let go = |layer| fill(fake.script(), &fake.0.0, &psd, layer, &red, &out);
@@ -417,7 +417,7 @@ mod tests {
         let log = fake.log();
         let want = format!("placedLayerReplaceContents in {name}\nsave png copy\nclose {name} unsaved\n");
         assert!(log.ends_with(&want), "{log}");
-        assert!(out.is_file());
+        assert_eq!(art::read_native(&out, 0).unwrap().get_pixel(0, 0).0, [7, 8, 9, 255]);
         let placed = art::read_native(&fake.0.0.join("placed.png"), 0).unwrap();
         assert_eq!(placed.dimensions(), (300, 200));
         assert_eq!([49, 50, 249, 250].map(|x| placed.get_pixel(x, 100)[3]), [0, 255, 255, 0]);
