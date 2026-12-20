@@ -106,7 +106,7 @@ fn shadow(world: vec3f, normal: vec3f, px: vec2f) -> f32 {
     var depth = 0.0;
     for (var i = 0; i < 16; i++) {
         let a = spin + f32(i) * 2.39996;
-        let r = sqrt((f32(i) + 0.5) / 16.0) * reach;
+        let r = sqrt(f32(i) / 16.0) * reach; // right here first, or the rest could all miss a thin wall
         let d = textureSampleLevel(shadow_map, shadow_raw, uv + vec2f(cos(a), sin(a)) * r, 0u);
         if d < p.z - 0.0008 { blockers += 1.0; depth += d; }
     }
