@@ -312,7 +312,8 @@ impl App {
         app
     }
 
-    /// Look for a new release now and every hour. A copy that is not a released one stays as it is.
+    /// Look for a new release now and every ten minutes: a laptop is often opened before its Wi-Fi is back.
+    /// A copy that is not a released one stays as it is.
     fn stay_up_to_date(&self) {
         let (Some(have), Some(place)) = (update::RELEASED, update::place()) else { return };
         let (post, mut have) = (self.post.clone(), have.to_string());
@@ -327,7 +328,7 @@ impl App {
                     Ok(None) => {}
                     Err(e) => return post.send(Msg::Failed(e)),
                 }
-                std::thread::sleep(Duration::from_secs(3600));
+                std::thread::sleep(Duration::from_secs(600));
             }
         });
     }

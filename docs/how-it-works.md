@@ -111,7 +111,8 @@ same for PhotoCraft. `shot` and `film` draw the pictures in this documentation; 
 ## Releasing
 
 Merge a pull request into `main`. If it changes the program, GitHub tests it again, builds it for every system, tries each
-package, and publishes it. Installed copies pick it up within the hour. The titles of the merged pull requests become the release notes,
+package, and publishes it. Installed copies pick it up within ten minutes, or when they are next opened. The titles of the
+merged pull requests become the release notes,
 so write them for the people who use Platen.
 
 The last number of the version counts up by itself. For a bigger step, change `version` in `Cargo.toml` in the same pull request.
