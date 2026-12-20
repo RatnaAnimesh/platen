@@ -17,6 +17,7 @@ and the unsaved drawing is already on the shirt.
   cloth. There is also a cap, a mug, a framed poster and a die-cut sticker.
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
+  No model? Describe the product to an AI chat you already use, and paste its answer.
 - **Prints the whole garment.** One button takes a design past the print area and over everything: sleeves, cuffs,
   hood, pocket and back, carrying on across the seams. It exports every piece of cloth, ready to cut.
 - **Follows your editor live.** Press “Edit in VectorCraft” and every change you make there appears on the

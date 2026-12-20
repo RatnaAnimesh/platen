@@ -8,6 +8,7 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/mesh.rs`](../src/mesh.rs) | The garment format: a 3D surface whose texture coordinates are centimetres on the sewing pattern |
 | [`src/model.rs`](../src/model.rs), [`src/shade.rs`](../src/shade.rs) | Reading a glTF or GLB file and making a clean, shaded solid of it |
 | [`src/own.rs`](../src/own.rs) | Products people add themselves: their size, and laying their surface flat where the print goes |
+| [`src/sculta.rs`](../src/sculta.rs) | Products from words: asking a chat for a recipe, and having Sculta build it |
 | [`src/seams.rs`](../src/seams.rs) | Laying the pieces of a garment against each other, so that a design can cross the seams |
 | [`src/project.rs`](../src/project.rs) | The saved project, placements, undo |
 | [`src/art.rs`](../src/art.rs), [`src/shelf.rs`](../src/shelf.rs) | Reading and resizing artwork, in linear light; remembering what has been opened |
@@ -79,6 +80,18 @@ need to know nothing about where the product came from.
 A model file is untrusted: the reader checks every offset and count, never opens files beyond the model’s own folder, and gives up with a
 sentence in words on anything that does not add up.
 
+### From words
+
+A general AI model can write a short, exact description of a bottle, and the person often has one open already. So Platen asks for no key and
+talks to no AI service. It only writes the question ([`sculta.rs`](../src/sculta.rs)): what the person wants, what makes a good blank, and the language
+as Sculta itself describes it. The answer comes back over the clipboard, is built by Sculta, and from there on is a model like any
+other, except that its size is known. The recipe stays next to the product, as `products/NAME.sculta`.
+
+- Sculta is under the GPL and stays a program of its own. None of it is in Platen; it is fetched from its makers when someone
+  asks for it, kept in `~/Platen/tools`, and run on this computer. Delete that folder to be rid of it.
+- Platen names one version and its checksums in its own source, so a file that was swapped on the way, or later, is not installed.
+- A recipe may come from anywhere. It is built in an empty temporary folder, may not open files (`--no-fs`), and is stopped after a minute.
+
 ## The link to the editors
 
 PhotoCraft and VectorCraft can be controlled by other programs through a local connection. When Platen opens one, it
@@ -93,8 +106,8 @@ saving over anything.
 
 ## Updates
 
-The one thing Platen uses the internet for is looking for a new version of itself, on GitHub and nowhere else. It sends
-nothing about you or your projects.
+The one thing Platen uses the internet for by itself is looking for a new version, on GitHub and nowhere else. It sends
+nothing about you or your projects. (Pressing **Get Sculta** downloads that, from the same place.)
 
 It reads `SHA256SUMS` of the latest release, which names the files and with them the version. If that is newer, Platen downloads
 the file for this system, compares its checksum, unpacks it next to the installed copy, starts it once to see that it runs here,
@@ -134,7 +147,8 @@ EDITOR=vector SHOT=/path/to/pictures cargo test --bin platen real_editor -- --ig
 ```
 
 presses the button that opens the real editor, then waits for you to change something, save and quit. `EDITOR=photo` does the
-same for PhotoCraft. `shot` and `film` draw the pictures in this documentation; see the comments above `shot` and
+same for PhotoCraft. `cargo test sculta -- --ignored` downloads the real Sculta and builds a bottle with it, as GitHub does for every
+pull request. `shot` and `film` draw the pictures in this documentation; see the comments above `shot` and
 `film` in [`src/app/tests.rs`](../src/app/tests.rs).
 
 ## Releasing
