@@ -42,7 +42,7 @@ impl App {
         self.moving(ui);
         match self.view {
             View::Colours | View::Sizes => self.grid(ui, full, room),
-            View::Worn | View::Flat => {
+            _ => {
                 let window = {
                     let (a, b) = (within(full, room.min), within(full, room.max));
                     [a.x, a.y, b.x, b.y]
@@ -340,7 +340,7 @@ impl App {
         let mut spot = self.spot();
         // Where it lands says where it goes, when the system tells us where that was.
         let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| room.contains(*p));
-        if let (View::Worn | View::Flat, Some(p)) = (self.view, at)
+        if let (false, Some(p)) = (matches!(self.view, View::Colours | View::Sizes), at)
             && let Some(s) = self.stage.as_ref().and_then(|s| s.drawn.as_ref())
             && let Some(h) = self.hit(full, s, p)
             && let Some(a) = self.product().areas.iter().find(|a| a.panel == h.panel && a.inside == h.inside)

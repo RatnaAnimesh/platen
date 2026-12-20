@@ -400,14 +400,73 @@ fn whichever_editors_are_here_are_offered() {
     };
     let new =
         ["in VectorCraft", "in Illustrator", "in PhotoCraft", "in Photoshop", "Get VectorCraft", "Get PhotoCraft"];
-    assert_eq!(offered(&[], &new), [false, false, false, false, true, true]);
-    assert_eq!(offered(&["Illustrator"], &new), [false, true, false, false, false, true]);
+    let inside = craft::HERE; // then the free ones need no installing
+    assert_eq!(offered(&[], &new), [inside, false, inside, false, !inside, !inside]);
+    assert_eq!(offered(&["Illustrator"], &new), [inside, true, inside, false, false, !inside]);
     assert_eq!(offered(&["PhotoCraft", "Photoshop", "VectorCraft"], &new), [true, false, true, true, false, false]);
     d.press("Edit high-tide");
     d.ui.state_mut().installed = vec!["Photoshop", "Illustrator", "VectorCraft"];
     d.ui.run_steps(4);
     let edit = |n: &str| d.ui.query_by_label(&format!("Edit in {n}")).is_some();
     assert!(edit("VectorCraft") && edit("Illustrator") && !edit("Photoshop"), "an SVG is for the other two");
+}
+
+#[test]
+fn an_editor_works_inside_the_window() {
+    use platen::desk::Said;
+    let mut d = Desk::new("inside");
+    if !craft::HERE {
+        return assert!(d.ui.query_by_label("VectorCraft").is_none(), "no web view to count on here");
+    }
+    d.press("VectorCraft");
+    d.button("Get VectorCraft (88 MB)");
+    // As if it had been fetched.
+    let home = home::tools().join("vectorcraft-web-0.26.0");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("index.html"), "").unwrap();
+    d.ui.run_steps(3);
+    assert!(d.ui.query_by_label("Get VectorCraft (88 MB)").is_none());
+
+    let before = d.ui.state().item().layers.len();
+    d.press("New page for front");
+    d.until("the page is on the shirt", |a| a.item().layers.len() == before + 1);
+    let file = d.ui.state().item().layers[before].file.clone();
+    let (name, path) = (file.strip_prefix("art/").unwrap().to_string(), d.ui.state().dir.join(&file));
+    assert!(file.ends_with(".svg") && path.is_file() && d.ui.state().view == View::Vector, "{file}");
+
+    let tell = |d: &mut Desk, s: Said| {
+        d.ui.state().post.send(Msg::Desk(&link::VECTOR, s));
+        d.ui.run_steps(2);
+    };
+    tell(&mut d, Said::Ready { live: true });
+    tell(&mut d, Said::Unsaved(true));
+    let red = image::RgbaImage::from_pixel(300, 400, image::Rgba([220, 30, 40, 255]));
+    let mut png = std::io::Cursor::new(vec![]);
+    red.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    tell(&mut d, Said::Draft { name: name.clone(), png: png.into_inner() });
+    let shows = |a: &App, f: &str| a.known(f).map(|k| k.image.get_pixel(5, 5).0[0]);
+    d.until("the unsaved work shows", |a| shows(a, &file) == Some(220));
+
+    d.ui.state_mut().may_leave();
+    assert!(d.ui.state().toast.as_ref().unwrap().text.contains("VectorCraft has work you have not saved"));
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="30cm" height="40cm" viewBox="0 0 3 4"><path fill="#14c828" d="M0 0h3v4H0z"/></svg>"##;
+    tell(&mut d, Said::Save { name: name.clone(), data: svg.into() });
+    tell(&mut d, Said::Unsaved(false));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), svg);
+    d.until("the saved work shows", |a| shows(a, &file) == Some(0x14));
+    assert!(d.ui.state_mut().may_leave());
+
+    // It has not been given the other file, so it may not write over it.
+    let other = d.ui.state().dir.join(SAMPLE.0);
+    let was = std::fs::read(&other).unwrap();
+    let called = other.file_name().unwrap().to_str().unwrap().to_string();
+    tell(&mut d, Said::Save { name: called, data: svg.into() });
+    assert_eq!(std::fs::read(&other).unwrap(), was);
+    tell(&mut d, Said::Save { name: "../evil.sh".into(), data: vec![1] });
+    assert!(d.ui.state().toast.as_ref().unwrap().bad);
+    assert_eq!(std::fs::read_dir(d.ui.state().dir.join("art")).unwrap().count(), 3, "two pages and the copy");
+    d.press("3D");
+    assert!(d.ui.state().rooms.values().all(|r| !r.shown()));
 }
 
 #[test]

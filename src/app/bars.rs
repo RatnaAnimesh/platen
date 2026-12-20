@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
     UiBuilder, pos2, vec2,
 };
+use platen::craft;
 use platen::export::Want;
 use platen::link::{EDITORS, PHOTO, PHOTOSHOP, SITE};
 use platen::print;
@@ -76,7 +77,7 @@ impl App {
         self.footer(ui, full, room);
     }
 
-    fn header(&mut self, ui: &mut Ui, full: Rect, room: Rect) {
+    pub fn header(&mut self, ui: &mut Ui, full: Rect, room: Rect) {
         let look = self.look;
         // With the title bar gone, this strip is what moves the window.
         let strip = Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + 46.0));
@@ -111,16 +112,20 @@ impl App {
             }
         });
 
-        let at = Rect::from_center_size(pos2(room.center().x, full.min.y + 28.0), vec2(264.0, 34.0));
+        let at = Rect::from_min_size(pos2(room.center().x - 132.0, full.min.y + 11.0), vec2(500.0, 34.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut v = self.view;
-            let options =
-                [(View::Worn, "3D"), (View::Flat, "Flat"), (View::Colours, "Colours"), (View::Sizes, "Sizes")];
-            let keep = if self.product().sizes.len() > 1 { 4 } else { 3 };
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let used = if keep == 4 { 246.0 } else { 188.0 };
-            ui.add_space((264.0_f32 - used).max(0.0) / 2.0);
-            if choose(ui, &look, &mut v, &options[..keep]) {
+            let mut product = vec![(View::Worn, "3D"), (View::Flat, "Flat"), (View::Colours, "Colours")];
+            if self.product().sizes.len() > 1 {
+                product.push((View::Sizes, "Sizes"));
+            }
+            choose(ui, &look, &mut v, &product);
+            // Places to make what goes on it.
+            if craft::HERE {
+                ui.add_space(8.0);
+                choose(ui, &look, &mut v, &[(View::Vector, "VectorCraft"), (View::Photo, "PhotoCraft")]);
+            }
+            if v != self.view {
                 self.view = v;
                 self.drag = Drag::None;
                 if v == View::Flat {
@@ -204,6 +209,35 @@ impl App {
         }
     }
 
+    /// Closing the window would lose what an editor in it has not saved.
+    pub fn ask_to_close(&mut self, ui: &Ui) {
+        if ui.input(|i| i.viewport().close_requested()) && self.unsaved().is_some() && self.closing != Some(true) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = Some(false);
+        }
+        let (Some(false), Some(name)) = (self.closing, self.unsaved()) else { return };
+        let look = self.look.on_tag();
+        let frame = egui::Frame::popup(ui.style()).inner_margin(22);
+        let shown = egui::Modal::new(egui::Id::unique("closing")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(330.0);
+            ui.label(RichText::new(format!("{name} has unsaved work")).font(strong(20.0)));
+            ui.label("It is lost when Platen closes. Everything else is saved.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if solid(ui, &look, "Go back").clicked() {
+                    self.closing = None;
+                }
+                if word(ui, &look, "Close anyway", FontId::proportional(15.0), false).clicked() {
+                    self.closing = Some(true);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+        if shown.should_close() {
+            self.closing = None;
+        }
+    }
+
     fn feedback_panel(&mut self, ui: &mut Ui) {
         let look = self.look.on_tag();
         ui.label(RichText::new("What do you think of Platen?").font(strong(16.0)));
@@ -212,7 +246,7 @@ impl App {
         let text = egui::TextEdit::multiline(&mut self.feedback).char_limit(800).desired_rows(5);
         let r = ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Your feedback"));
-        let view = ["3D", "Flat", "Colours", "Sizes"][self.view as usize];
+        let view = ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft"][self.view as usize];
         let gpu = self.gpu.adapter.get_info().name;
         let (version, os) = (update::VERSION, std::env::consts::OS);
         // What someone calls a product of their own is nobody else's business.
@@ -243,11 +277,11 @@ impl App {
         ui.label(small(&look, "Project name"));
         ui.add(egui::TextEdit::singleline(&mut self.project.name).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
         ui.add_space(4.0);
-        if row(ui, "New project").clicked() {
+        if row(ui, "New project").clicked() && self.may_leave() {
             let made = home::create("Untitled");
             self.open_project(made);
         }
-        if row(ui, "Open a project folder…").clicked() {
+        if row(ui, "Open a project folder…").clicked() && self.may_leave() {
             self.pick_project();
         }
         if row(ui, "Show this project’s files").clicked() {
@@ -259,7 +293,7 @@ impl App {
             ui.label(small(&look, "Recent"));
             for p in others {
                 let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                if row(ui, &name).clicked() {
+                if row(ui, &name).clicked() && self.may_leave() {
                     self.open_project(home::open(&p));
                 }
             }
@@ -276,7 +310,7 @@ impl App {
         });
         for e in EDITORS {
             // Adobe makes nothing for Linux.
-            if !self.has(e) && !(e.adobe && cfg!(target_os = "linux")) {
+            if !self.has(e) && super::desk::inside(e).is_none() && !(e.adobe && cfg!(target_os = "linux")) {
                 ui.horizontal(|ui| {
                     ui.label(small(&look, format!("{} not found.", e.name)));
                     if !e.adobe {

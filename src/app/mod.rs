@@ -1,6 +1,7 @@
 //! The window. Anything slower than a frame happens on another thread and reports back as a `Msg`.
 
 mod bars;
+mod desk;
 pub mod home;
 mod look;
 mod own;
@@ -15,6 +16,7 @@ use eframe::egui_wgpu::RenderState;
 use home::Settings;
 use look::Look;
 use notify::Watcher;
+use platen::craft;
 use platen::export::{self, Want};
 use platen::link::{self, Editor, Event, Live};
 use platen::products::{Area, Product};
@@ -149,6 +151,9 @@ enum Msg {
     OpenProject(PathBuf),
     Located(&'static Editor, PathBuf),
     Link(&'static str, Event),
+    /// From an editor inside the window.
+    Desk(&'static Editor, platen::desk::Said),
+    GotEditor(&'static Editor, Result<(), String>),
     Progress(f32, String),
     Exported(Result<(PathBuf, usize), String>),
     Saved(PathBuf),
@@ -190,6 +195,8 @@ enum View {
     Flat,
     Colours,
     Sizes,
+    Vector,
+    Photo,
 }
 
 struct Surface {
@@ -256,6 +263,12 @@ pub struct App {
     bringing: usize,
     recipes: own::Recipes,
     links: HashMap<&'static str, (Live, LinkState)>,
+    /// The editors open inside the window.
+    rooms: HashMap<&'static str, desk::Room>,
+    /// Those being fetched.
+    getting: HashSet<&'static str>,
+    /// Asked to close while an editor has unsaved work: whether the person has been told, and said to close anyway.
+    closing: Option<bool>,
     /// The editors found on this computer. Looked for again whenever the window is returned to.
     installed: Vec<&'static str>,
     want: Want,
@@ -313,6 +326,9 @@ impl App {
             bringing: 0,
             recipes: own::Recipes::default(),
             links: HashMap::new(),
+            rooms: HashMap::new(),
+            getting: HashSet::new(),
+            closing: None,
             installed: vec![],
             want: Want::default(),
             export: None,
@@ -370,6 +386,9 @@ impl App {
     }
 
     fn restart(&mut self, place: &Path) {
+        if !self.may_leave() {
+            return;
+        }
         self.save();
         self.offer = None;
         let mac = cfg!(target_os = "macos");
@@ -397,6 +416,7 @@ impl App {
         self.art.clear();
         self.looks.clear();
         self.links.clear();
+        self.rooms.clear();
         self.selected = None;
         self.setup = false;
         self.view = View::Worn;
@@ -705,7 +725,20 @@ impl App {
         self.installed.contains(&e.name)
     }
 
+    /// Whether it can be opened here, inside the window or out of it.
+    fn offers(&self, e: &Editor) -> bool {
+        desk::inside(e).is_some() || self.has(e)
+    }
+
     fn edit(&mut self, editor: &'static Editor, file: &str) {
+        match desk::inside(editor) {
+            Some(_) => self.open_inside(editor, file),
+            None => self.edit_outside(editor, file),
+        }
+    }
+
+    /// In the editor's own window.
+    fn edit_outside(&mut self, editor: &'static Editor, file: &str) {
         let Some(path) = art_path(&self.dir, file) else {
             return;
         };
@@ -734,9 +767,16 @@ impl App {
         if editor.adobe {
             self.say(format!("Opening {}…", editor.name), None); // it can take half a minute to start
         }
+        let inside = desk::inside(editor).is_some();
         self.post.later(move || {
-            let path = free_name(&spot.project.join("art"), &name, editor.native);
-            match editor.create(&path, room).and_then(|()| Art::open(&path)) {
+            let kind = if inside { craft::kind(editor) } else { editor.native };
+            let path = free_name(&spot.project.join("art"), &name, kind);
+            let made = if inside {
+                std::fs::write(&path, craft::blank(editor, room)).map_err(|e| format!("{}: {e}", path.display()))
+            } else {
+                editor.create(&path, room)
+            };
+            match made.and_then(|()| Art::open(&path)) {
                 Ok(art) => Msg::Made {
                     editor,
                     file: format!("art/{}", path.file_name().unwrap_or_default().to_string_lossy()),
@@ -935,7 +975,8 @@ impl App {
                 Msg::Brought { own, project } => self.brought(own, &project),
                 Msg::Built { own, project, old } => self.built(own, &project, old),
                 Msg::GotSculta(done) => self.got_sculta(done),
-                Msg::OpenProject(dir) => self.open_project(home::open(&dir)),
+                Msg::OpenProject(dir) if self.may_leave() => self.open_project(home::open(&dir)),
+                Msg::OpenProject(_) => {}
                 Msg::Located(editor, path) => {
                     editor.set_home(&path);
                     *self.settings.place(editor) = Some(path);
@@ -946,6 +987,8 @@ impl App {
                     }
                 }
                 Msg::Link(name, e) => self.linked(name, e),
+                Msg::Desk(editor, said) => self.said(editor, said),
+                Msg::GotEditor(editor, done) => self.got_editor(editor, done),
                 Msg::Progress(done, what) => {
                     if let Some(e) = &mut self.export {
                         (e.0, e.1) = (done, what);
@@ -1079,7 +1122,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames += 1;
         if self.painted != self.project.backdrop {
             self.painted = self.project.backdrop;
@@ -1092,11 +1135,19 @@ impl eframe::App for App {
         self.keys(ui);
         let full = ui.max_rect();
         let room = bars::room(full);
-        self.stage(ui, full, room);
-        self.bars(ui, full, room);
-        self.tag(ui, full);
+        if self.view.editor().is_some() {
+            self.stage(ui, full, Self::beside(full));
+            self.desks(ui, full, frame);
+            self.header(ui, full, room);
+        } else {
+            self.stage(ui, full, room);
+            self.bars(ui, full, room);
+            self.tag(ui, full);
+            self.desks(ui, full, frame);
+        }
         self.toast(ui, full);
         self.offer_update(ui);
+        self.ask_to_close(ui);
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {

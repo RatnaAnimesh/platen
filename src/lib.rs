@@ -1,5 +1,7 @@
 mod adobe;
 pub mod art;
+pub mod craft;
+pub mod desk;
 pub mod export;
 pub mod link;
 pub mod mesh;

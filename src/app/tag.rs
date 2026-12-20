@@ -120,13 +120,13 @@ impl App {
         for (what, free, adobe) in
             [("Shapes and lettering", &VECTOR, &ILLUSTRATOR), ("Painting and photos", &PHOTO, &PHOTOSHOP)]
         {
-            for e in [free, adobe].into_iter().filter(|e| self.has(e)).collect::<Vec<_>>() {
+            for e in [free, adobe].into_iter().filter(|e| self.offers(e)).collect::<Vec<_>>() {
                 let button = Button::new(format!("{what} in {}", e.name));
                 if ui.add(button.min_size(vec2(ui.available_width(), 32.0))).clicked() {
                     self.create(e);
                 }
             }
-            if !self.has(free) && !self.has(adobe) {
+            if !self.offers(free) && !self.offers(adobe) {
                 self.missing(ui, free);
             }
         }
@@ -162,7 +162,7 @@ impl App {
         let layer = self.item().layers[n].clone();
         let area = self.area();
         let path = Path::new(&layer.file);
-        let editors: Vec<_> = link::editors_for(path).filter(|e| self.has(e)).collect();
+        let editors: Vec<_> = link::editors_for(path).filter(|e| self.offers(e)).collect();
         ui.horizontal(|ui| {
             ui.set_height(28.0);
             if word(ui, &look, area.name, FontId::proportional(14.5), false)
