@@ -41,7 +41,7 @@ unsaved drawing is already on the shirt.
 
 ## It is small and quick
 
-Platen is one native program written in Rust, about 15 MB, with no browser inside. On a base M3 MacBook:
+Platen is one native program written in Rust, about 20 MB, with no browser inside. On a base M3 MacBook:
 
 | | |
 | --- | --- |
