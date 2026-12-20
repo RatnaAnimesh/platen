@@ -391,6 +391,26 @@ fn unreadable_files_are_refused_and_explained() {
 }
 
 #[test]
+fn whichever_editors_are_here_are_offered() {
+    let mut d = Desk::new("editors");
+    let mut offered = |here: &[&'static str], labels: &[&str]| -> Vec<bool> {
+        d.ui.state_mut().installed = here.to_vec();
+        d.ui.run_steps(4);
+        labels.iter().map(|l| d.ui.query_all_by_label_contains(l).next().is_some()).collect()
+    };
+    let new =
+        ["in VectorCraft", "in Illustrator", "in PhotoCraft", "in Photoshop", "Get VectorCraft", "Get PhotoCraft"];
+    assert_eq!(offered(&[], &new), [false, false, false, false, true, true]);
+    assert_eq!(offered(&["Illustrator"], &new), [false, true, false, false, false, true]);
+    assert_eq!(offered(&["PhotoCraft", "Photoshop", "VectorCraft"], &new), [true, false, true, true, false, false]);
+    d.press("Edit high-tide");
+    d.ui.state_mut().installed = vec!["Photoshop", "Illustrator", "VectorCraft"];
+    d.ui.run_steps(4);
+    let edit = |n: &str| d.ui.query_by_label(&format!("Edit in {n}")).is_some();
+    assert!(edit("VectorCraft") && edit("Illustrator") && !edit("Photoshop"), "an SVG is for the other two");
+}
+
+#[test]
 fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
     let mut d = Desk::new("draft");
     let name = link::VECTOR.name;
@@ -415,6 +435,7 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
     assert_eq!(shown(d.ui.state()), 220);
     // Closed without saving, with another picture still being made: back to what the file says, for good.
     tell(&d, Event::Draft { file: SAMPLE.0.into(), image: red(230) });
+    tell(&d, Event::Settled { file: SAMPLE.0.into() });
     tell(&d, Event::Closed);
     let back = |a: &App| a.known(SAMPLE.0).unwrap().stamp == clean && a.art[SAMPLE.0].draft.is_none();
     d.until("the file is back", back);
@@ -687,27 +708,28 @@ fn dropped(path: &Path) -> egui::DroppedFileHandle {
     Arc::new(File(path.into()))
 }
 
-/// `EDITOR=photo|vector SHOT=dir cargo test --bin platen real_editor -- --ignored` presses the button that opens the
+/// `EDITOR=PhotoCraft SHOT=dir cargo test --bin platen real_editor -- --ignored` presses the button that opens the
 /// editor, then waits for whoever is at it to change something and save. Draws the window at each step.
-/// `EDITOR_APP` names another copy of the editor.
+/// `EDITOR` can also be VectorCraft, Photoshop or Illustrator, and `EDITOR_APP` names another copy of it.
 #[test]
-#[ignore = "opens PhotoCraft or VectorCraft on screen"]
+#[ignore = "opens an editor on screen"]
 fn the_buttons_open_a_real_editor() {
-    let photo = std::env::var("EDITOR").expect("EDITOR=photo|vector") == "photo";
+    let name = std::env::var("EDITOR").expect("EDITOR=PhotoCraft");
+    let editor = *link::EDITORS.iter().find(|e| e.name == name).expect("one of the four editors");
     let out = PathBuf::from(std::env::var("SHOT").expect("SHOT=dir"));
     if let Some(app) = std::env::var_os("EDITOR_APP") {
-        (if photo { &link::PHOTO } else { &link::VECTOR }).set_home(Path::new(&app));
+        editor.set_home(Path::new(&app));
     }
     let mut d = Desk::new("real");
-    let name = if photo {
-        d.press("Painting and photos in PhotoCraft");
-        link::PHOTO.name
-    } else {
+    if name == "VectorCraft" {
         d.press("Edit high-tide");
         d.press("Whole garment");
         d.press("Edit in VectorCraft");
-        link::VECTOR.name
-    };
+    } else {
+        let what = if name == "Illustrator" { "Shapes and lettering" } else { "Painting and photos" };
+        d.press(&format!("{what} in {name}"));
+    }
+    let name = editor.name;
     let picture = |d: &mut Desk, n: &str| {
         for _ in 0..60 {
             d.ui.step();

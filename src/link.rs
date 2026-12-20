@@ -1,11 +1,12 @@
-//! Working with PhotoCraft and VectorCraft, ArtCraft's free editors.
+//! Working with PhotoCraft and VectorCraft, ArtCraft's free editors, and with Adobe's.
 //!
-//! They stay separate programs. Their command-line tools read the formats Platen cannot, and when
+//! They stay separate programs. ArtCraft's command-line tools read the formats Platen cannot, and when
 //! Platen opens the app itself it also opens a private line to it: a loopback connection with a
 //! one-time token, confined to the project's art folder. Through it, unsaved changes show up on the
 //! garment while you make them. An app that was already running is left alone; saves still show.
+//! Photoshop and Illustrator have no such line, so `adobe` makes one that speaks the same way.
 
-use crate::art::{self, NATIVE, extension};
+use crate::art::{self, NATIVE, TRIED, extension};
 use base64::Engine as _;
 use image::RgbaImage;
 use serde_json::{Value, json};
@@ -19,13 +20,14 @@ use std::time::{Duration, Instant};
 
 pub struct Editor {
     pub name: &'static str,
-    bin: &'static str,
+    pub(crate) bin: &'static str,
     /// The format its documents keep their layers in.
     pub native: &'static str,
     reads: &'static [&'static str],
     /// Where its settings go, if the person has moved them.
     config: &'static str,
-    home: RwLock<Option<PathBuf>>,
+    pub adobe: bool,
+    pub(crate) home: RwLock<Option<PathBuf>>,
 }
 
 pub const SITE: &str = "https://getartcraft.com/apps";
@@ -39,6 +41,7 @@ pub static PHOTO: Editor = Editor {
         "dds", "dng", "nef", "cr2", "cr3", "arw", "raf",
     ],
     config: "PHOTOCRAFT_CONFIG_DIR",
+    adobe: false,
     home: RwLock::new(None),
 };
 
@@ -48,17 +51,49 @@ pub static VECTOR: Editor = Editor {
     native: "vectorcraft",
     reads: &["vectorcraft", "ai", "ait", "pdf", "eps", "ps", "svgz", "afdesign", "af", "cdr", "dxf", "emf", "wmf"],
     config: "VECTORCRAFT_CONFIG_DIR",
+    adobe: false,
     home: RwLock::new(None),
 };
+
+pub static PHOTOSHOP: Editor = Editor {
+    name: "Photoshop",
+    bin: "Photoshop",
+    native: "psd",
+    reads: &[
+        "psd", "psb", "png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "exr", "hdr", "tga", "bmp", "gif",
+        "dng", "nef", "cr2", "cr3", "arw", "raf",
+    ],
+    config: "",
+    adobe: true,
+    home: RwLock::new(None),
+};
+
+pub static ILLUSTRATOR: Editor = Editor {
+    name: "Illustrator",
+    bin: "Illustrator",
+    native: "ai",
+    reads: &["ai", "ait", "pdf", "eps", "ps", "svg", "svgz", "cdr", "dxf", "emf", "wmf"],
+    config: "",
+    adobe: true,
+    home: RwLock::new(None),
+};
+
+pub static EDITORS: [&Editor; 4] = [&VECTOR, &PHOTO, &ILLUSTRATOR, &PHOTOSHOP];
 
 pub fn is_vector(path: &Path) -> bool {
     let e = extension(path);
     e == "svg" || VECTOR.reads.contains(&e.as_str())
 }
 
-/// The editor whose job this file is.
+/// The free editor whose job this file is.
 pub fn editor_for(path: &Path) -> &'static Editor {
     if is_vector(path) { &VECTOR } else { &PHOTO }
+}
+
+/// Every editor that can work on this file.
+pub fn editors_for(path: &Path) -> impl Iterator<Item = &'static Editor> {
+    let (free, e) = (editor_for(path), extension(path));
+    EDITORS.into_iter().filter(move |x| std::ptr::eq(*x, free) || x.adobe && x.reads.contains(&e.as_str()))
 }
 
 pub fn readable(path: &Path) -> bool {
@@ -102,6 +137,28 @@ impl Drop for Temp {
     }
 }
 
+/// The path with nothing left to resolve, so that two ways to the same file are equal.
+pub(crate) fn real(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(plain)
+}
+
+/// Windows puts `\\?\` before a resolved path. Adobe's scripts, and Windows' own, do not know what that is.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_str().unwrap_or_default();
+    if let Some(shared) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{shared}").into();
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.get(1..3) == Some(r":\") => rest.into(),
+        _ => path,
+    }
+}
+
+/// The app a Mac knows, given that or the program inside it.
+fn bundle(app: &Path) -> &Path {
+    app.ancestors().find(|p| extension(p) == "app").unwrap_or(app)
+}
+
 pub(crate) fn quiet(program: &Path) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
@@ -114,7 +171,13 @@ impl Editor {
     /// Use the copy at this path from now on.
     pub fn set_home(&self, app: &Path) {
         let inside = app.join("Contents/MacOS");
-        let dir = if inside.is_dir() { inside } else { app.parent().unwrap_or(app).to_path_buf() };
+        let dir = if self.adobe {
+            app.to_path_buf()
+        } else if inside.is_dir() {
+            inside
+        } else {
+            app.parent().unwrap_or(app).to_path_buf()
+        };
         *self.home.write().unwrap() = Some(dir);
     }
 
@@ -144,6 +207,9 @@ impl Editor {
     }
 
     pub fn app(&self) -> Option<PathBuf> {
+        if self.adobe {
+            return crate::adobe::app(self);
+        }
         let exe = std::env::consts::EXE_SUFFIX;
         self.program(&[format!("{}{exe}", self.name), format!("{}{exe}", self.bin)])
     }
@@ -161,8 +227,11 @@ impl Editor {
 
     /// Make an empty, transparent document exactly the size of a print area.
     pub fn create(&self, path: &Path, cm: glam::Vec2) -> Result<(), String> {
-        let mut c = self.tool()?;
         let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if self.adobe {
+            return crate::adobe::create(self, path, cm, &title);
+        }
+        let mut c = self.tool()?;
         if self.bin == PHOTO.bin {
             let px = cm / crate::products::INCH * crate::print::DPI;
             let new = json!({"width": px.x.round(), "height": px.y.round(), "resolution": crate::print::DPI, "background": "transparent", "name": title});
@@ -186,10 +255,10 @@ impl Editor {
     }
 
     /// Open a file the ordinary way, in the copy that is already running if there is one.
-    fn hand_over(&self, app: &Path, file: &Path) -> Result<(), String> {
+    pub(crate) fn hand_over(&self, app: &Path, file: &Path) -> Result<(), String> {
         let mut c = if cfg!(target_os = "macos") {
             let mut c = Command::new("/usr/bin/open");
-            c.arg("-a").arg(app.ancestors().nth(3).unwrap_or(app)).arg(file);
+            c.arg("-a").arg(bundle(app)).arg(file);
             c
         } else {
             let mut c = quiet(app);
@@ -227,6 +296,12 @@ pub fn read(path: &Path, width: u32) -> Result<RgbaImage, String> {
         return Err(format!("{name}: the file is missing"));
     }
     let editor = editor_for(path);
+    if TRIED.contains(&ext.as_str()) {
+        let own = art::read_native(path, width);
+        if own.is_ok() || editor.cli().is_none() {
+            return own;
+        }
+    }
     let temp = Temp::new("read")?;
     let png = temp.0.join("art.png");
     let mut c = editor.tool().map_err(|e| format!("{name}: {e}"))?;
@@ -241,6 +316,11 @@ pub fn read(path: &Path, width: u32) -> Result<RgbaImage, String> {
 /// Put a design into a PSD mockup's smart object and render the result.
 /// `layer` is the smart object's name; without one the first in the file is used.
 pub fn fill_psd(psd: &Path, layer: Option<&str>, design: &RgbaImage, out: &Path) -> Result<(), String> {
+    if PHOTO.cli().is_none()
+        && let Some(app) = PHOTOSHOP.app()
+    {
+        return crate::adobe::fill_psd(&app, psd, layer, design, out);
+    }
     let temp = Temp::new("psd")?;
     let within = |e: std::io::Error| format!("{}: {e}", psd.display());
     let copy = format!("mockup.{}", extension(psd));
@@ -285,17 +365,23 @@ fn find_smart(layers: &Value, name: Option<&str>) -> Option<Value> {
 }
 
 /// A conversation in JSON lines.
-struct Line<R, W> {
-    from: R,
-    to: W,
-    id: u64,
+pub(crate) struct Line<R, W> {
+    pub from: R,
+    pub to: W,
+    pub id: u64,
 }
 
 impl<R: BufRead, W: Write> Line<R, W> {
-    fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    pub fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.id += 1;
         let gone = |e: std::io::Error| format!("the editor stopped answering ({e})");
-        let mut text = json!({"id": self.id, "method": method, "params": params}).to_string();
+        let mut text = String::new();
+        for c in json!({"id": self.id, "method": method, "params": params}).to_string().encode_utf16() {
+            match char::from_u32(c.into()).filter(char::is_ascii) {
+                Some(c) => text.push(c),
+                None => text += &format!("\\u{c:04x}"), // Windows scripts read in the code page of the country
+            }
+        }
         text.push('\n');
         self.to.write_all(text.as_bytes()).and_then(|()| self.to.flush()).map_err(gone)?;
         loop {
@@ -358,10 +444,16 @@ impl Live {
     ) -> Result<Self, String> {
         let app = editor.app().ok_or_else(|| format!("{} is not installed. It is free: {SITE}", editor.name))?;
         // The editors report real paths, so compare with real paths.
-        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = real(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (open, requests) = mpsc::channel();
-        let first = dir.join(file);
+        let first = real(&dir.join(file)).unwrap_or_else(|_| dir.join(file));
         std::thread::spawn(move || {
+            if editor.adobe {
+                if let Err(e) = crate::adobe::follow(editor, &app, &dir, &first, &requests, &tell) {
+                    tell(Event::Failed(e));
+                }
+                return tell(Event::Closed);
+            }
             if editor.running() {
                 match editor.hand_over(&app, &first) {
                     Ok(()) => tell(Event::OnSave),
@@ -379,11 +471,13 @@ impl Live {
 
     /// Open another file in the same window. False when the editor has gone.
     pub fn open(&self, path: PathBuf) -> bool {
-        self.open.send(path).is_ok()
+        self.open.send(real(&path).unwrap_or(path)).is_ok()
     }
 }
 
 const POLL: Duration = Duration::from_millis(200);
+/// What an app says in the middle of something, such as a menu or a transformation.
+pub(crate) const BUSY: &str = "it is in the middle of something. Finish that there, then try again";
 
 fn follow(
     editor: &'static Editor,
@@ -403,7 +497,7 @@ fn follow(
     let mut c = if cfg!(target_os = "macos") {
         // Through Launch Services, so macOS asks for permissions in the editor's name, not ours.
         let mut c = Command::new("/usr/bin/open");
-        c.arg("-a").arg(app.ancestors().nth(3).unwrap_or(app));
+        c.arg("-a").arg(bundle(app));
         if let Some(v) = std::env::var_os(editor.config) {
             let mut pair = std::ffi::OsString::from(editor.config);
             pair.push("=");
@@ -447,7 +541,7 @@ fn follow(
 }
 
 /// Report unsaved work until either side goes away.
-fn watch<R: BufRead, W: Write>(
+pub(crate) fn watch<R: BufRead, W: Write>(
     line: &mut Line<R, W>,
     editor: &Editor,
     art_dir: &Path,
@@ -457,8 +551,10 @@ fn watch<R: BufRead, W: Write>(
 ) -> Result<(), String> {
     let mut shown: Option<(String, u64)> = None;
     let mut last: Option<(String, u64)> = None;
+    // Every question to Adobe's apps is a script they stop for, if only for a moment.
+    let poll = if editor.adobe { POLL * 5 } else { POLL };
     loop {
-        match requests.recv_timeout(POLL) {
+        match requests.recv_timeout(poll) {
             Ok(path) => {
                 let params = json!({"path": path.to_string_lossy()});
                 if let Err(e) = line.ask("app.open", params) {
@@ -467,11 +563,12 @@ fn watch<R: BufRead, W: Write>(
                 let _ = line.ask("ui.focus", json!({}));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        // Its window closing is an ordinary end, not an error.
-        let Ok(doc) = active(line, editor, art_dir) else {
-            return Ok(());
+        let doc = match active(line, editor, art_dir) {
+            Ok(doc) => doc,
+            Err(e) if e == BUSY => continue,
+            Err(_) => break, // its window closing is an ordinary end, not an error
         };
         let now = doc.as_ref().map(|d| (d.file.clone(), d.revision));
         if let Some((file, _)) = &shown
@@ -494,6 +591,10 @@ fn watch<R: BufRead, W: Write>(
         }
         last = now;
     }
+    if let Some((file, _)) = shown {
+        tell(Event::Settled { file });
+    }
+    Ok(())
 }
 
 struct Doc {
@@ -520,7 +621,7 @@ fn active<R: BufRead, W: Write>(line: &mut Line<R, W>, editor: &Editor, art_dir:
     };
     Ok(d["path"].as_str().and_then(|p| {
         let path = art_dir.join(p);
-        let rel = path.canonicalize().unwrap_or(path).strip_prefix(art_dir).ok()?.to_string_lossy().replace('\\', "/");
+        let rel = real(&path).unwrap_or(path).strip_prefix(art_dir).ok()?.to_string_lossy().replace('\\', "/");
         Some(Doc { file: format!("art/{rel}"), revision: d["revision"].as_u64()?, dirty: d["dirty"].as_bool()? })
     }))
 }
@@ -532,9 +633,10 @@ fn draft<R: BufRead, W: Write>(
     temp: &Path,
     d: &Doc,
 ) -> Result<RgbaImage, String> {
-    if editor.bin == PHOTO.bin {
+    if editor.adobe || editor.bin == PHOTO.bin {
         let name = format!("draft-{}.png", d.revision);
-        line.ask("app.save", json!({"path": name}))?;
+        let path = if editor.adobe { temp.join(&name) } else { PathBuf::from(&name) };
+        line.ask("app.save", json!({"path": path.to_string_lossy(), "width": art::PREVIEW_MAX}))?;
         let img = art::read_native(&temp.join(&name), 0);
         let _ = std::fs::remove_file(temp.join(name));
         return img;
@@ -565,6 +667,18 @@ mod tests {
     }
 
     #[test]
+    fn real_paths_are_ones_every_program_knows() {
+        for (from, to) in [
+            (r"\\?\C:\Mé\art", r"C:\Mé\art"),
+            (r"\\?\UNC\nas\merch\art", r"\\nas\merch\art"),
+            (r"\\?\Volume{1}\art", r"\\?\Volume{1}\art"),
+            ("/Users/me/art", "/Users/me/art"),
+        ] {
+            assert_eq!(plain(from.into()), Path::new(to));
+        }
+    }
+
+    #[test]
     fn a_conversation_skips_chatter_and_reports_errors() {
         let replies = "hello\n{\"id\":9,\"ok\":true}\n{\"id\":1,\"ok\":true,\"result\":{\"a\":1}}\n{\"id\":2,\"ok\":false,\"error\":\"no\"}\n";
         let mut line = Line { from: replies.as_bytes(), to: vec![], id: 0 };
@@ -577,7 +691,7 @@ mod tests {
     #[test]
     fn unsaved_work_is_reported_once_per_change_and_settles_on_save() {
         let temp = Temp::new("test-watch").unwrap();
-        let root = temp.0.canonicalize().unwrap();
+        let root = real(&temp.0).unwrap();
         std::fs::create_dir_all(root.join("art")).unwrap();
         std::fs::write(root.join("art/a.pcraft"), "x").unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

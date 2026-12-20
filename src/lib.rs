@@ -1,3 +1,4 @@
+mod adobe;
 pub mod art;
 pub mod export;
 pub mod link;
@@ -9,6 +10,7 @@ pub mod prep;
 pub mod print;
 pub mod products;
 pub mod project;
+mod psd;
 pub mod render;
 pub mod sculta;
 pub mod seams;

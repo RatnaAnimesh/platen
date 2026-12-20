@@ -8,7 +8,7 @@ use eframe::egui::{
     Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use platen::export;
-use platen::link::{self, Editor, PHOTO, SITE, VECTOR};
+use platen::link::{self, Editor, ILLUSTRATOR, PHOTO, PHOTOSHOP, SITE, VECTOR};
 use platen::prep::Edges;
 use platen::products::Method;
 use platen::project::{Layer, WIDEST, presets};
@@ -117,15 +117,17 @@ impl App {
         ui.add_space(6.0);
         ui.label(RichText::new("Draw something new").font(strong(15.0)));
         ui.label(small(&look, "Opens a blank page exactly this size. What you draw shows here as you work."));
-        for (e, what) in
-            [(&VECTOR, "Shapes and lettering in VectorCraft"), (&PHOTO, "Painting and photos in PhotoCraft")]
+        for (what, free, adobe) in
+            [("Shapes and lettering", &VECTOR, &ILLUSTRATOR), ("Painting and photos", &PHOTO, &PHOTOSHOP)]
         {
-            if self.has(e) {
-                if ui.add(Button::new(what).min_size(vec2(ui.available_width(), 32.0))).clicked() {
+            for e in [free, adobe].into_iter().filter(|e| self.has(e)).collect::<Vec<_>>() {
+                let button = Button::new(format!("{what} in {}", e.name));
+                if ui.add(button.min_size(vec2(ui.available_width(), 32.0))).clicked() {
                     self.create(e);
                 }
-            } else {
-                self.missing(ui, e);
+            }
+            if !self.has(free) && !self.has(adobe) {
+                self.missing(ui, free);
             }
         }
     }
@@ -159,7 +161,8 @@ impl App {
         let look = self.look.on_tag();
         let layer = self.item().layers[n].clone();
         let area = self.area();
-        let editor = link::editor_for(Path::new(&layer.file));
+        let path = Path::new(&layer.file);
+        let editors: Vec<_> = link::editors_for(path).filter(|e| self.has(e)).collect();
         ui.horizontal(|ui| {
             ui.set_height(28.0);
             if word(ui, &look, area.name, FontId::proportional(14.5), false)
@@ -201,22 +204,23 @@ impl App {
             return; // just removed or moved
         }
 
-        let state = self.links.get(editor.name).map(|l| l.1);
+        let state = editors.iter().find_map(|e| self.links.get(e.name)).map(|l| l.1);
         let draft = self.art.get(&layer.file).is_some_and(|s| s.draft.is_some());
-        let here = self.has(editor);
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
             self.thumb(ui, &layer, rect);
             ui.vertical(|ui| {
                 ui.add_space(3.0);
                 ui.add(egui::Label::new(RichText::new(stem(&layer.file)).font(strong(17.0))).truncate());
-                if here && ui.button(format!("Edit in {}", editor.name)).clicked() {
-                    self.edit(editor, &layer.file);
+                for e in &editors {
+                    if ui.button(format!("Edit in {}", e.name)).clicked() {
+                        self.edit(e, &layer.file);
+                    }
                 }
             });
         });
-        if !here {
-            self.missing(ui, editor);
+        if editors.is_empty() {
+            self.missing(ui, link::editor_for(path));
         }
         let note = match state {
             Some(LinkState::Opening) => Some("Opening…"),

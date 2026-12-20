@@ -4,9 +4,9 @@ Design merch, see it on real cloth, send it to print. Free and open source, for 
 
 ![Artwork being moved and resized on a T-shirt, the shirt unfolding into its sewing pattern, then the same design on other colours and products](docs/images/film.webp)
 
-Platen is the board a shirt is pulled over to be printed. This one connects the free editors
-[PhotoCraft and VectorCraft](https://getartcraft.com/apps) to a 3D viewer built for merch: draw in the editor,
-and the unsaved drawing is already on the shirt.
+Platen is the board a shirt is pulled over to be printed. This one connects your editor to a 3D viewer built for
+merch: draw in Photoshop, Illustrator or the free [PhotoCraft and VectorCraft](https://getartcraft.com/apps), and the
+unsaved drawing is already on the shirt.
 
 **[Download the latest release](https://github.com/RatnaAnimesh/platen/releases/latest)** ([how to open it the first time](#install))
 
@@ -20,8 +20,8 @@ and the unsaved drawing is already on the shirt.
   No model? Describe the product to an AI chat you already use, and paste its answer.
 - **Prints the whole garment.** One button takes a design past the print area and over everything: sleeves, cuffs,
   hood, pocket and back, carrying on across the seams. It exports every piece of cloth, ready to cut.
-- **Follows your editor live.** Press “Edit in VectorCraft” and every change you make there appears on the
-  garment, before you save.
+- **Follows your editor live.** Press “Edit in Illustrator” or “Edit in VectorCraft” and what you change there appears on
+  the garment, before you save. The same goes for Photoshop and PhotoCraft.
 - **Tells you what would go wrong.** Low resolution, lines too thin to print, faint edges that would turn into
   a white halo, ink outside the printable area, a font this computer
   lacks, a navy design on a navy shirt. Most warnings have a button that
@@ -41,7 +41,7 @@ and the unsaved drawing is already on the shirt.
 
 ## It is small and quick
 
-Platen is one native program written in Rust, about 15 MB, with no browser inside. On a base M3 MacBook:
+Platen is one native program written in Rust, about 20 MB, with no browser inside. On a base M3 MacBook:
 
 | | |
 | --- | --- |
@@ -73,9 +73,9 @@ Or build it yourself, which avoids the question, but then updating is up to you 
 cargo install --locked --git https://github.com/RatnaAnimesh/platen
 ```
 
-PhotoCraft and VectorCraft are separate and optional. Without them you can still use PNG, JPEG, WebP, TIFF and
-SVG files from any program, and Platen updates whenever you save. With them you also get live editing, blank
-documents at the exact print size, and about 35 more formats, PSD, AI, PDF and EPS among them.
+The editors are separate and optional. Without any, Platen opens PNG, JPEG, WebP, TIFF, SVG, PSD, AI and PDF files from
+any program, and updates whenever you save. With Photoshop, Illustrator, PhotoCraft or VectorCraft you also get live editing and
+blank documents at the exact print size. The last two are free, and add about 30 more formats.
 
 ## From the command line
 

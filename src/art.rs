@@ -1,7 +1,8 @@
 //! Reading artwork and getting its pixels ready for the cloth.
 
 use crate::render::Texture;
-use image::RgbaImage;
+use image::{DynamicImage, ImageDecoder, RgbaImage};
+use moxcms::{ColorProfile, Layout};
 use rayon::prelude::*;
 use resvg::usvg::{self, FontdbResolver, fontdb};
 use std::path::Path;
@@ -9,6 +10,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// Formats read without any other program.
 pub const NATIVE: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff", "svg"];
+
+/// Formats read here too, unless a file turns out to need the editor it came from.
+pub const TRIED: &[&str] = &["psd", "psb", "ai", "pdf"];
 
 /// Previews are sharp enough at this size; print files always use the full original.
 pub const PREVIEW_MAX: u32 = 2400;
@@ -39,19 +43,65 @@ pub fn extension(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-/// Read a PNG, JPEG, WebP, TIFF or SVG. Vector art is drawn `width` pixels across.
+/// Colours as a screen shows them, from colours as the profile that came with them means them.
+/// `None` when the profile is broken or about something else; the numbers are then best left alone.
+pub(crate) fn to_srgb(from: &[u8], layout: Layout, profile: &[u8], to: Layout) -> Option<Vec<u8>> {
+    let transform = ColorProfile::new_from_slice(profile)
+        .ok()?
+        .create_transform_8bit(layout, &ColorProfile::new_srgb(), to, Default::default())
+        .ok()?;
+    let mut out = vec![0; from.len() / layout.channels() * to.channels()];
+    transform.transform(from, &mut out).ok()?;
+    Some(out)
+}
+
+/// Read a file of a `NATIVE` or `TRIED` format. Vector art is drawn `width` pixels across.
 pub fn read_native(path: &Path, width: u32) -> Result<RgbaImage, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    if extension(path) == "svg" {
-        let data = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-        return read_svg(&data, path.parent(), width).map_err(|e| format!("{name}: {e}"));
-    }
-    let mut reader =
-        image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| format!("{name}: {e}"))?;
+    let read: fn(Vec<u8>, &Path, u32) -> Result<RgbaImage, String> = match extension(path).as_str() {
+        "svg" => |data, path, width| read_svg(&data, path.parent(), width),
+        "psd" | "psb" => |data, _, _| crate::psd::read(&data),
+        "ai" | "pdf" => |data, _, width| read_pdf(data, width),
+        _ => return read_picture(path).map_err(|e| format!("{name}: {e}")),
+    };
+    std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|d| read(d, path, width))
+        .map_err(|e| format!("{name}: {e}"))
+}
+
+fn read_picture(path: &Path) -> Result<RgbaImage, String> {
+    let text = |e: image::ImageError| e.to_string();
+    let mut reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(4 << 30); // 20,000 × 20,000 px, the largest file printers accept
-    reader.limits(limits);
-    Ok(reader.decode().map_err(|e| format!("{name}: {e}"))?.into_rgba8())
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(text)?;
+    limits.reserve(decoder.total_bytes()).map_err(text)?;
+    let profile = decoder.icc_profile().ok().flatten();
+    let mut img = DynamicImage::from_decoder(decoder).map_err(text)?.into_rgba8();
+    if let Some(flat) = profile.and_then(|p| to_srgb(&img, Layout::Rgba, &p, Layout::Rgba)) {
+        img.copy_from_slice(&flat);
+    }
+    Ok(img)
+}
+
+/// The first page of a PDF, which is also what Illustrator saves unless told not to.
+fn read_pdf(data: Vec<u8>, width: u32) -> Result<RgbaImage, String> {
+    use hayro::{PixmapSettings, RenderCache, hayro_syntax::Pdf, vello_cpu::peniko::ImageAlphaType};
+    let pdf = Pdf::new(data).map_err(|_| {
+        "cannot be opened. If it is from Illustrator, save it again with Create PDF Compatible File ticked".to_string()
+    })?;
+    let page = pdf.pages().first().ok_or("there is no page in it")?;
+    let (w, h) = page.render_dimensions();
+    let scale = (width.max(1) as f32 / w).min(20_000.0 / h);
+    // The sizes are rounded down, so stay clear of the edge.
+    let settings = PixmapSettings { x_scale: scale + 0.01 / w, y_scale: scale + 0.01 / h, ..Default::default() };
+    let map = hayro::render(page, &RenderCache::new(), &Default::default(), &Default::default(), &settings);
+    let (w, h) = (map.width().into(), map.height().into());
+    RgbaImage::from_raw(w, h, map.take_rgba8(ImageAlphaType::Alpha))
+        .filter(|i| !i.is_empty())
+        .ok_or_else(|| "too thin to draw".into())
 }
 
 /// Every installed font. Finding them is slow, so only ask for art that has live text.
@@ -330,5 +380,38 @@ mod tests {
         assert_eq!(img.dimensions(), (200, 100));
         assert_eq!(img.get_pixel(50, 50).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(150, 50).0[3], 0);
+    }
+
+    #[test]
+    fn the_page_of_a_pdf_is_drawn_and_stays_clear_around_the_art() {
+        use crate::pdf::{Page, Pdf};
+        let (mut pdf, mut page) = (Pdf::default(), Page::new(30.0, 40.0));
+        page.rect(0.0, 0.0, 15.0, 20.0, Some([200, 20, 30]), None);
+        pdf.page(page);
+        let dir = std::env::temp_dir().join(format!("platen-test-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("made in Illustrator.ai");
+        std::fs::write(&path, pdf.finish()).unwrap();
+        for width in [600, 2400] {
+            let img = read_native(&path, width).unwrap();
+            assert_eq!(img.dimensions(), (width, width * 4 / 3));
+            assert_eq!(img.get_pixel(width / 4, width / 4).0, [200, 20, 30, 255]);
+            assert_eq!(img.get_pixel(width * 3 / 4, width).0[3], 0);
+        }
+        std::fs::write(&path, "%!PS-Adobe-3.0").unwrap();
+        assert!(read_native(&path, 600).unwrap_err().contains("PDF Compatible"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn colours_come_out_as_their_profile_means_them() {
+        let mut other = ColorProfile::new_display_p3();
+        let px = [200, 60, 40, 128];
+        let shown = to_srgb(&px, Layout::Rgba, &other.encode().unwrap(), Layout::Rgba).unwrap();
+        assert!(shown[0] > 208 && shown[1] < 55, "the same numbers mean a stronger red there: {shown:?}");
+        assert_eq!(shown[3], 128);
+        other = ColorProfile::new_srgb();
+        assert_eq!(to_srgb(&px, Layout::Rgba, &other.encode().unwrap(), Layout::Rgba).unwrap(), px);
+        assert!(to_srgb(&px, Layout::Rgba, b"no profile", Layout::Rgba).is_none());
     }
 }

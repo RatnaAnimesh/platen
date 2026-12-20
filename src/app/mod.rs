@@ -698,7 +698,7 @@ impl App {
     // --- Editors -------------------------------------------------------------------------------
 
     fn look_for_editors(&mut self) {
-        self.installed = [&link::PHOTO, &link::VECTOR].iter().filter(|e| e.app().is_some()).map(|e| e.name).collect();
+        self.installed = link::EDITORS.iter().filter(|e| e.app().is_some()).map(|e| e.name).collect();
     }
 
     fn has(&self, e: &Editor) -> bool {
@@ -731,6 +731,9 @@ impl App {
         let spot = self.spot();
         let room = self.area().size(self.item().large);
         let name = format!("{} {}", self.project.name, spot.area.to_lowercase());
+        if editor.adobe {
+            self.say(format!("Opening {}…", editor.name), None); // it can take half a minute to start
+        }
         self.post.later(move || {
             let path = free_name(&spot.project.join("art"), &name, editor.native);
             match editor.create(&path, room).and_then(|()| Art::open(&path)) {
@@ -774,11 +777,6 @@ impl App {
             Event::Settled { file } => self.settle(&file),
             Event::Closed => {
                 self.links.remove(name);
-                let drafts: Vec<String> =
-                    self.art.iter().filter(|(_, s)| s.draft.is_some()).map(|(f, _)| f.clone()).collect();
-                for f in drafts.iter().filter(|f| link::editor_for(Path::new(f)).name == name) {
-                    self.settle(f);
-                }
             }
             Event::Failed(e) => self.fail(e),
         }
@@ -940,11 +938,7 @@ impl App {
                 Msg::OpenProject(dir) => self.open_project(home::open(&dir)),
                 Msg::Located(editor, path) => {
                     editor.set_home(&path);
-                    if editor.name == link::PHOTO.name {
-                        self.settings.photocraft = Some(path);
-                    } else {
-                        self.settings.vectorcraft = Some(path);
-                    }
+                    *self.settings.place(editor) = Some(path);
                     self.settings.save();
                     self.look_for_editors();
                     if !self.has(editor) {
