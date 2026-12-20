@@ -5,9 +5,10 @@
 //! a box does, comes out exact. What bulges cannot lie flat, so the error is shared out and measured.
 
 use crate::mesh::{EDGE_MAX, Material, Mesh, Panel, Vertex};
-use crate::model::{self, LONGEST};
+use crate::model::{self, LONGEST, Raw};
 use crate::products::{Area, CERAMIC, COTTON, Method, Product, Shape, Size, Swatch};
 use crate::project::{art_path, free_name};
+use crate::sculta::Sculta;
 use glam::{Quat, Vec2, Vec3, vec2};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -276,13 +277,39 @@ impl Solid {
 /// Add the model at `from` to the project in `dir`, as large as its file says it is, with a print area on
 /// the front. This takes a few seconds.
 pub fn import(dir: &Path, from: &Path) -> Result<Own, String> {
-    let raw = model::read(from)?;
+    keep(dir, &from.file_stem().unwrap_or_default().to_string_lossy(), model::read(from)?, false)
+}
+
+/// The same from a recipe. That does say how large the product is, and stays with it.
+pub fn build(dir: &Path, name: &str, recipe: &str, sculta: &Sculta) -> Result<Own, String> {
+    let raw = sculta.build(recipe)?;
+    let (lo, hi) = raw.bounds();
+    let high = (hi.y - lo.y) * 100.0;
+    if !(HEIGHTS.0..=HEIGHTS.1).contains(&high) {
+        return Err(format!("It comes out {high:.1} cm high. Start with units(\"cm\") and give real sizes"));
+    }
+    let own = keep(dir, name, raw, true)?;
+    if let Some(to) = own.product().and_then(|p| beside(dir, p.id)) {
+        std::fs::write(&to, recipe).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(own)
+}
+
+/// The recipe a product was made from.
+pub fn recipe(dir: &Path, id: &str) -> Option<String> {
+    std::fs::read_to_string(beside(dir, id)?).ok()
+}
+
+fn beside(dir: &Path, id: &str) -> Option<PathBuf> {
+    art_path(dir, id).map(|p| p.with_extension("sculta"))
+}
+
+fn keep(dir: &Path, stem: &str, raw: Raw, exact: bool) -> Result<Own, String> {
     let (mesh, longest) = model::solid(raw)?;
     let folder = dir.join(FOLDER);
-    let stem = from.file_stem().unwrap_or_default().to_string_lossy();
     let write = |_| {
         std::fs::create_dir_all(&folder)?;
-        let path = free_name(&folder, &stem, "mesh");
+        let path = free_name(&folder, stem, "mesh");
         std::fs::write(&path, mesh.to_bytes())?;
         Ok::<PathBuf, std::io::Error>(path)
     };
@@ -291,7 +318,7 @@ pub fn import(dir: &Path, from: &Path) -> Result<Own, String> {
     let solid = Solid::open(&path)?;
     // The standard says metres, and some keep to it. Generators make everything one or two long, so
     // start those from something that fits in a hand.
-    let real = if (0.02..0.9).contains(&longest) { longest * 100.0 } else { 20.0 };
+    let real = if exact || (0.02..0.9).contains(&longest) { longest * 100.0 } else { 20.0 };
     let mut own = Own {
         name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         up: Up::Y,
@@ -375,6 +402,30 @@ impl Own {
             let name = std::mem::take(&mut self.areas[0].name);
             self.areas[0] = Spot { name, ..new };
         }
+    }
+
+    /// Take the shape and size of `new`, and keep what was decided about this one: its name, its surface, and prints
+    /// where they were, as far as they fit there.
+    pub fn reshape(&mut self, mut new: Self) {
+        new.stand(self.up);
+        let (was, now) = (self.measures(), new.measures());
+        let grown = now.y / was.y;
+        let areas: Vec<Spot> = std::mem::take(&mut self.areas)
+            .into_iter()
+            .filter_map(|old| {
+                let side = Side::ALL.iter().find(|s| old.name.starts_with(s.1)).map_or(Side::Front, |s| s.0);
+                let at = self.up.turn() * Vec3::from(old.at) * self.unit() / was.max(Vec3::splat(1e-3)) * now;
+                let spot = new.look(at, side.out()).map(|p| new.around(p)).or_else(|| new.suggest(side))?;
+                let size = Vec2::from(spot.size).min(old.size.into()).to_array();
+                Some(Spot { name: old.name, size, ..spot })
+            })
+            .collect();
+        if !areas.is_empty() {
+            new.areas = areas;
+        }
+        new.sizes = self.sizes.drain(..).map(|(name, high)| (name, (high * grown).min(HEIGHTS.1))).collect();
+        (new.name, new.surface) = (std::mem::take(&mut self.name), self.surface);
+        *self = new;
     }
 
     /// The best place on one side: as close to its middle as a large print lies well.
@@ -998,6 +1049,31 @@ pub mod tests {
         let file = dir.join(format!("{name}.glb"));
         std::fs::write(&file, glb(raw, Mat4::IDENTITY)).unwrap();
         import(dir, &file).unwrap()
+    }
+
+    #[test]
+    fn a_new_shape_keeps_what_was_decided_about_the_old_one() {
+        let dir = folder("reshape");
+        let mut item = Item::own(bring(&dir, "Box", &block(Vec3::new(0.1, 0.2, 0.05))));
+        item.alter(|o| {
+            o.name = "Mine".into();
+            o.surface = Surface::Matte;
+            o.sizes = vec![("S".into(), 20.0), ("L".into(), 30.0)];
+            o.areas.extend(o.suggest(Side::Back));
+            o.areas[0].size = [4.0, 5.0];
+            o.areas[1].size = [8.0, 8.0];
+        });
+        let was = item.product.clone();
+        item.layers.push(item.place("a.png", 1.0, [0.0, 0.0, 1.0, 1.0], &item.product().areas[0]));
+        item.reshape(bring(&dir, "Box", &block(Vec3::new(0.06, 0.25, 0.05))));
+        let own = item.own.as_ref().unwrap();
+        assert!(item.product != was && own.name == "Mine" && own.surface == Surface::Matte);
+        assert!(own.measures().abs_diff_eq(Vec3::new(6.0, 25.0, 5.0), 0.01), "{}", own.measures());
+        assert!((own.sizes[1].1 - 37.5).abs() < 0.01 && own.sizes[1].0 == "L", "{:?}", own.sizes);
+        assert_eq!(own.areas.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Front", "Back"]);
+        assert!(own.areas[0].size == [4.0, 5.0] && own.areas[1].size[0] < 6.0, "{:?}", own.areas);
+        assert_eq!((item.layers.len(), item.layers[0].area.as_str()), (1, "Front"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// How long every side of every triangle in a print area is on the sheet, against its real length.

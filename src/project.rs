@@ -115,6 +115,14 @@ impl Item {
         self.settle();
     }
 
+    /// Give a product of one's own the shape of another that has just been made, and keep the artwork on it.
+    pub fn reshape(&mut self, new: Own) {
+        if let Some(p) = new.product() {
+            self.product = p.id.into();
+            self.alter(|o| o.reshape(new));
+        }
+    }
+
     /// Make a product of one's own larger or smaller, with everything on it.
     pub fn grow(&mut self, by: f32) {
         let tall = |i: &Self| i.own.as_ref().map_or(1.0, |o| o.measures().y);

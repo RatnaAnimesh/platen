@@ -10,6 +10,7 @@ pub mod print;
 pub mod products;
 pub mod project;
 pub mod render;
+pub mod sculta;
 pub mod seams;
 pub mod shade;
 pub mod shelf;
