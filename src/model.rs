@@ -327,8 +327,8 @@ pub fn solid(raw: Raw) -> Result<(Mesh, f32), String> {
     if volume < 0.0 {
         raw.tris.iter_mut().for_each(|t| t.swap(1, 2)); // inside out
     }
-    divide(&mut raw, LONGEST / 40.0);
     let mut mesh = smooth(&raw);
+    divide(&mut mesh, LONGEST / 40.0);
     shade::occlude(&mut mesh, 22.0);
     Ok((mesh, longest))
 }
@@ -471,24 +471,83 @@ fn join(raw: &Raw, cube: f32) -> Raw {
     Raw { points, tris }
 }
 
+/// Drawing programs fill a flat face with a fan of needles, which nothing lies well on. Turn the edge between two
+/// triangles in one plane the other way wherever that makes them rounder (Delaunay). The shape stays the same.
+fn tidy(m: &mut Mesh) {
+    const SHARED: u32 = u32::MAX;
+    let (points, all) = (&m.vertices, &mut m.indices);
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::with_capacity(all.len());
+    for e in 0..all.len() {
+        let ends = (all[e], all[e / 3 * 3 + (e + 1) % 3]);
+        edges.entry(ends).and_modify(|e| *e = SHARED).or_insert(e as u32);
+    }
+    let mut next: Vec<(u32, u32)> = edges.keys().copied().filter(|(a, b)| a < b).collect();
+    next.sort_unstable(); // the same file always gives the same product
+    while let Some((a, b)) = next.pop() {
+        let (Some(&e), Some(&o)) = (edges.get(&(a, b)), edges.get(&(b, a))) else { continue };
+        if e == SHARED || o == SHARED {
+            continue;
+        }
+        let (e, o) = (e as usize, o as usize);
+        let (c, d) = (all[e / 3 * 3 + (e + 2) % 3], all[o / 3 * 3 + (o + 2) % 3]);
+        if c == d || edges.contains_key(&(c, d)) || edges.contains_key(&(d, c)) {
+            continue;
+        }
+        let [p, q, r, s] = [a, b, c, d].map(|i| points[i as usize].pos);
+        let (one, two) = ((q - p).cross(r - p), (p - q).cross(s - q));
+        let n = if one.length_squared() > two.length_squared() { one } else { two }.normalize_or_zero();
+        if (r - p).dot(n).abs().max((s - p).dot(n).abs()) > LONGEST * 1e-6 {
+            continue;
+        }
+        let flat = |a: Vec3, b: Vec3| (a.dot(b), a.cross(b).dot(n));
+        let (at_r, at_s) = (flat(p - r, q - r), flat(q - s, p - s));
+        let sure = (p - r).length() * (q - r).length() * (q - s).length() * (p - s).length() * 1e-4;
+        let rounder = at_r.0 * at_s.1 + at_s.0 * at_r.1 < -sure;
+        if !rounder || (s - p).cross(r - p).dot(n) <= 0.0 || (q - s).cross(r - s).dot(n) <= 0.0 {
+            continue;
+        }
+        let (e, o) = (e / 3 * 3, o / 3 * 3);
+        for (t, corners) in [(e, [a, d, c]), (o, [d, b, c])] {
+            all[t..t + 3].copy_from_slice(&corners);
+        }
+        edges.remove(&(a, b));
+        edges.remove(&(b, a));
+        for (t, k) in [(e, 0), (e, 1), (e, 2), (o, 0), (o, 1), (o, 2)] {
+            let ends = (all[t + k], all[t + (k + 1) % 3]);
+            // An edge that more than two triangles meet at stays as it is.
+            let here = edges.entry(ends).or_insert((t + k) as u32);
+            if *here != SHARED {
+                *here = (t + k) as u32;
+            }
+            if ends != (c, d) && ends != (d, c) {
+                next.push((ends.0.min(ends.1), ends.0.max(ends.1)));
+            }
+        }
+    }
+}
+
 /// Cut long triangles up, so that shade can change across a face that was drawn as one.
-fn divide(raw: &mut Raw, most: f32) {
-    while raw.tris.len() < PLENTY / 3 {
-        let before = raw.tris.len();
+fn divide(m: &mut Mesh, most: f32) {
+    tidy(m);
+    while m.indices.len() < PLENTY {
+        let before = m.indices.len();
         let mut halves: HashMap<(u32, u32), u32> = HashMap::new();
-        let points = &mut raw.points;
+        let points = &mut m.vertices;
         // Both triangles along an edge see the same length, so both cut it, and at the same point.
         let mut half = |a: u32, b: u32| {
             let (p, q) = (points[a as usize], points[b as usize]);
-            (p.distance(q) > most).then(|| {
+            (p.pos.distance(q.pos) > most).then(|| {
                 *halves.entry((a.min(b), a.max(b))).or_insert_with(|| {
-                    points.push((p + q) / 2.0);
+                    // It leans between the two, so that cutting up a flat strip does not show on a round side.
+                    let normal = (p.normal + q.normal).normalize_or(p.normal);
+                    points.push(Vertex { pos: (p.pos + q.pos) / 2.0, normal, ..p });
                     points.len() as u32 - 1
                 })
             })
         };
-        let mut tris = Vec::with_capacity(before * 2);
-        for &[a, b, c] in &raw.tris {
+        let mut tris: Vec<[u32; 3]> = Vec::with_capacity(before);
+        for t in m.indices.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]];
             match [half(a, b), half(b, c), half(c, a)] {
                 [None, None, None] => tris.push([a, b, c]),
                 [Some(x), Some(y), Some(z)] => tris.extend([[a, x, z], [x, b, y], [z, y, c], [x, y, z]]),
@@ -507,11 +566,13 @@ fn divide(raw: &mut Raw, most: f32) {
                 }
             }
         }
-        raw.tris = tris;
-        if raw.tris.len() == before {
+        m.indices = tris.into_flattened();
+        if m.indices.len() == before {
             break;
         }
+        tidy(m);
     }
+    m.panels[0].indices = 0..m.indices.len() as u32;
 }
 
 /// Corners with normals: shared across a smooth surface, separate at a sharp edge.
