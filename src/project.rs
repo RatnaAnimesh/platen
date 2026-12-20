@@ -1,7 +1,7 @@
 //! A project is a folder: `project.json` beside an `art` folder, and a `products` folder when it has
 //! products of its own. Everything else is derived.
 
-use crate::own::Own;
+use crate::own::{self, Own};
 use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
 use crate::render::{Camera, Decal, Scene};
@@ -112,6 +112,25 @@ impl Item {
         change(own);
         own.make(&self.product);
         self.settle();
+    }
+
+    /// Make a product of one's own larger or smaller, with everything on it.
+    pub fn grow(&mut self, by: f32) {
+        let tall = |i: &Self| i.own.as_ref().map_or(1.0, |o| o.measures().y);
+        let before = tall(self);
+        self.alter(|o| o.grow(by));
+        let by = tall(self) / before; // there are limits
+        for l in &mut self.layers {
+            (l.x, l.y, l.width) = (l.x * by, l.y * by, l.width * by);
+        }
+    }
+
+    /// Move a print area somewhere else, or give it another shape or name. What is printed there goes along.
+    pub fn move_area(&mut self, name: &str, to: own::Spot) {
+        for l in self.layers.iter_mut().filter(|l| l.area == name) {
+            l.area.clone_from(&to.name);
+        }
+        self.alter(|o| o.areas.iter_mut().filter(|a| a.name == name).for_each(|a| *a = to.clone()));
     }
 
     /// Keep only what still makes sense on this product.
@@ -340,7 +359,7 @@ impl Project {
     }
 
     /// Switch product, carrying the main artwork over the first time a product is opened.
-    pub fn show(&mut self, product: &'static Product, visible: impl Fn(&str) -> [f32; 4]) {
+    pub fn show(&mut self, product: &'static Product, visible: impl FnMut(&str) -> [f32; 4]) {
         if let Some(i) = self.items.iter().position(|i| i.product == product.id) {
             self.current = i;
             return;
@@ -348,8 +367,18 @@ impl Project {
         self.add(Item::new(product), visible);
     }
 
+    /// A name for item `n` that no other product has: the files of an export are called by it.
+    pub fn free_product(&self, name: &str, n: usize) -> String {
+        let name = if name.trim().is_empty() { "Product" } else { name.trim() };
+        let others = self.items.iter().enumerate().filter(|i| i.0 != n).map(|i| i.1.product().name);
+        let taken: Vec<&str> = others.chain(products::PRODUCTS.iter().map(|p| p.name)).collect();
+        own::free(name, |n| taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
+    }
+
     /// Add a product to the range and show it, with the main artwork on it.
-    pub fn add(&mut self, mut item: Item, visible: impl Fn(&str) -> [f32; 4]) {
+    pub fn add(&mut self, mut item: Item, mut visible: impl FnMut(&str) -> [f32; 4]) {
+        let name = item.own.as_ref().map(|o| self.free_product(&o.name, usize::MAX));
+        item.alter(|o| o.name = name.unwrap_or_default());
         let (from, product) = (self.item().clone(), item.product());
         for (n, area) in product.areas.iter().enumerate() {
             let source = from.layers.iter().filter(|l| {

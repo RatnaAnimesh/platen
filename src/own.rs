@@ -132,7 +132,7 @@ impl Side {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         Self::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1)
     }
 }
@@ -442,8 +442,7 @@ impl Own {
 
     /// A name no print area has yet.
     pub fn free(&self, name: &str) -> String {
-        let taken = |n: &String| self.areas.iter().any(|a| a.name == *n);
-        (1..).map(|i| if i == 1 { name.into() } else { format!("{name} {i}") }).find(|n| !taken(n)).expect("endless")
+        free(name, |n| self.areas.iter().any(|a| a.name == n))
     }
 
     /// A print area around a point of the surface, cm.
@@ -561,6 +560,11 @@ impl Own {
         panel("body", vec2(0.0, -1e4), None, &mut rest);
         (out, notes)
     }
+}
+
+/// The name itself, or with a number after it when it is taken.
+pub fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..).map(|i| if i == 1 { name.into() } else { format!("{name} {i}") }).find(|n| !taken(n)).expect("endless")
 }
 
 /// The most print areas a product can have, and what their pieces of surface are called.

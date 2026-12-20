@@ -30,6 +30,14 @@ pub struct Raw {
     pub tris: Vec<[u32; 3]>,
 }
 
+impl Raw {
+    /// The smallest box around it: its lowest and its highest corner.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let points = self.tris.iter().flatten().map(|i| self.points[*i as usize]);
+        points.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)))
+    }
+}
+
 /// Whether Platen can read the file as a product.
 pub fn readable(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
@@ -295,12 +303,7 @@ fn numbers(g: &Gltf, stores: &[Vec<u8>], accessor: usize, kind: &str) -> Result<
 /// A clean, shaded solid, [`LONGEST`] on its longest side with its middle at the origin. With it comes
 /// the length of that side in the file, in metres if whoever made the file kept to the standard.
 pub fn solid(raw: Raw) -> Result<(Mesh, f32), String> {
-    let (lo, hi) = raw
-        .tris
-        .iter()
-        .flatten()
-        .map(|i| raw.points[*i as usize])
-        .fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+    let (lo, hi) = raw.bounds();
     let longest = (hi - lo).max_element();
     if !(longest.is_finite() && longest > 0.0 && raw.points.iter().all(|p| p.is_finite())) {
         return Err(DAMAGED.into());
