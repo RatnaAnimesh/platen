@@ -6,11 +6,13 @@ use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
 use crate::render::{Camera, Decal, Scene};
 use crate::seams::{self, Piece};
+use crate::sew::design::Design;
 use crate::study::Study;
 use glam::{Vec2, vec2};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const FILE: &str = "project.json";
 const VERSION: u32 = 2;
@@ -123,6 +125,23 @@ impl Item {
         }
     }
 
+    /// Change the pattern of a garment of one's own. The product follows once [`Self::alter`] is called.
+    pub fn redesign(&mut self, change: impl FnOnce(&mut Design)) {
+        if let Some(d) = self.own.as_mut().and_then(|o| o.design.as_mut()) {
+            change(Arc::make_mut(d));
+        }
+    }
+
+    /// The garment has been sewn again. Whether that is still the one wanted.
+    pub fn sewn(&mut self, id: &str, new: &Own) -> bool {
+        let fits = self.own.as_mut().is_some_and(|o| o.take_mesh(new));
+        if fits {
+            self.product = id.into();
+            self.alter(|_| ());
+        }
+        fits
+    }
+
     /// Make a product of one's own larger or smaller, with everything on it.
     pub fn grow(&mut self, by: f32) {
         let tall = |i: &Self| i.own.as_ref().map_or(1.0, |o| o.measures().y);
@@ -166,7 +185,7 @@ impl Item {
     /// What the ink lands on: the product's colour, except where only its frame is coloured.
     pub fn ground(&self, dye: &Dye) -> [u8; 3] {
         let p = self.product();
-        if p.dyed.is_empty() { dye.rgb } else { p.fixed }
+        p.tint(p.areas[0].panel).unwrap_or(dye.rgb)
     }
 
     pub fn scale(&self) -> Vec2 {
@@ -518,6 +537,11 @@ impl History {
         }
     }
 
+    /// What follows from the last change by itself belongs to it, and is no step of its own.
+    pub fn amend(&mut self, now: &Project) {
+        self.last = now.clone();
+    }
+
     pub fn can(&self) -> (bool, bool) {
         (!self.past.is_empty(), !self.future.is_empty())
     }
@@ -594,6 +618,7 @@ pub fn scene(item: &Item, camera: Camera, look: impl Fn(&Layer) -> Option<u64>) 
         guides: None,
         cut: None,
         window: crate::render::FULL,
+        live: None,
     }
 }
 

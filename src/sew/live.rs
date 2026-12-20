@@ -1,0 +1,416 @@
+//! The fitting room: a garment that hangs on a body while its pattern is being changed.
+//!
+//! The cloth lives on a thread of its own. It is told what changed and tells what it looks like now, and
+//! rests when nothing moves.
+
+use super::bake;
+use super::body::{Body, Form};
+use super::cloth::{Cloth, Fall, Garment};
+use super::design::Design;
+use crate::mesh::{Material, Mesh, Vertex};
+use glam::{Vec2, Vec3};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// How fine the net is while one works, and when the garment is finished, cm.
+pub const COARSE: f32 = 2.0;
+pub const FINE: f32 = 1.05;
+
+/// What to colour the cloth by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Map {
+    #[default]
+    Cloth,
+    /// How far it is pulled, from not at all to a fifth longer.
+    Stretch,
+    /// The same against what the fabric is made for: whether it can be worn.
+    Fit,
+    /// How far it hangs off the body.
+    Room,
+}
+
+impl Map {
+    pub const ALL: [(Self, &str); 4] =
+        [(Map::Cloth, "Cloth"), (Map::Stretch, "Stretch"), (Map::Fit, "Tightness"), (Map::Room, "Room")];
+
+    /// What the two ends of its scale mean.
+    pub fn ends(self) -> (&'static str, &'static str) {
+        match self {
+            Map::Cloth => ("", ""),
+            Map::Stretch => ("as cut", "20% longer"),
+            Map::Fit => ("loose", "too tight to wear"),
+            Map::Room => ("8 cm off the body", "touching"),
+        }
+    }
+}
+
+/// What can be asked of it.
+pub enum Order {
+    /// The pattern is this now.
+    Sew(Arc<Design>),
+    /// Put it on again from the start.
+    Again,
+    Map(Map),
+    Body(bool),
+    /// Pull the cloth at a vertex of the latest picture.
+    Grab(Pull),
+    Let,
+    /// Sew this finely, starting from how the garment hangs now, and hand it over.
+    Finish(Arc<Design>, Done),
+}
+
+pub type Done = Box<dyn FnOnce(Result<Mesh, String>) + Send>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pull {
+    /// The piece, and the point of it.
+    pub piece: u32,
+    pub at: Vec2,
+    /// Where to, in the space of the picture.
+    pub to: Vec3,
+}
+
+/// The garment as it hangs now.
+#[derive(Debug, Default)]
+pub struct Look {
+    pub mesh: Arc<Mesh>,
+    /// The colour of each panel; none comes in the garment's.
+    pub tints: Vec<Option<[u8; 3]>>,
+    /// The space to show, which stays the same while the cloth only sways.
+    pub frame: (Vec3, Vec3),
+    /// The point of the wearer's space that is the middle of the picture.
+    pub middle: Vec3,
+    /// Colours stand for numbers, not for cloth.
+    pub heat: bool,
+    /// Mean and largest stretch.
+    pub strain: (f32, f32),
+    pub moving: bool,
+    /// Why it could not be cut as it is. The garment shown is the last one that could.
+    pub trouble: Option<String>,
+}
+
+/// The name of the panel that is the body.
+pub const SKIN: &str = "the body";
+
+pub struct Tailor {
+    tx: mpsc::Sender<Order>,
+}
+
+impl Tailor {
+    /// `show` is called from the tailor's own thread. It ends when the tailor is dropped.
+    pub fn start(show: impl Fn(Look) + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || Room::default().work(&rx, show));
+        Self { tx }
+    }
+
+    pub fn tell(&self, order: Order) {
+        let _ = self.tx.send(order); // fails only while the window closes
+    }
+}
+
+struct Work {
+    design: Arc<Design>,
+    garment: Garment,
+    cloth: Cloth,
+}
+
+impl Work {
+    /// Cut and sewn, and hanging as an earlier state of it does.
+    fn new(design: Arc<Design>, spacing: f32, old: Option<&Work>) -> Result<Self, String> {
+        let mut garment = design.cut();
+        let mut cloth = Cloth::sew(&mut garment, spacing)?;
+        if let Some(old) = old {
+            let same = design.same(&old.design);
+            // A piece that was put somewhere else starts from there.
+            let stays = |i: &usize| {
+                let was = &old.design.pieces[*i];
+                let now = design.piece(was.id);
+                now.is_some_and(|p| (p.spot, p.slide, p.out) == (was.spot, was.slide, was.out))
+            };
+            cloth.follow(&old.cloth, |i| same.get(i).copied().flatten().filter(stays));
+        }
+        design.hold(&mut cloth);
+        Ok(Self { design, garment, cloth })
+    }
+
+    /// Let it come to rest and bake it.
+    fn finish(mut self, worn: bool) -> Mesh {
+        if worn {
+            self.cloth.fall(&self.design.body, Fall::DROP, 0.8);
+            self.cloth.fall(&self.design.body, Fall::SETTLE, 0.8);
+        } else {
+            self.cloth.drape(&self.design.body);
+        }
+        self.cloth.smooth(2);
+        let mut mesh = bake::mesh(&self.garment, &self.cloth, &hems(&self.design), None);
+        let mid = middle(mesh.bounds());
+        mesh.vertices.iter_mut().for_each(|v| v.pos -= mid);
+        crate::shade::occlude(&mut mesh, 22.0);
+        mesh
+    }
+}
+
+#[derive(Default)]
+struct Room {
+    on: Option<Work>,
+    map: Map,
+    body: bool,
+    skin: Option<(Body, Vec<Vertex>, Vec<u32>)>,
+    pull: Option<usize>,
+    /// The space it takes up. The picture is centred on the middle of it.
+    frame: Option<(Vec3, Vec3)>,
+    /// Simulated seconds since it was last sewn. The seams pull together first.
+    age: f32,
+    /// How long it has hardly moved.
+    still: f32,
+    trouble: Option<String>,
+}
+
+impl Room {
+    fn work(mut self, rx: &mpsc::Receiver<Order>, show: impl Fn(Look)) {
+        let mut moving = false;
+        loop {
+            // At rest it waits, and uses nothing.
+            let first = if moving { None } else { Some(rx.recv()) };
+            let mut orders = vec![];
+            match first {
+                Some(Err(_)) => return,
+                Some(Ok(o)) => orders.push(o),
+                None => {}
+            }
+            loop {
+                match rx.try_recv() {
+                    Ok(o) => orders.push(o),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            }
+            // While a point is dragged the pattern changes many times over: only the latest counts.
+            let last = orders.iter().rposition(|o| matches!(o, Order::Sew(_)));
+            for (i, o) in orders.into_iter().enumerate() {
+                if !matches!(o, Order::Sew(_)) || Some(i) == last {
+                    moving |= self.take(o);
+                }
+            }
+            let began = Instant::now();
+            if moving {
+                moving = self.step(1.0 / 30.0);
+            }
+            if let Some(look) = self.look(moving) {
+                show(look);
+            }
+            // No faster than life, or it would be over before one saw it.
+            if moving {
+                std::thread::sleep(Duration::from_secs_f32(1.0 / 60.0).saturating_sub(began.elapsed()));
+            }
+        }
+    }
+
+    /// Whether the cloth may move because of it.
+    fn take(&mut self, order: Order) -> bool {
+        match order {
+            Order::Sew(design) => match Work::new(design, COARSE, self.on.as_ref()) {
+                Ok(new) => {
+                    self.age = match &self.on {
+                        None => 0.0,
+                        // New seams have some way to go.
+                        Some(old) if old.design.seams.len() != new.design.seams.len() => 0.3,
+                        Some(_) => self.age.clamp(0.0, GATHERED),
+                    };
+                    (self.on, self.trouble, self.pull) = (Some(new), None, None);
+                }
+                Err(e) => {
+                    self.trouble = Some(e);
+                    return false;
+                }
+            },
+            Order::Finish(design, done) => {
+                let worn = self.on.as_ref().filter(|_| self.age > 2.5);
+                let new = Work::new(design, FINE, worn);
+                let worn = worn.is_some();
+                std::thread::spawn(move || done(new.map(|w| w.finish(worn))));
+                return false;
+            }
+            Order::Again => {
+                let Some(old) = self.on.take() else { return false };
+                return self.take(Order::Sew(old.design));
+            }
+            Order::Map(m) => {
+                self.map = m;
+                return false;
+            }
+            Order::Body(on) => {
+                self.body = on;
+                return false;
+            }
+            Order::Grab(p) => {
+                let Some(w) = &mut self.on else { return false };
+                let start = || w.design.index(p.piece).and_then(|i| w.cloth.nearest(i, p.at));
+                self.pull = self.pull.or_else(start);
+                if let Some(i) = self.pull {
+                    w.cloth.held.insert(i, p.to + self.frame.map_or(Vec3::ZERO, middle));
+                }
+            }
+            Order::Let => {
+                if let (Some(i), Some(w)) = (self.pull.take(), &mut self.on) {
+                    w.cloth.held.remove(&i);
+                    w.design.hold(&mut w.cloth);
+                }
+            }
+        }
+        self.still = 0.0;
+        true
+    }
+
+    /// Whether it goes on moving.
+    fn step(&mut self, dt: f32) -> bool {
+        let Some(w) = &mut self.on else { return false };
+        let how = match self.age {
+            a if a < GATHERED => Fall::GATHER,
+            a if a < 2.5 => Fall::DROP,
+            _ => Fall::SETTLE,
+        };
+        w.cloth.fall(&w.design.body, how, dt);
+        self.age += dt;
+        self.still = if w.cloth.unrest() < 1.2 { self.still + dt } else { 0.0 };
+        // Knit creeps for ever. Nobody needs to watch that.
+        (self.still < 0.3 && self.age < 9.0) || self.pull.is_some() || self.age < GATHERED
+    }
+
+    fn look(&mut self, moving: bool) -> Option<Look> {
+        let heat = self.map != Map::Cloth;
+        let Some(w) = &self.on else {
+            return self.trouble.clone().map(|e| Look { trouble: Some(e), ..Look::default() });
+        };
+        let (d, c) = (&w.design, &w.cloth);
+        let numbers = self.numbers(w);
+        let mut mesh = bake::mesh(&w.garment, c, &hems(d), heat.then_some(&numbers));
+        let mut tints: Vec<_> = d.pieces.iter().map(|p| d.fabrics[p.fabric].rgb).collect();
+        let (lo, hi) = mesh.bounds();
+        // Let it sway, but follow when it grows out of the picture or shrinks in it.
+        let fits = |f: &(Vec3, Vec3)| {
+            let (size, room) = (hi - lo, f.1 - f.0);
+            lo.cmpge(f.0).all() && hi.cmple(f.1).all() && room.x < size.x * 1.3 + 8.0 && room.y < size.y * 1.3 + 8.0
+        };
+        let frame = self.frame.filter(fits).unwrap_or((lo - 3.0, hi + 3.0));
+        self.frame = Some(frame);
+        if self.body && d.body.form == Form::Person {
+            let (_, skin, on) = match self.skin.take().filter(|s| s.0 == d.body) {
+                Some(s) => self.skin.insert(s),
+                None => {
+                    let (v, i) = d.body.skin();
+                    self.skin.insert((d.body, v, i))
+                }
+            };
+            let (first, base) = (mesh.indices.len() as u32, mesh.vertices.len() as u32);
+            mesh.vertices.extend_from_slice(skin);
+            mesh.indices.extend(on.iter().map(|i| i + base));
+            bake::finish_panel(&mut mesh, SKIN, Material::Paper, first, Vec2::ZERO);
+            tints.push(Some([0xB9, 0xB4, 0xAE]));
+        }
+        let mid = middle(frame);
+        mesh.vertices.iter_mut().for_each(|v| v.pos -= mid);
+        let trouble = self.trouble.clone();
+        let frame = (frame.0 - mid, frame.1 - mid);
+        Some(Look { mesh: Arc::new(mesh), tints, frame, middle: mid, heat, strain: c.strain(), moving, trouble })
+    }
+
+    /// The map's number at every point of the pattern, 0 to 1.
+    fn numbers(&self, w: &Work) -> Vec<f32> {
+        let (d, c) = (&w.design, &w.cloth);
+        match self.map {
+            Map::Cloth => vec![],
+            Map::Stretch => c.stretched().iter().map(|s| ((s.z - 1.0) / 0.2).clamp(0.0, 1.0)).collect(),
+            Map::Fit => {
+                let s = c.stretched();
+                let mut out = vec![0.0; s.len()];
+                for (p, cut) in d.pieces.iter().zip(&c.pieces) {
+                    let limit = d.fabrics[p.fabric].limit();
+                    cut.verts.clone().for_each(|i| out[i] = ((s[i].z - 1.0) / limit).clamp(0.0, 1.0));
+                }
+                out
+            }
+            Map::Room => {
+                let figure = d.body.figure();
+                let off = |p: Vec3| figure.sample(p, 10.0).map_or(10.0, |s| s.0);
+                c.particle.iter().map(|i| (1.0 - (off(c.pos[*i]) - 0.6) / 8.0).clamp(0.0, 1.0)).collect()
+            }
+        }
+    }
+}
+
+/// Seconds the seams take to pull together.
+const GATHERED: f32 = 0.8;
+
+/// What turns in the middle of the picture. A garment hangs around the middle of the body, left and right.
+fn middle((lo, hi): (Vec3, Vec3)) -> Vec3 {
+    Vec3::new(0.0, (lo.y + hi.y) / 2.0, (lo.z + hi.z) / 2.0)
+}
+
+fn hems(d: &Design) -> Vec<f32> {
+    d.pieces.iter().map(|p| d.fabrics[p.fabric].hem()).collect()
+}
+
+/// Sew a garment and let it come to rest, ready to be shown and printed on.
+pub fn finish(d: &Arc<Design>, spacing: f32) -> Result<Mesh, String> {
+    Ok(Work::new(d.clone(), spacing, None)?.finish(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::blocks;
+    use super::*;
+
+    /// Wait for a picture of it.
+    fn until(rx: &mpsc::Receiver<Look>, ok: impl Fn(&Look) -> bool) -> Look {
+        let began = Instant::now();
+        loop {
+            let look = rx.recv_timeout(Duration::from_secs(60)).expect("the tailor went quiet");
+            if ok(&look) {
+                return look;
+            }
+            assert!(began.elapsed() < Duration::from_secs(120), "that never happened");
+        }
+    }
+
+    #[test]
+    fn the_tailor_follows_changes_and_then_rests() {
+        let (tx, rx) = mpsc::channel();
+        let t = Tailor::start(move |l| _ = tx.send(l));
+        let mut d = blocks::start("Tank top").unwrap();
+        t.tell(Order::Sew(Arc::new(d.clone())));
+        let hung = until(&rx, |l| !l.moving);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "it goes on working when nothing moves");
+        assert!(hung.mesh.panels.iter().map(|p| p.name).eq(d.pieces.iter().map(|p| p.name.as_str())));
+        assert!(hung.strain.0 < 0.06, "stretched by {}", hung.strain.0);
+
+        // A longer front and back: the garment grows where it hangs.
+        let tall = |l: &Look| l.mesh.bounds().1.y - l.mesh.bounds().0.y;
+        for id in [1, 2] {
+            for n in [0, 1] {
+                let at = d.piece(id).unwrap().points[n].at;
+                d.move_point(id, None, n, at - Vec2::Y * 20.0);
+            }
+        }
+        t.tell(Order::Sew(Arc::new(d.clone())));
+        let longer = until(&rx, |l| !l.moving);
+        assert!((tall(&longer) - tall(&hung) - 20.0).abs() < 5.0, "{} to {}", tall(&hung), tall(&longer));
+
+        // A pattern that cannot be cut is explained, and the last good one stays up.
+        let mut bad = d.clone();
+        let p = &mut bad.pieces[0].points;
+        let n = p.len();
+        (p[1].at, p[n - 1].at) = (p[n - 1].at, p[1].at);
+        t.tell(Order::Sew(Arc::new(bad)));
+        let look = until(&rx, |l| l.trouble.is_some());
+        assert_eq!(look.mesh.panels.len(), d.pieces.len());
+
+        t.tell(Order::Map(Map::Fit));
+        let look = until(&rx, |l| l.heat);
+        assert!(look.mesh.vertices.iter().all(|v| (0.0..=1.0).contains(&v.edge.x)));
+
+        t.tell(Order::Body(true));
+        assert!(until(&rx, |l| l.mesh.panels.len() > d.pieces.len()).mesh.panel(SKIN).is_some());
+    }
+}

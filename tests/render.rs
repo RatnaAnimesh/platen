@@ -19,6 +19,7 @@ fn scene(id: &str) -> Scene {
         backdrop: Some([226, 224, 219]),
         guides: None,
         cut: None,
+        live: None,
         window: platen::render::FULL,
     }
 }

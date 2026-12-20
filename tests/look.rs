@@ -44,6 +44,8 @@ fn contact_sheet() {
                 backdrop: Some([[232, 229, 222], [214, 219, 222], [226, 214, 200]][i]),
                 guides: None,
                 cut: None,
+
+                live: None,
                 window: platen::render::FULL,
             };
             r.image(&scene, 1000, 1000).unwrap().save(format!("{out}/{}-{i}.png", p.id)).unwrap();

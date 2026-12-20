@@ -5,8 +5,9 @@ use super::body::{Body, Form};
 use super::cloth::{self, Cut, Edge, Finish, Garment, Give, length, to_segment};
 use super::place::{Put, Spot};
 use crate::mesh::{self, Material};
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3, vec2};
 use serde::{Deserialize, Serialize};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 const VERSION: u32 = 1;
@@ -228,6 +229,15 @@ impl Fabric {
     }
 }
 
+/// A point of a piece that is held where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    pub piece: u32,
+    pub at: Vec2,
+    /// Where, in the wearer's space.
+    pub to: Vec3,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Design {
     pub(super) version: u32,
@@ -239,9 +249,8 @@ pub struct Design {
     /// Smallest first, and which of them is drawn.
     pub sizes: Vec<String>,
     pub base: usize,
-    /// Points that are held up: a bag by its handles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pins: Vec<(u32, Vec2)>,
+    pub pins: Vec<Pin>,
 }
 
 impl Default for Design {
@@ -435,6 +444,13 @@ impl Piece {
         p
     }
 
+    /// A place to print in the middle of it.
+    pub fn print(&self, name: &str) -> Print {
+        let (lo, hi) = self.bounds();
+        let size = ((hi - lo) * 0.6).clamp(Vec2::ONE, vec2(38.0, 45.0)).round();
+        Print { name: name.into(), top: (lo + hi) / 2.0 + vec2(0.0, size.y / 2.0), size, inside: false }
+    }
+
     /// The point that is the mirror image of another on an even piece.
     fn partner(&self, line: Option<usize>, n: usize) -> Option<usize> {
         let at = self.list(line).get(n)?.at;
@@ -540,7 +556,7 @@ impl Design {
             there && (0.0..=1.0).contains(&r.from) && (0.0..=1.0).contains(&r.to) && (r.from - r.to).abs() > 1e-3
         };
         self.seams.retain(|s| known(&s.a) && known(&s.b));
-        self.pins.retain(|(id, at)| fine(*at) && self.pieces.iter().any(|p| p.id == *id));
+        self.pins.retain(|n| fine(n.at) && n.to.is_finite() && self.pieces.iter().any(|p| p.id == n.piece));
         let b = &mut self.body;
         let within = |v: f32, or: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
         b.height = within(b.height, 178.0, 80.0, 220.0);
@@ -548,9 +564,26 @@ impl Design {
         (b.chest, b.waist) = (within(b.chest, base.chest, 45.0, 180.0), within(b.waist, base.waist, 40.0, 180.0));
         (b.hips, b.bust) = (within(b.hips, base.hips, 45.0, 180.0), within(b.bust, 0.0, 0.0, 12.0));
         b.arms = within(b.arms, base.arms, 10.0, 88.0);
-        if self.sizes.is_empty() {
-            self.sizes.push("One size".into());
+        if self.pieces.is_empty() {
+            let at = [vec2(-20.0, 0.0), vec2(20.0, 0.0), vec2(20.0, 40.0), vec2(-20.0, 40.0)];
+            self.pieces.push(Piece { spot: Spot::Front, ..Piece::new(1, "front", at.map(Point::new).to_vec()) });
         }
+        for i in 0..self.pieces.len() {
+            let (id, name) = (self.pieces[i].id, self.pieces[i].name.clone());
+            let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+            self.pieces[i].name = self.free_name(&name, id);
+        }
+        let mut sizes: Vec<String> = vec![];
+        for s in self.sizes.iter().take(16) {
+            let s: String = s.chars().filter(|c| !c.is_control()).take(16).collect();
+            sizes.push(crate::own::free(if s.trim().is_empty() { "Size" } else { s.trim() }, |n| {
+                sizes.iter().any(|o| o == n)
+            }));
+        }
+        if sizes.is_empty() {
+            sizes.push("One size".into());
+        }
+        self.sizes = sizes;
         self.base = self.base.min(self.sizes.len() - 1);
         self
     }
@@ -823,7 +856,7 @@ impl Design {
     pub fn remove_piece(&mut self, id: u32) {
         self.pieces.retain(|p| p.id != id);
         self.seams.retain(|s| s.a.piece != id && s.b.piece != id);
-        self.pins.retain(|p| p.0 != id);
+        self.pins.retain(|p| p.piece != id);
         for p in &mut self.pieces {
             if p.twin == Some(id) {
                 p.twin = None;
@@ -1070,9 +1103,9 @@ impl Design {
     /// The particles of a sewn garment that hold it up.
     pub fn hold(&self, c: &mut cloth::Cloth) {
         c.held.clear();
-        for (id, at) in &self.pins {
-            if let Some(p) = self.index(*id).and_then(|i| c.nearest(i, *at)) {
-                c.held.insert(p, c.pos[p]);
+        for n in &self.pins {
+            if let Some(p) = self.index(n.piece).and_then(|i| c.nearest(i, n.at)) {
+                c.held.insert(p, n.to);
             }
         }
         // A bag nobody holds would fall for ever.
@@ -1082,6 +1115,39 @@ impl Design {
                 c.held.insert(i, c.pos[i]);
             }
         }
+    }
+
+    /// A number for everything that decides how it hangs. Moving a piece on the table changes nothing there.
+    pub fn stamp(&self) -> u64 {
+        let mut d = self.clone();
+        d.sizes.clear();
+        for p in &mut d.pieces {
+            (p.at, p.margin, p.twin, p.even) = (Vec2::ZERO, 0.0, None, false);
+            p.prints.clear();
+            let lines = p.lines.iter_mut().flat_map(|l| &mut l.points);
+            p.points.iter_mut().chain(lines).for_each(|q| q.grow = Vec2::ZERO);
+        }
+        for f in &mut d.fabrics {
+            (f.rgb, f.name) = (None, String::new());
+        }
+        let mut h = DefaultHasher::new();
+        (d.base, serde_json::to_string(&d).expect("plain data")).hash(&mut h);
+        h.finish()
+    }
+
+    /// Everywhere it takes print. A product needs at least one such place, so there always is one.
+    pub fn prints(&self) -> Vec<(&Piece, Print)> {
+        let mut all: Vec<(&Piece, Print)> = vec![];
+        for (piece, p) in self.pieces.iter().flat_map(|p| p.prints.iter().map(move |q| (p, q))) {
+            let name = crate::own::free(&p.name, |n| all.iter().any(|a| a.1.name == n));
+            all.push((piece, Print { name, ..p.clone() }));
+        }
+        if all.is_empty() {
+            let size = |p: &&Piece| area(&p.outline());
+            let largest = self.pieces.iter().max_by(|a, b| size(a).total_cmp(&size(b)));
+            all.extend(largest.map(|p| (p, p.print("Front"))));
+        }
+        all
     }
 
     /// The pieces of an earlier cut that are still there, for [`cloth::Cloth::follow`].

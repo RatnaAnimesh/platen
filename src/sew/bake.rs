@@ -1,12 +1,13 @@
 //! Turn a draped cloth into a mesh: folded hems and smooth normals.
 
 use super::cloth::{Cloth, Finish, Garment};
-use crate::mesh::{Material, Mesh, Panel, Vertex};
+use crate::mesh::{EDGE_MAX, Material, Mesh, Panel, Vertex};
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 
-/// `thickness` is how far an open edge of each piece turns in on itself, cm.
-pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32]) -> Mesh {
+/// `thickness` is how far an open edge of each piece turns in on itself, cm. With `numbers`, one for each
+/// point of the pattern, those are kept where the distance to the nearest hem would be.
+pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32], numbers: Option<&[f32]>) -> Mesh {
     let mut particle_normal = vec![Vec3::ZERO; c.pos.len()];
     for t in &c.tris {
         let p = t.map(|i| c.particle[i]);
@@ -25,7 +26,7 @@ pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32]) -> Mesh {
                 normal: particle_normal[c.particle[i]].normalize_or_zero(),
                 uv: c.uv[i],
                 ao: Vec2::ONE,
-                edge: c.edge[i],
+                edge: numbers.map_or(c.edge[i], |n| Vec2::new(n[i], EDGE_MAX)),
             });
         }
         let local = |i: usize| (base + i - cut.verts.start) as u32;

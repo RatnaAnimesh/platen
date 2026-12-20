@@ -6,20 +6,11 @@ mod rigid;
 
 use glam::Vec3;
 use platen::mesh::Mesh;
-use platen::sew::{bake, blocks, cloth::Cloth};
+use platen::sew::{bake, blocks, live};
 
 /// Cut, sew and drape one of the patterns that come with Platen, as finely as the spacing says.
 fn sewn(block: &str, spacing: f32) -> Mesh {
-    let d = blocks::start(block).expect("it is one of the patterns");
-    let mut g = d.cut();
-    let mut c = Cloth::sew(&mut g, spacing).expect("it can be cut");
-    d.hold(&mut c);
-    c.drape(&d.body);
-    c.smooth(2);
-    let (mean, worst) = c.strain();
-    println!("  {} particles, stretch {:.1}% mean, {:.0}% worst", c.pos.len(), mean * 100.0, worst * 100.0);
-    let hems: Vec<f32> = d.pieces.iter().map(|p| d.fabrics[p.fabric].hem()).collect();
-    occluded(bake::mesh(&g, &c, &hems), 22.0)
+    live::finish(&blocks::start(block).expect("it is one of the patterns").into(), spacing).expect("it can be cut")
 }
 
 fn occluded(mut m: Mesh, reach: f32) -> Mesh {
