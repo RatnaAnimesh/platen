@@ -8,7 +8,7 @@ Opinions count as much as bugs: “I could not find how to…” is exactly what
 
 ## Changing Platen
 
-Nobody works on `main` directly. What lands there reaches every installed copy within the hour.
+Nobody works on `main` directly. What lands there reaches every installed copy within minutes of being released.
 
 1. Get the latest: `git switch main`, then `git pull`.
 2. Start a branch named after the change: `git switch -c colour-wheel`.

@@ -141,7 +141,7 @@ Platen shows nearest RGB colours. If an ink has to match exactly, agree on a Pan
 
 ## Updates
 
-Platen looks for a new version when it opens and once an hour after that. It installs what it finds by itself, and
+Platen looks for a new version when it opens and every ten minutes after that. It installs what it finds by itself, and
 **Restart to update** appears at the top. Your work is saved as always, so you can press it at any moment, or ignore it: the
 next time you open Platen it is the new version. What changed is listed on the
 [releases page](https://github.com/RatnaAnimesh/platen/releases).
