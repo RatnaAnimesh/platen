@@ -50,7 +50,7 @@ Platen is one native program written in Rust, about 15 MB, with no browser insid
 | Memory with a project open | 160 MB |
 | Processor use when you are not touching it | none |
 
-Those are medians of 12 starts of the release build with the sample project. Measure your own computer with
+Those are medians of 12 starts of the release build, opening a T-shirt with one design on it. Measure your own computer with
 `platen --bench`. The very first start after installing takes longer, while the system prepares the graphics code.
 
 ## Install

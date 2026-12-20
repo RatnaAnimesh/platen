@@ -338,14 +338,14 @@ pub fn film_set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::Project;
+    use crate::products;
     use image::Rgba;
 
     fn setup(name: &str, img: &RgbaImage, width: f32) -> (Shelf, Item) {
         let dir = std::env::temp_dir().join(format!("platen-print-{name}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("art")).unwrap();
         img.save(dir.join("art/a.png")).unwrap();
-        let mut item = Project::blank("t").item().clone();
+        let mut item = Item::new(products::find("tee").unwrap());
         let mut l = item.place(
             "art/a.png",
             img.height() as f32 / img.width() as f32,

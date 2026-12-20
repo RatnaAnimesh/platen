@@ -403,9 +403,9 @@ impl App {
                 }
             }
             let more = item.lineup.len().saturating_sub(fits.max(3));
-            let text = if more > 0 { format!("+{more} more") } else { "Edit colours".into() };
-            let mut r = word(ui, &look, &text, FontId::proportional(14.5), false);
-            // This word moves along when a colour is added. Its panel must not, least of all while you drag in it.
+            let text = if more > 0 { format!("+{more} more") } else { "Colour wheel".into() };
+            let mut r = wheel::opener(ui, &look, item.color.rgb, &text);
+            // This moves along when a colour is added. Its panel must not, least of all while you drag in it.
             (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
             panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
         });

@@ -365,7 +365,8 @@ impl Project {
     }
 
     pub fn blank(name: &str) -> Self {
-        Self { name: name.into(), items: vec![Item::new(&products::PRODUCTS[0])], ..Self::sample() }
+        let hoodie = products::find("hoodie").expect("it is in the range");
+        Self { name: name.into(), items: vec![Item::new(hoodie)], ..Self::sample() }
     }
 
     pub fn item(&self) -> &Item {
