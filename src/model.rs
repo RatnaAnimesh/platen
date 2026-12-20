@@ -1,0 +1,710 @@
+//! Reads a 3D model somebody made or downloaded, and turns it into a clean solid to print on.
+//!
+//! The file comes from anywhere, and a panic would close the app, so nothing in it is trusted: every
+//! offset and count is checked before it is used.
+
+use crate::mesh::{EDGE_MAX, Material, Mesh, Panel, Vertex};
+use crate::shade;
+use glam::{DMat3, DVec3, Mat4, Quat, Vec2, Vec3};
+use serde::Deserialize;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::path::Path;
+
+/// Solids are kept this long on their longest side, about as long as a garment, so that light is
+/// baked into both alike. Their real size is decided later.
+pub const LONGEST: f32 = 75.0;
+/// More than a generator makes; beyond it the file is a mistake, or wants to fill the memory.
+const MOST: usize = 5_000_000;
+/// Finer than this shows no difference on screen, and makes everything slower.
+const PLENTY: usize = 100_000;
+/// Faces that meet at less than this are one smooth surface, as a cosine: 40°.
+pub const SMOOTH: f32 = 0.766;
+
+const DAMAGED: &str = "This file is damaged or not a 3D model";
+
+/// A surface as bare triangles, with shared corners.
+#[derive(Clone, Debug, Default)]
+pub struct Raw {
+    pub points: Vec<Vec3>,
+    pub tris: Vec<[u32; 3]>,
+}
+
+/// Whether Platen can read the file as a product.
+pub fn readable(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
+}
+
+/// The model in a .glb or .gltf file, with y up.
+pub fn read(path: &Path) -> Result<Raw, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&bytes, path.parent().unwrap_or(Path::new("")))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Gltf {
+    scene: Option<usize>,
+    #[serde(default)]
+    scenes: Vec<Scene>,
+    #[serde(default)]
+    nodes: Vec<Node>,
+    #[serde(default)]
+    meshes: Vec<Shape>,
+    #[serde(default)]
+    accessors: Vec<Accessor>,
+    #[serde(default)]
+    buffer_views: Vec<Slice>,
+    #[serde(default)]
+    buffers: Vec<Store>,
+    #[serde(default)]
+    extensions_required: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Scene {
+    #[serde(default)]
+    nodes: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    #[serde(default)]
+    children: Vec<usize>,
+    mesh: Option<usize>,
+    matrix: Option<[f32; 16]>,
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+    scale: Option<[f32; 3]>,
+}
+
+#[derive(Deserialize)]
+struct Shape {
+    primitives: Vec<Primitive>,
+}
+
+#[derive(Deserialize)]
+struct Primitive {
+    attributes: HashMap<String, usize>,
+    indices: Option<usize>,
+    #[serde(default = "triangles")]
+    mode: u32,
+}
+
+fn triangles() -> u32 {
+    4
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Accessor {
+    buffer_view: Option<usize>,
+    #[serde(default)]
+    byte_offset: usize,
+    component_type: u32,
+    #[serde(default)]
+    normalized: bool,
+    count: usize,
+    #[serde(rename = "type")]
+    kind: String,
+    sparse: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Slice {
+    buffer: usize,
+    #[serde(default)]
+    byte_offset: usize,
+    byte_length: usize,
+    byte_stride: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Store {
+    uri: Option<String>,
+}
+
+fn parse(bytes: &[u8], folder: &Path) -> Result<Raw, String> {
+    let (json, packed) = if bytes.starts_with(b"glTF") { chunks(bytes).ok_or(DAMAGED)? } else { (bytes, None) };
+    let g: Gltf = serde_json::from_slice(json).map_err(|_| DAMAGED)?;
+    if g.extensions_required.iter().any(|e| e.contains("draco") || e.contains("meshopt")) {
+        return Err("This model is compressed in a way Platen cannot read. Save it again without compression".into());
+    }
+    let mut stores = vec![];
+    for b in &g.buffers {
+        stores.push(match &b.uri {
+            None => packed.ok_or(DAMAGED)?.to_vec(),
+            Some(uri) => fetch(uri, folder)?,
+        });
+    }
+    let mut out = Raw::default();
+    let roots: Vec<usize> = match g.scenes.get(g.scene.unwrap_or(0)) {
+        Some(s) => s.nodes.clone(),
+        // No scene: everything that is not part of something else.
+        None => (0..g.nodes.len()).filter(|n| !g.nodes.iter().any(|o| o.children.contains(n))).collect(),
+    };
+    let mut seen = vec![false; g.nodes.len()];
+    let mut todo: Vec<(usize, Mat4)> = roots.into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
+    while let Some((n, parent)) = todo.pop() {
+        let node = g.nodes.get(n).ok_or(DAMAGED)?;
+        // Each node hangs in one place only; a file that says otherwise could go round for ever.
+        if std::mem::replace(&mut seen[n], true) {
+            continue;
+        }
+        let own = node.matrix.map_or_else(
+            || {
+                Mat4::from_scale_rotation_translation(
+                    node.scale.map_or(Vec3::ONE, Vec3::from),
+                    node.rotation.map_or(Quat::IDENTITY, |r| Quat::from_array(r).normalize()),
+                    node.translation.map_or(Vec3::ZERO, Vec3::from),
+                )
+            },
+            |m| Mat4::from_cols_array(&m),
+        );
+        let here = parent * own;
+        todo.extend(node.children.iter().map(|c| (*c, here)));
+        if let Some(m) = node.mesh {
+            for p in &g.meshes.get(m).ok_or(DAMAGED)?.primitives {
+                gather(&g, &stores, p, here, &mut out)?;
+            }
+        }
+    }
+    if out.tris.is_empty() {
+        return Err("There is no solid shape in this file".into());
+    }
+    Ok(out)
+}
+
+/// The two parts of a .glb: a description, and the numbers it describes.
+fn chunks(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let part = |from: usize, kind: &[u8; 4]| {
+        let head = bytes.get(from..from.checked_add(8)?)?;
+        let len = u32::from_le_bytes(head[..4].try_into().ok()?) as usize;
+        (&head[4..] == kind).then_some(())?;
+        bytes.get(from + 8..(from + 8).checked_add(len)?)
+    };
+    let json = part(12, b"JSON")?;
+    Some((json, part(20 + json.len(), b"BIN\0")))
+}
+
+/// What a .gltf keeps outside itself, or written out in letters inside itself.
+fn fetch(uri: &str, folder: &Path) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    if let Some(data) = uri.strip_prefix("data:") {
+        let (_, text) = data.split_once("base64,").ok_or(DAMAGED)?;
+        return base64::engine::general_purpose::STANDARD.decode(text).map_err(|_| DAMAGED.into());
+    }
+    let mut name = vec![];
+    let mut letters = uri.bytes();
+    while let Some(b) = letters.next() {
+        let hex = |b: Option<u8>| char::from(b.unwrap_or(0)).to_digit(16);
+        name.push(if b == b'%' {
+            let (a, b) = (hex(letters.next()).ok_or(DAMAGED)?, hex(letters.next()).ok_or(DAMAGED)?);
+            (a * 16 + b) as u8
+        } else {
+            b
+        });
+    }
+    let name = String::from_utf8(name).map_err(|_| DAMAGED)?;
+    let path = crate::project::art_path(folder, &name).ok_or("This model keeps its parts in another folder")?;
+    std::fs::read(&path).map_err(|e| format!("This model needs {name} beside it: {e}"))
+}
+
+/// Add one piece of a model to the rest.
+fn gather(g: &Gltf, stores: &[Vec<u8>], p: &Primitive, place: Mat4, out: &mut Raw) -> Result<(), String> {
+    if !(4..=6).contains(&p.mode) {
+        return Ok(()); // loose points and lines have no surface
+    }
+    let Some(position) = p.attributes.get("POSITION") else { return Ok(()) };
+    let first = out.points.len() as u32;
+    let points = numbers(g, stores, *position, "VEC3")?;
+    let count = points.len() as u32 / 3;
+    out.points.extend(
+        points.chunks_exact(3).map(|p| place.transform_point3(Vec3::from_array([0, 1, 2].map(|i| p[i] as f32)))),
+    );
+    let order: Vec<u32> = match p.indices {
+        Some(i) => numbers(g, stores, i, "SCALAR")?.into_iter().map(|v| v as u32).collect(),
+        None => (0..count).collect(),
+    };
+    if order.iter().any(|i| *i >= count) {
+        return Err(DAMAGED.into());
+    }
+    let mirrored = place.determinant() < 0.0;
+    let mut add = |a: u32, b: u32, c: u32| {
+        let t = if mirrored { [a, c, b] } else { [a, b, c] };
+        out.tris.push(t.map(|i| first + i));
+    };
+    match p.mode {
+        4 => order.chunks_exact(3).for_each(|t| add(t[0], t[1], t[2])),
+        5 => order
+            .windows(3)
+            .enumerate()
+            .for_each(|(n, t)| if n % 2 == 0 { add(t[0], t[1], t[2]) } else { add(t[1], t[0], t[2]) }),
+        _ => order.get(1..).unwrap_or_default().windows(2).for_each(|t| add(order[0], t[0], t[1])),
+    }
+    if out.tris.len() > MOST || out.points.len() > MOST * 3 {
+        return Err("This model is too detailed. Save it again with fewer triangles: 100,000 is plenty".into());
+    }
+    Ok(())
+}
+
+/// Every number an accessor covers, in order. Indices fit in an f64 exactly, so it serves for both.
+fn numbers(g: &Gltf, stores: &[Vec<u8>], accessor: usize, kind: &str) -> Result<Vec<f64>, String> {
+    let a = g.accessors.get(accessor).ok_or(DAMAGED)?;
+    if a.sparse.is_some() {
+        return Err("This model is stored in a way Platen cannot read. Open it in Blender and export it again".into());
+    }
+    let width = match a.component_type {
+        5120 | 5121 => 1,
+        5122 | 5123 => 2,
+        5125 | 5126 => 4,
+        _ => return Err(DAMAGED.into()),
+    };
+    if a.kind != kind {
+        return Err(DAMAGED.into());
+    }
+    let each = if kind == "VEC3" { 3 } else { 1 };
+    let found = || {
+        let view = g.buffer_views.get(a.buffer_view?)?;
+        let data = stores.get(view.buffer)?.get(view.byte_offset..view.byte_offset.checked_add(view.byte_length)?)?;
+        let data = data.get(a.byte_offset..)?;
+        let stride = view.byte_stride.unwrap_or(width * each).max(width * each);
+        // The count is only a claim, so hold it against what is there before reserving memory.
+        let need = a.count.checked_sub(1)?.checked_mul(stride)?.checked_add(width * each)?;
+        (need <= data.len()).then_some((data, stride))
+    };
+    let (data, stride) = found().ok_or(DAMAGED)?;
+    let mut out = Vec::with_capacity(a.count * each);
+    for n in 0..a.count {
+        for b in data[n * stride..][..width * each].chunks_exact(width) {
+            let (v, full) = match a.component_type {
+                5120 => (f64::from(b[0] as i8), 127.0),
+                5121 => (f64::from(b[0]), 255.0),
+                5122 => (f64::from(i16::from_le_bytes([b[0], b[1]])), 32767.0),
+                5123 => (f64::from(u16::from_le_bytes([b[0], b[1]])), 65535.0),
+                5125 => (f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])), 1.0),
+                _ => (f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])), 1.0),
+            };
+            out.push(if a.normalized { (v / full).max(-1.0) } else { v });
+        }
+    }
+    Ok(out)
+}
+
+/// A clean, shaded solid, [`LONGEST`] on its longest side with its middle at the origin. With it comes
+/// the length of that side in the file, in metres if whoever made the file kept to the standard.
+pub fn solid(raw: Raw) -> Result<(Mesh, f32), String> {
+    let (lo, hi) = raw
+        .tris
+        .iter()
+        .flatten()
+        .map(|i| raw.points[*i as usize])
+        .fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+    let longest = (hi - lo).max_element();
+    if !(longest.is_finite() && longest > 0.0 && raw.points.iter().all(|p| p.is_finite())) {
+        return Err(DAMAGED.into());
+    }
+    let mut raw = raw;
+    raw.points.iter_mut().for_each(|p| *p = (*p - (lo + hi) / 2.0) / longest * LONGEST);
+    // Files split corners where colours or shading change. Join them again, then thin out crowded ones.
+    let mut raw = join(&raw, LONGEST / 1e5);
+    thin(&mut raw, PLENTY);
+    // What is in too many loose pieces to thin out that way is put on a coarser and coarser grid instead.
+    let mut cells = 320.0;
+    while raw.tris.len() > PLENTY * 2 {
+        raw = join(&raw, LONGEST / cells);
+        cells *= 0.8;
+    }
+    if raw.tris.is_empty() {
+        return Err("There is no solid shape in this file".into());
+    }
+    let corner = |i: u32| raw.points[i as usize];
+    let volume: f32 = raw.tris.iter().map(|t| corner(t[0]).dot(corner(t[1]).cross(corner(t[2])))).sum();
+    if volume < 0.0 {
+        raw.tris.iter_mut().for_each(|t| t.swap(1, 2)); // inside out
+    }
+    divide(&mut raw, LONGEST / 40.0);
+    let mut mesh = smooth(&raw);
+    shade::occlude(&mut mesh, 22.0);
+    Ok((mesh, longest))
+}
+
+/// Take away the edges that matter least to the shape, one by one, until `keep` triangles are left
+/// (Garland and Heckbert, 1997). An edge stays if without it the surface would fold over.
+fn thin(raw: &mut Raw, keep: usize) {
+    const GONE: u32 = u32::MAX;
+    let mut left = raw.tris.len();
+    if left <= keep {
+        return;
+    }
+    let (points, tris) = (&mut raw.points, &mut raw.tris);
+    let cross = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p);
+
+    // How far from the planes a corner was on it would be at x, squared and added up: x·Ax + 2b·x + c.
+    type Planes = (DMat3, DVec3, f64);
+    let add = |to: &mut Planes, q: Planes| *to = (to.0 + q.0, to.1 + q.1, to.2 + q.2);
+    let plane = |n: Vec3, p: Vec3, weight: f32| -> Planes {
+        let (n, w) = (n.as_dvec3(), f64::from(weight));
+        let d = -n.dot(p.as_dvec3());
+        (DMat3::from_cols(n * n.x, n * n.y, n * n.z) * w, n * d * w, d * d * w)
+    };
+    let mut planes = vec![(DMat3::ZERO, DVec3::ZERO, 0.0); points.len()];
+    let mut around: Vec<Vec<u32>> = vec![vec![]; points.len()];
+    let mut edges: HashMap<(u32, u32), (u32, Vec3)> = HashMap::new();
+    for (n, t) in tris.iter().enumerate() {
+        let c = cross(t.map(|i| points[i as usize]));
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            around[a as usize].push(n as u32);
+            add(&mut planes[a as usize], plane(c.normalize_or_zero(), points[a as usize], c.length()));
+            edges.entry((a.min(b), a.max(b))).or_insert((0, c)).0 += 1;
+        }
+    }
+    // The rim of an open sheet has to hold its place, too.
+    for ((a, b), _) in edges.iter().filter(|e| e.1.0 == 1) {
+        let (p, q) = (points[*a as usize], points[*b as usize]);
+        let wall = plane((q - p).cross(edges[&(*a, *b)].1).normalize_or_zero(), p, p.distance_squared(q) * 10.0);
+        [a, b].into_iter().for_each(|i| add(&mut planes[*i as usize], wall));
+    }
+
+    // What it costs to make one corner of two, and where it goes then.
+    let judge = |points: &[Vec3], planes: &[Planes], a: u32, b: u32| -> (f32, Vec3) {
+        let (p, q) = (points[a as usize].as_dvec3(), points[b as usize].as_dvec3());
+        let mut sum = planes[a as usize];
+        add(&mut sum, planes[b as usize]);
+        let cost = |x: DVec3| x.dot(sum.0 * x) + 2.0 * sum.1.dot(x) + sum.2;
+        let middle = (p + q) / 2.0;
+        // The best place there is, pulled a little to the middle: in a flat part the planes leave it open.
+        let pull = (sum.0.x_axis.x + sum.0.y_axis.y + sum.0.z_axis.z) * 1e-3 + 1e-12;
+        let best = middle - (sum.0 + DMat3::IDENTITY * pull).inverse() * (sum.0 * middle + sum.1);
+        let near = best.is_finite() && best.distance(middle) < p.distance(q);
+        let to = [p, q].into_iter().chain(near.then_some(best));
+        let to = to.fold(middle, |a, b| if cost(b) < cost(a) { b } else { a });
+        // Where nothing else decides, short ones go first.
+        ((cost(to).max(0.0) + p.distance_squared(q) * 1e-6) as f32, to.as_vec3())
+    };
+    // The cost, whose bits sort as it does; the edge; and how often its ends had changed by then.
+    let mut changed = vec![0_u32; points.len()];
+    let mut next: BinaryHeap<Reverse<(u32, [u32; 2], [u32; 2])>> =
+        edges.keys().map(|(a, b)| Reverse((judge(points, &planes, *a, *b).0.to_bits(), [*a, *b], [0, 0]))).collect();
+    drop(edges);
+    while left > keep {
+        let Some(Reverse((_, [a, b], then))) = next.pop() else { break };
+        let crowd = around[a as usize].len() + around[b as usize].len();
+        if then != [a, b].map(|i| changed[i as usize]) || crowd > 200 {
+            continue;
+        }
+        let (_, to) = judge(points, &planes, a, b);
+        let of = |i: u32| around[i as usize].iter().copied();
+        let (both, rest): (Vec<u32>, Vec<u32>) =
+            of(a).chain(of(b)).partition(|t| [a, b].iter().all(|i| tris[*t as usize].contains(i)));
+        let beside =
+            |i: u32| of(i).flat_map(|t| tris[t as usize]).filter(|o| *o != a && *o != b).collect::<BTreeSet<_>>();
+        // `both` has each of them twice. Only the corners across from the edge may be next to both its
+        // ends, or a thin part would pinch shut.
+        let pinches = both.len() > 4 || beside(a).intersection(&beside(b)).count() * 2 != both.len();
+        let folds = rest.iter().any(|t| {
+            let t = tris[*t as usize];
+            let old = cross(t.map(|i| points[i as usize]));
+            let new = cross(t.map(|i| if i == a || i == b { to } else { points[i as usize] }));
+            new.dot(old) <= old.length() * new.length() * 0.3
+        });
+        if pinches || folds {
+            continue;
+        }
+        left -= both.len() / 2;
+        both.iter().for_each(|t| tris[*t as usize] = [GONE; 3]);
+        let mut near = BTreeSet::new();
+        for t in &rest {
+            let t = &mut tris[*t as usize];
+            *t = t.map(|i| if i == b { a } else { i });
+            near.extend(t.iter().copied().filter(|i| *i != a));
+        }
+        points[a as usize] = to;
+        let other = planes[b as usize];
+        add(&mut planes[a as usize], other);
+        (around[a as usize], around[b as usize]) = (rest, vec![]);
+        [a, b].into_iter().for_each(|i| changed[i as usize] += 1);
+        for i in near {
+            around[i as usize].retain(|t| tris[*t as usize][0] != GONE);
+            let ends = [a, i].map(|i| changed[i as usize]);
+            next.push(Reverse((judge(points, &planes, a, i).0.to_bits(), [a, i], ends)));
+        }
+    }
+    tris.retain(|t| t[0] != GONE);
+}
+
+/// Put everything within the same small cube on one point, and drop what is left without a surface.
+fn join(raw: &Raw, cube: f32) -> Raw {
+    let mut spots: HashMap<[i32; 3], u32> = HashMap::new();
+    let mut sums: Vec<(Vec3, f32)> = vec![];
+    let moved: Vec<u32> = raw
+        .points
+        .iter()
+        .map(|p| {
+            let n = *spots.entry((*p / cube).round().as_ivec3().to_array()).or_insert_with(|| {
+                sums.push((Vec3::ZERO, 0.0));
+                sums.len() as u32 - 1
+            });
+            let s = &mut sums[n as usize];
+            *s = (s.0 + *p, s.1 + 1.0);
+            n
+        })
+        .collect();
+    let points: Vec<Vec3> = sums.into_iter().map(|(p, n)| p / n).collect();
+    let mut known = std::collections::HashSet::new();
+    let tris = raw
+        .tris
+        .iter()
+        .map(|t| t.map(|i| moved[i as usize]))
+        .filter(|&[a, b, c]| {
+            let first = [a, b, c].iter().position(|i| *i == a.min(b).min(c)).unwrap_or(0);
+            let turned = [[a, b, c], [b, c, a], [c, a, b]][first];
+            let [p, q, r] = [a, b, c].map(|i| points[i as usize]);
+            (q - p).cross(r - p).length_squared() > 1e-12 && known.insert(turned)
+        })
+        .collect();
+    Raw { points, tris }
+}
+
+/// Cut long triangles up, so that shade can change across a face that was drawn as one.
+fn divide(raw: &mut Raw, most: f32) {
+    while raw.tris.len() < PLENTY / 3 {
+        let before = raw.tris.len();
+        let mut halves: HashMap<(u32, u32), u32> = HashMap::new();
+        let points = &mut raw.points;
+        // Both triangles along an edge see the same length, so both cut it, and at the same point.
+        let mut half = |a: u32, b: u32| {
+            let (p, q) = (points[a as usize], points[b as usize]);
+            (p.distance(q) > most).then(|| {
+                *halves.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    points.push((p + q) / 2.0);
+                    points.len() as u32 - 1
+                })
+            })
+        };
+        let mut tris = Vec::with_capacity(before * 2);
+        for &[a, b, c] in &raw.tris {
+            match [half(a, b), half(b, c), half(c, a)] {
+                [None, None, None] => tris.push([a, b, c]),
+                [Some(x), Some(y), Some(z)] => tris.extend([[a, x, z], [x, b, y], [z, y, c], [x, y, z]]),
+                // Turn it until the first edge is cut, and with two cuts, until the third is the whole one.
+                [x, y, z] => {
+                    let (a, b, c, x, y) = match (x, y, z) {
+                        (Some(x), y, None) => (a, b, c, x, y),
+                        (None, Some(y), z) => (b, c, a, y, z),
+                        (x, _, Some(z)) => (c, a, b, z, x),
+                        _ => unreachable!("all three or none were cut"),
+                    };
+                    match y {
+                        None => tris.extend([[a, x, c], [x, b, c]]),
+                        Some(y) => tris.extend([[a, x, c], [x, y, c], [x, b, y]]),
+                    }
+                }
+            }
+        }
+        raw.tris = tris;
+        if raw.tris.len() == before {
+            break;
+        }
+    }
+}
+
+/// Corners with normals: shared across a smooth surface, separate at a sharp edge.
+fn smooth(raw: &Raw) -> Mesh {
+    let face = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| raw.points[i as usize]);
+        (b - a).cross(c - a)
+    };
+    let mut around: Vec<Vec<u32>> = vec![vec![]; raw.points.len()];
+    for (n, t) in raw.tris.iter().enumerate() {
+        t.iter().for_each(|i| around[*i as usize].push(n as u32));
+    }
+    let faces: Vec<Vec3> = raw.tris.iter().map(face).collect();
+    let units: Vec<Vec3> = faces.iter().map(|f| f.normalize_or_zero()).collect();
+    let mut known: HashMap<(u32, [i16; 3]), u32> = HashMap::new();
+    let mut m = Mesh::default();
+    for (n, t) in raw.tris.iter().enumerate() {
+        for &i in t {
+            let near = &around[i as usize];
+            // Thousands of slivers meeting in one point would take for ever, and are flat anyway.
+            let sum = if near.len() > 500 {
+                units[n]
+            } else {
+                near.iter().filter(|o| units[**o as usize].dot(units[n]) > SMOOTH).map(|o| faces[*o as usize]).sum()
+            };
+            let normal = sum.normalize_or(units[n]);
+            let key = (i, (normal * 1000.0).to_array().map(|v| v as i16));
+            m.indices.push(*known.entry(key).or_insert_with(|| {
+                m.vertices.push(Vertex {
+                    pos: raw.points[i as usize],
+                    normal,
+                    uv: Vec2::ZERO,
+                    ao: Vec2::ONE,
+                    edge: Vec2::splat(EDGE_MAX),
+                });
+                m.vertices.len() as u32 - 1
+            }));
+        }
+    }
+    m.panels.push(Panel {
+        name: "solid",
+        material: Material::Ceramic,
+        indices: 0..m.indices.len() as u32,
+        uv_min: Vec2::ZERO,
+        uv_max: Vec2::ZERO,
+        flat: Vec2::ZERO,
+    });
+    m
+}
+
+/// Models to try things on, made here so that no file of anybody else's is needed.
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A model as a .glb file, with one node that `place`s it.
+    pub fn glb(raw: &Raw, place: Mat4) -> Vec<u8> {
+        let mut bin: Vec<u8> = raw.tris.iter().flatten().flat_map(|i| i.to_le_bytes()).collect();
+        let at = bin.len();
+        bin.extend(raw.points.iter().flat_map(|p| p.to_array()).flat_map(f32::to_le_bytes));
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [1] }],
+            "nodes": [{ "mesh": 0 }, { "children": [0], "matrix": place.to_cols_array() }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 1 }, "indices": 0 }] }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5125, "count": raw.tris.len() * 3, "type": "SCALAR" },
+                { "bufferView": 1, "componentType": 5126, "count": raw.points.len(), "type": "VEC3" },
+            ],
+            "bufferViews": [
+                { "buffer": 0, "byteLength": at },
+                { "buffer": 0, "byteOffset": at, "byteLength": bin.len() - at },
+            ],
+            "buffers": [{ "byteLength": bin.len() }],
+        });
+        let mut json = json.to_string().into_bytes();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut out = b"glTF\x02\0\0\0".to_vec();
+        out.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
+        for (kind, part) in [(b"JSON", &json), (b"BIN\0", &bin)] {
+            out.extend((part.len() as u32).to_le_bytes());
+            out.extend(kind);
+            out.extend(part);
+        }
+        out
+    }
+
+    /// A closed tube around the y axis, through (radius, height) at each step from the bottom up.
+    pub fn lathe(line: &[(f32, f32)], sides: u32) -> Raw {
+        let mut r = Raw::default();
+        for (radius, y) in line {
+            for s in 0..sides {
+                let a = s as f32 / sides as f32 * std::f32::consts::TAU;
+                r.points.push(Vec3::new(a.sin() * radius, *y, a.cos() * radius));
+            }
+        }
+        for ring in 0..line.len() as u32 - 1 {
+            for s in 0..sides {
+                let (a, b) = (ring * sides + s, ring * sides + (s + 1) % sides);
+                r.tris.extend([[a, b, b + sides], [a, b + sides, a + sides]]);
+            }
+        }
+        for (y, ring) in [(line[0].1, 0), (line[line.len() - 1].1, line.len() as u32 - 1)] {
+            let middle = r.points.len() as u32;
+            r.points.push(Vec3::new(0.0, y, 0.0));
+            for s in 0..sides {
+                let (a, b) = (ring * sides + s, ring * sides + (s + 1) % sides);
+                r.tris.push(if ring == 0 { [middle, b, a] } else { [middle, a, b] });
+            }
+        }
+        r
+    }
+
+    /// A bottle 24 cm tall and 7 cm across, in metres.
+    pub fn bottle() -> Raw {
+        lathe(&[(0.035, 0.0), (0.035, 0.18), (0.015, 0.21), (0.015, 0.24)], 96)
+    }
+
+    /// A solid block: width, height and depth.
+    pub fn block(size: Vec3) -> Raw {
+        let points = (0..8).map(|i| (Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32) - 0.5) * size);
+        let quads = [[4, 5, 7, 6], [1, 0, 2, 3], [5, 1, 3, 7], [0, 4, 6, 2], [6, 7, 3, 2], [0, 1, 5, 4]];
+        let tris = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+        Raw { points: points.collect(), tris }
+    }
+
+    fn area(m: &Mesh) -> f32 {
+        let p = |i: u32| m.vertices[i as usize].pos;
+        m.indices.chunks_exact(3).map(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() / 2.0).sum()
+    }
+
+    #[test]
+    fn a_model_comes_in_whole_and_the_right_way_out() {
+        // A mirrored placement turns every face over, and the reader must turn it back.
+        for place in [Mat4::IDENTITY, Mat4::from_scale(Vec3::new(-2.0, 2.0, 2.0)), Mat4::from_translation(Vec3::ONE)] {
+            let raw = parse(&glb(&block(Vec3::new(0.1, 0.2, 0.05)), place), Path::new("")).unwrap();
+            let (m, longest) = solid(raw).unwrap();
+            assert!((longest - 0.2 * place.y_axis.y).abs() < 1e-6);
+            let (lo, hi) = m.bounds();
+            assert!((hi - lo).abs_diff_eq(Vec3::new(37.5, 75.0, 18.75), 1e-3) && (lo + hi).length() < 1e-3);
+            assert!((area(&m) / (2.0 * (37.5 * 75.0 + 37.5 * 18.75 + 75.0 * 18.75)) - 1.0).abs() < 1e-4);
+            for v in &m.vertices {
+                assert!(v.normal.dot(v.pos) > 0.0, "a face of the block looks inwards");
+                assert!(v.normal.abs().max_element() > 0.999, "its edges are sharp");
+            }
+        }
+    }
+
+    #[test]
+    fn inside_out_and_crowded_models_are_put_right() {
+        let mut raw = lathe(&[(1.0, 0.0), (1.0, 2.0)], 24);
+        raw.tris.iter_mut().for_each(|t| t.swap(0, 1));
+        let (m, _) = solid(raw).unwrap();
+        assert!(m.vertices.iter().all(|v| v.normal.dot(v.pos) > 0.0));
+
+        let line: Vec<(f32, f32)> = (0..500).map(|i| (1.0, i as f32 * 0.01)).collect();
+        let raw = lathe(&line, 400);
+        assert!(raw.tris.len() > 390_000);
+        let (m, _) = solid(raw).unwrap();
+        assert!((10_000..=PLENTY * 3).contains(&m.indices.len()), "{}", m.indices.len());
+        let want = std::f32::consts::TAU * 15.0 * (75.0 + 15.0);
+        assert!((area(&m) / want - 1.0).abs() < 0.01, "{} of {want}", area(&m));
+    }
+
+    #[test]
+    fn no_damage_gets_past_the_reader() {
+        let good = glb(&bottle(), Mat4::IDENTITY);
+        assert_eq!(parse(&good, Path::new("")).unwrap().tris.len(), bottle().tris.len());
+        for cut in (0..good.len()).step_by(37) {
+            assert!(parse(&good[..cut], Path::new("")).is_err(), "accepted a file cut at {cut}");
+        }
+        // Any byte may be anything: it may read as another model, but must not bring the app down.
+        let mut dice = 1_u32;
+        for _ in 0..3000 {
+            let mut bad = good.clone();
+            for _ in 0..4 {
+                dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let json = 1200.min(good.len());
+                bad[dice as usize % json] = (dice >> 24) as u8;
+            }
+            let _ = parse(&bad, Path::new(""));
+        }
+        let mut nan = bottle();
+        nan.points[3].x = f32::NAN;
+        assert!(solid(nan).is_err());
+        assert!(solid(Raw { points: vec![Vec3::ONE; 3], tris: vec![[0, 1, 2]] }).is_err());
+    }
+
+    #[test]
+    fn says_why_it_cannot_read_a_file() {
+        let said = |json: &str| parse(json.as_bytes(), Path::new("/nowhere")).unwrap_err();
+        assert!(said(r#"{"extensionsRequired":["KHR_draco_mesh_compression"]}"#).contains("compressed"));
+        assert!(said(r#"{"buffers":[{"uri":"../../secret.bin"}]}"#).contains("another folder"));
+        assert!(said(r#"{"buffers":[{"uri":"My%20model.bin"}]}"#).contains("My model.bin beside it"));
+        assert!(said("{}").contains("no solid shape"));
+        assert_eq!(said("solid ascii stl"), DAMAGED);
+    }
+}

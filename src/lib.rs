@@ -2,6 +2,7 @@ pub mod art;
 pub mod export;
 pub mod link;
 pub mod mesh;
+pub mod model;
 pub mod pdf;
 pub mod prep;
 pub mod print;
