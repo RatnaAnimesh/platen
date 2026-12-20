@@ -55,6 +55,11 @@ pub fn root() -> PathBuf {
     std::env::var_os("PLATEN_HOME").map(PathBuf::from).unwrap_or_else(|| home().unwrap_or_default().join("Platen"))
 }
 
+/// Programs by others that somebody asked Platen to fetch.
+pub fn tools() -> PathBuf {
+    root().join("tools")
+}
+
 impl Settings {
     /// Preferences are not worth failing over: anything unreadable means the defaults.
     pub fn load() -> Self {

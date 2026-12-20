@@ -5,6 +5,7 @@ use platen::own::{self, HEIGHTS, SIDES, STRETCHED, Side, Surface, Up};
 use platen::products::Method;
 use platen::project::{Dye, Item, Project, free_name};
 use platen::render::Renderer;
+use platen::sculta::{self, Sculta};
 use platen::shelf::Shelf;
 use platen::study::{self, Level};
 use platen::{link, model, print, products};
@@ -27,6 +28,9 @@ Platen: design merch, see it on real cloth, send it to print.
        [--width CM | --depth CM]           measure another side instead
        [--name NAME] [--side Front,Back] [--area WxH] [--art FILE]
        [--up x|y|z|-x|-y|-z] [--surface glossy|satin|matte|fabric] [--sizes S=18,L=24]
+  platen add RECIPE.sculta PROJECT         the same from a recipe, which says itself how large it is
+  platen sculta [WISH]                     get Sculta, the free program that builds recipes, and print what to
+                                           ask an AI for a recipe for, say, \"a steel bottle, 24 cm tall\"
   platen --version
 ";
 
@@ -84,6 +88,7 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
         "psd" => psd(rest),
         "products" => list(),
         "add" => add(rest),
+        "sculta" => recipes(rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(0)
@@ -240,12 +245,36 @@ fn centimetres(flag: &str, said: &str, (least, most): (f32, f32)) -> Result<f32,
     cm.ok_or_else(|| format!("--{flag} takes centimetres from {least} to {most}, not {said}"))
 }
 
+fn recipes(args: &[String]) -> Result<i32, String> {
+    let wish = Args::parse(args, &[], &[])?.free.join(" ");
+    let tools = crate::app::home::tools();
+    let sculta = Sculta::find(&tools).map_or_else(
+        || {
+            eprintln!("Getting Sculta from {}", sculta::SITE);
+            Sculta::get(&tools)
+        },
+        Ok,
+    )?;
+    if wish.trim().is_empty() {
+        println!("Sculta is in {}", tools.display());
+    } else {
+        print!("{}", sculta.ask(&wish)?);
+    }
+    Ok(0)
+}
+
 fn add(args: &[String]) -> Result<i32, String> {
     const SIDE: [&str; 3] = ["width", "height", "depth"];
     let others = ["name", "side", "area", "art", "up", "surface", "sizes"];
     let a = Args::parse(args, &[&SIDE[..], &others].concat(), &[])?;
     let (from, dir) = (Path::new(a.take(0, "MODEL.glb")?), project_dir(a.take(1, "PROJECT")?));
-    if !model::readable(from) {
+    let missing = "Recipes need Sculta, a free program by others. To get it: platen sculta";
+    let recipe = sculta::readable(from).then(|| {
+        let text = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()));
+        Ok::<_, String>((text?, Sculta::find(&crate::app::home::tools()).ok_or(missing)?))
+    });
+    let recipe = recipe.transpose()?;
+    if recipe.is_none() && !model::readable(from) {
         return Err("The model must be a .glb or .gltf file. Most 3D programs and generators can save one".into());
     }
     // Everything is understood before anything is written.
@@ -278,8 +307,9 @@ fn add(args: &[String]) -> Result<i32, String> {
         .map(|(n, cm)| Ok((n, cm?)))
         .collect::<Result<_, String>>()?;
     let real = match (&given[..], sizes.first()) {
-        ([one], None) => *one,
-        ([], Some(s)) => (1, s.1),
+        ([one], None) => Some(*one),
+        ([], Some(s)) => Some((1, s.1)),
+        ([], None) if recipe.is_some() => None,
         ([], None) => {
             let (lo, hi) = model::read(from)?.bounds();
             let [w, h, d] = ((hi - lo) * 100.0).to_array();
@@ -306,7 +336,12 @@ fn add(args: &[String]) -> Result<i32, String> {
     });
     let art = art.transpose()?;
     let mut shelf = Shelf::new(&dir);
-    let mut item = Item::own(own::import(&dir, from)?);
+    let mut item = Item::own(match &recipe {
+        Some((text, sculta)) => {
+            own::build(&dir, &from.file_stem().unwrap_or_default().to_string_lossy(), text, sculta)?
+        }
+        None => own::import(&dir, from)?,
+    });
     let mut lost = vec![];
     item.alter(|o| {
         if let Some(name) = a.value("name") {
@@ -316,7 +351,9 @@ fn add(args: &[String]) -> Result<i32, String> {
         if let Some(up) = up {
             o.stand(up);
         }
-        o.grow(real.1 / o.measures()[real.0]);
+        if let Some((side, cm)) = real {
+            o.grow(cm / o.measures()[side]);
+        }
         if !sizes.is_empty() {
             o.sizes = std::mem::take(&mut sizes);
         }
