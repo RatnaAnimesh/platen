@@ -22,6 +22,35 @@ fn borrow_console() {
     unsafe { AttachConsole(u32::MAX) };
 }
 
+/// Quit closes the window, as its red button does. Otherwise a Mac ends the program on the spot, and nobody is asked
+/// about unsaved work in an editor.
+// shortcut: Quit in the Dock's menu still ends it at once; answer applicationShouldTerminate when winit lets one.
+#[cfg(target_os = "macos")]
+fn quit_by_closing() {
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{class, msg_send, sel};
+    // SAFETY: on the main thread, with the menu winit made; every object is looked at before it is used.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let mut menu: *mut AnyObject = msg_send![app, mainMenu];
+        for _ in 0..2 {
+            let n: isize = if menu.is_null() { 0 } else { msg_send![menu, numberOfItems] };
+            let mut within = std::ptr::null_mut();
+            for i in 0..n {
+                let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+                let action: Option<Sel> = msg_send![item, action];
+                if action == Some(sel!(terminate:)) {
+                    let () = msg_send![item, setAction: sel!(performClose:)];
+                }
+                if i == 0 {
+                    within = msg_send![item, submenu];
+                }
+            }
+            menu = within;
+        }
+    }
+}
+
 fn main() {
     let begun = Instant::now();
     #[cfg(windows)]
@@ -65,5 +94,14 @@ fn window(path: Option<PathBuf>, bench: Option<Instant>) -> Result<(), String> {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
         setup.device_descriptor = Arc::new(platen::render::device_descriptor);
     }
-    eframe::run_native("platen", options, Box::new(|cc| Ok(Box::new(App::new(cc, start))))).map_err(|e| e.to_string())
+    eframe::run_native(
+        "platen",
+        options,
+        Box::new(|cc| {
+            #[cfg(target_os = "macos")]
+            quit_by_closing();
+            Ok(Box::new(App::new(cc, start)))
+        }),
+    )
+    .map_err(|e| e.to_string())
 }

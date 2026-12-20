@@ -446,7 +446,9 @@ impl App {
     /// Whether the export has to wait for the tailor. It starts by itself when everything is sewn.
     pub fn wait_for_tailor(&mut self) -> bool {
         self.catch_up();
-        let open = |i: &Item| i.own.as_ref().is_some_and(|o| o.stale()) && i.layers.iter().any(|l| !l.hidden);
+        let open = |i: &Item| {
+            i.own.as_ref().is_some_and(Own::stale) && (self.want.patterns || i.layers.iter().any(|l| !l.hidden))
+        };
         let wait = self.project.items.iter().any(open) && self.table.hopeless.is_none() && !self.table.export;
         if wait {
             self.table.export = true;

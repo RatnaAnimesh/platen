@@ -1218,6 +1218,13 @@ pub mod tests {
         assert_eq!(loaded, p);
         assert_eq!(loaded.item().product().mesh().panels.len(), new.design.as_ref().unwrap().pieces.len());
 
+        // With no artwork yet, its pattern can be exported all the same, and the model is as large as the garment.
+        let files = crate::export::pattern(loaded.item(), &dir.join("out")).unwrap();
+        let glb = files.iter().find(|f| model::readable(f)).unwrap();
+        let (_, longest) = model::solid(model::read(glb).unwrap()).unwrap();
+        let (lo, hi) = loaded.item().product().mesh().bounds();
+        assert!((longest * 100.0 - (hi - lo).max_element()).abs() < 0.1, "{longest} m");
+
         // One step back is the colour, not the sewing.
         history.undo(&mut p);
         assert_eq!(p.item().own.as_ref().unwrap().design.as_ref().unwrap().fabrics[1].rgb, None);

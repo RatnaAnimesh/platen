@@ -94,8 +94,9 @@ impl App {
         let at = Rect::from_min_max(full.min + vec2(left, 9.0), pos2(room.center().x - 120.0, full.min.y + 46.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut name = self.project.name.clone();
-            if name.chars().count() > 26 {
-                name = name.chars().take(25).collect::<String>() + "…";
+            let most = if full.width() < 1200.0 { 9 } else { 26 };
+            if name.chars().count() > most {
+                name = name.chars().take(most - 1).collect::<String>() + "…";
             }
             let r = word(ui, &look, &name, strong(17.0), true).on_hover_text("Projects");
             panel(&r, RectAlign::BOTTOM_START, 270.0, |ui| self.projects(ui));
@@ -112,7 +113,8 @@ impl App {
             }
         });
 
-        let at = Rect::from_min_size(pos2(room.center().x - 132.0, full.min.y + 11.0), vec2(560.0, 34.0));
+        let left = if full.width() < 1200.0 { 142.0 } else { 132.0 };
+        let at = Rect::from_min_size(pos2(room.center().x - left, full.min.y + 11.0), vec2(560.0, 34.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut v = self.view;
             let mut product = vec![(View::Worn, "3D"), (View::Flat, "Flat"), (View::Colours, "Colours")];
@@ -162,8 +164,11 @@ impl App {
                 wheel::wheel(ui, &look.on_tag(), &mut self.project.backdrop);
                 wheel::code(ui, &mut self.project.backdrop);
             });
-            let say = word(ui, &look, "Feedback", FontId::proportional(14.5), false);
-            panel(&say, RectAlign::BOTTOM_END, 300.0, |ui| self.feedback_panel(ui));
+            // In a small window there is no room for both, and an update may be the answer.
+            if self.newer.is_none() || full.width() >= 1200.0 {
+                let say = word(ui, &look, "Feedback", FontId::proportional(14.5), false);
+                panel(&say, RectAlign::BOTTOM_END, 300.0, |ui| self.feedback_panel(ui));
+            }
             if let Some((version, place)) = self.newer.clone() {
                 let r = word(ui, &look, "Restart to update", strong(14.5), true);
                 let about = format!("Platen {version} is installed. It starts now, or the next time you open Platen.");

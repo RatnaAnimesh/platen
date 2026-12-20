@@ -614,6 +614,25 @@ fn an_update_that_was_installed_offers_to_restart() {
     assert!(d.ui.query_by_label("Restart to update").is_none());
     d.ui.state().post.send(Msg::Updated("9.0.0".into(), d.dir.join("no such program")));
     d.until("it is offered", |a| a.newer.is_some());
+    // With every tab there is, in the smallest window, nothing at the top covers anything else.
+    d.press("Change its pattern…");
+    d.until("the table is laid", |a| a.view == View::Pattern && a.design().is_some());
+    for name in ["Wild mountains of the west", "Another"] {
+        d.ui.state_mut().project.name = name.into();
+        d.ui.run_steps(90); // or both are one step
+    }
+    d.press("Undo");
+    d.ui.set_size(egui::vec2(1040.0, 660.0));
+    d.ui.run_steps(4);
+    let mut names = vec!["Wild mou…", "Undo", "Redo", "3D", "Pattern", "Restart to update", "Backdrop", "Export"];
+    if platen::craft::HERE {
+        names.extend(["VectorCraft", "PhotoCraft"]);
+    }
+    let mut top: Vec<_> = names.into_iter().map(|n| (n, d.button(n).rect())).collect();
+    top.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    for w in top.windows(2) {
+        assert!(w[0].1.max.x <= w[1].1.min.x + 1.0, "{w:?}");
+    }
     d.press("Restart to update");
     if !cfg!(target_os = "macos") {
         assert!(d.ui.state().toast.as_ref().is_some_and(|t| t.bad), "a restart that fails says so and stays open");

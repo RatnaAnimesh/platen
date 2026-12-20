@@ -100,12 +100,13 @@ pub fn run(
     step: &mut dyn FnMut(f32, &str) -> bool,
 ) -> Result<Vec<PathBuf>, String> {
     let items: Vec<&Item> = project.items.iter().filter(|i| i.layers.iter().any(|l| !l.hidden)).collect();
-    if items.is_empty() {
+    let cut = |i: &&Item| want.patterns && i.own.as_ref().is_some_and(|o| o.design.is_some());
+    let sewn: Vec<&Item> = project.items.iter().filter(cut).collect();
+    if items.is_empty() && sewn.is_empty() {
         return Err("There is no artwork to export yet".into());
     }
-    let cut = |i: &&&Item| want.patterns && i.own.as_ref().is_some_and(|o| o.design.is_some());
-    let sewn: Vec<&Item> = items.iter().filter(cut).copied().collect();
-    let mut total = usize::from(want.spec) + sewn.len();
+    let sheet = want.spec && !items.is_empty();
+    let mut total = usize::from(sheet) + sewn.len();
     for i in &items {
         let areas = i.product().areas.iter().filter(|a| print::layers(i, a).next().is_some()).count();
         total += i.lineup.len() * shots(i).len() * usize::from(want.mockups);
@@ -211,7 +212,7 @@ pub fn run(
         tick(&format!("{} pattern", item.product().name))?;
         files.extend(pattern(item, &out.join("Patterns"))?);
     }
-    if want.spec {
+    if sheet {
         tick("Spec sheet")?;
         std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
         let path = out.join("Spec sheet.pdf");
