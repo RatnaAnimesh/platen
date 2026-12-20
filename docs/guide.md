@@ -44,7 +44,7 @@ On the product:
 | Zoom | Scroll or pinch |
 | Straighten up again | Double-click |
 | Undo, redo | Cmd Z, Shift Cmd Z (Ctrl on Windows and Linux) |
-| Switch view | Cmd 1 to Cmd 4 |
+| Switch view | Cmd 1 to Cmd 5 |
 | Open a project, export | Cmd O, Cmd E |
 
 ### Covering the whole garment
@@ -65,6 +65,20 @@ the file. “Below the collar” is measured from the collar seam, the way print
 to change between centimetres and inches.
 
 ## Working with an editor
+
+### Inside Platen
+
+On macOS and Windows, **VectorCraft** (shapes and lettering) and **PhotoCraft** (painting and photos) are tabs at the top. They are
+ArtCraft’s free editors. The first time, Platen fetches the one you open from its makers (88 and 35 MB). After that it works
+without a connection, and nothing you draw is sent anywhere.
+
+The garment stands beside the page. In VectorCraft, changes show on it as you make them; in PhotoCraft, when you save. Saving
+puts the file into the project, next to your other artwork. If you close Platen with unsaved work in an editor, it asks first. Quitting from
+the menu of the Mac’s Dock is the one way round that question, so save before you do.
+
+On Linux the editors open in windows of their own, as described next.
+
+### In a window of its own
 
 Platen works with Adobe’s Photoshop and Illustrator, and with PhotoCraft and VectorCraft, which are free from
 [getartcraft.com/apps](https://getartcraft.com/apps). It finds the ones you have and offers those. If yours is somewhere
@@ -91,13 +105,70 @@ Changes show about two seconds after you pause. It makes no difference whether t
 - **In Illustrator**, Platen notices changes to what you have selected, to words and to layers. Anything it misses shows with your
   next change, or when you save.
 
-### PhotoCraft and VectorCraft
+### The PhotoCraft and VectorCraft apps
 
 Changes usually show within half a second. If the editor was already open when you pressed Edit, Platen leaves it alone and
 follows your saves instead. Quit the editor and press Edit again for the live view.
 
 On Linux, install them from their `.deb`, `.rpm` or `.tar.gz`. The AppImage does not include the command-line tools that
 Platen needs to read their formats.
+
+## Sewing a garment
+
+Press **Add your own…** under the list of products and choose what to start from: one of nine patterns, an empty table, or a pattern
+file. Or open a T-shirt, long sleeve, sweatshirt, hoodie or tote and press **Change its pattern…** in the tag.
+
+The **Pattern** tab has the cutting table on the left, the garment on a body in the middle, and the settings on the right. Whatever
+you change on the table, the cloth follows within moments.
+
+| On the table | |
+| --- | --- |
+| Change a shape | Press a piece, then drag its points, edges and the handles of its curves |
+| Add a point, round one | Double-click an edge, double-click a point |
+| Level something | Hold Shift while you drag. Alt lets go of what it snaps to, and bends a handle by itself |
+| New piece, or a line on one | **Draw**: click for corners, drag for curves, and click the first point to close it |
+| Sew | **Sew**: press an edge, then the edge it is sewn to. With Shift, only as far as the shorter one goes |
+| Take something away | Choose it and press Delete |
+| Move around | Drag the empty table, scroll to zoom. **Fit** shows everything |
+
+Both halves of a piece change together, and so do a left and a right sleeve, until you tell them not to. Nothing needs a seam allowance: you
+draw where it is sewn, and the thin line outside is where it is cut.
+
+| On the body | |
+| --- | --- |
+| **Turn**, **Pull**, **Pin** | What a drag on the garment does: turn it, tug at the cloth, or hold a spot in place |
+| **Put on again** | Sews it afresh from flat pieces, if the cloth got caught somewhere |
+| **Stretch** | How much longer the cloth is than it was cut, up to 20% |
+| **Tightness** | The same, against what this cloth can take |
+| **Room** | How far it is from the body, up to 8 cm |
+
+With nothing chosen, the tag has what concerns the whole garment:
+
+- **Cloth**: eleven to start from, each with its weight, thickness, stretch both ways, firmness and stiffness. A garment can use several, each with
+  a colour of its own. The numbers are typical ones. For a cloth you have, set its weight and stretch from the supplier’s sheet.
+- **Worn by**: ten bodies, or measurements of your own.
+- **Sizes**: add them, name them, and choose one to see it worn. How a point moves from one size to the next is set on the point.
+- **Before you cut** lists what is not sewn and where two sides of a seam differ in length, and how much cloth it takes.
+
+Choose a piece for where it is worn, its cloth, grain and print areas. Choose an edge for elastic and hems.
+
+**Print on it** goes back to the artwork: the garment is a product like any other, in every view and every export. Platen then
+sews it once more, finely, which takes a few seconds.
+
+### Taking the pattern along
+
+**Export the pattern**, or tick **Patterns** when you export everything. There is
+
+- a **DXF** with all sizes, in the AAMA way that cutting machines and pattern programs read,
+- a **PDF** to print at home in the size you are looking at. Print it at 100%, measure the square on the first page, and glue the sheets,
+- a cutting layout for every cloth, 150 cm wide, as an **SVG** at true size,
+- the garment as a 3D model, **GLB**, in metres.
+
+Platen also opens DXF patterns: press **Open a pattern file…**, or drop one on the window. Pieces come in with their names, grain, inner
+lines and seam allowance. Of a file with many sizes it takes the middle one, and the seams are yours to sew, since DXF has no place for
+them.
+
+A pattern that looks right here is not yet a garment that fits. Sew one before you cut a hundred.
 
 ## Products of your own
 
@@ -169,6 +240,7 @@ The choice of method changes how the print looks on screen, and which problems P
 
 ## Views
 
+- **Pattern**: for garments you sew yourself, see [above](#sewing-a-garment).
 - **3D**: the product as worn.
 - **Flat**: the sewing pattern, for judging the design without folds. You can edit here too.
 - **Colours**: every garment colour you sell. **Colour wheel** at the bottom left chooses which those are.

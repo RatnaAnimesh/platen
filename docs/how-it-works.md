@@ -9,6 +9,9 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/model.rs`](../src/model.rs), [`src/shade.rs`](../src/shade.rs) | Reading a glTF or GLB file and making a clean, shaded solid of it |
 | [`src/own.rs`](../src/own.rs) | Products people add themselves: their size, and laying their surface flat where the print goes |
 | [`src/sculta.rs`](../src/sculta.rs) | Products from words: asking a chat for a recipe, and having Sculta build it |
+| [`src/sew/`](../src/sew) | The tailor: patterns, cloth, bodies, and the thread that keeps a garment moving while it is changed |
+| [`src/dxf.rs`](../src/dxf.rs), [`src/paper.rs`](../src/paper.rs) | Patterns in and out: DXF, cutting layouts, pages to print at home |
+| [`src/craft.rs`](../src/craft.rs), [`src/desk.rs`](../src/desk.rs) | PhotoCraft and VectorCraft inside the window |
 | [`src/seams.rs`](../src/seams.rs) | Laying the pieces of a garment against each other, so that a design can cross the seams |
 | [`src/project.rs`](../src/project.rs) | The saved project, placements, undo |
 | [`src/art.rs`](../src/art.rs), [`src/shelf.rs`](../src/shelf.rs) | Reading and resizing artwork, in linear light; remembering what has been opened |
@@ -21,15 +24,15 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/adobe.rs`](../src/adobe.rs) | The same link, for Photoshop and Illustrator |
 | [`src/update.rs`](../src/update.rs) | Replacing an installed Platen with the newest release |
 | [`src/app/`](../src/app) | The window, in [egui](https://github.com/emilk/egui) |
-| [`examples/sew/`](../examples/sew) | The tailor: turns patterns into garments. Not part of the program |
+| [`examples/sew/`](../examples/sew) | Sews the garments Platen comes with. Not part of the program |
 
 ## Garments
 
 Most mockups bend a picture over a photo. Here the garment is made the way a garment is made:
 
-1. [`pattern.rs`](../examples/sew/pattern.rs) drafts the flat pieces from measurements and lists which edges are sewn together.
-2. [`cloth.rs`](../examples/sew/cloth.rs) pulls the seams shut around a body and lets the cloth settle under gravity (extended position-based dynamics, with stretch, bending and self-collision).
-3. [`bake.rs`](../examples/sew/bake.rs) adds contact shading and writes `assets/garments/NAME.mesh`.
+1. [`blocks.rs`](../src/sew/blocks.rs) drafts the flat pieces from measurements and lists which edges are sewn together. [`design.rs`](../src/sew/design.rs) is the same garment as plain data that a person can change.
+2. [`cloth.rs`](../src/sew/cloth.rs) fills the pieces with triangles, pulls the seams shut around a body and lets the cloth settle under gravity (extended position-based dynamics, with stretch, bending and self-collision).
+3. [`bake.rs`](../src/sew/bake.rs) adds contact shading and makes a mesh of it. For the garments Platen comes with it is written to `assets/garments/NAME.mesh`.
 
 Every vertex keeps its place on the flat pattern. So artwork is placed in centimetres on the pattern, stays true to size
 however the cloth falls, and the Flat view is only the same mesh moved back to where its pieces were cut.
@@ -49,12 +52,21 @@ is used. Sleeves, cuffs, hood and waistband are shared between front and back al
 
 ### Adding a garment
 
-1. Describe it in [`examples/sew/main.rs`](../examples/sew/main.rs). Another cut of top is one `Top { … }` with other measurements. Rigid things are in [`rigid.rs`](../examples/sew/rigid.rs).
+1. Describe it in [`blocks.rs`](../src/sew/blocks.rs), and name it in [`examples/sew/main.rs`](../examples/sew/main.rs). Another cut of top is one `Top { … }` with other measurements. Rigid things are in [`rigid.rs`](../examples/sew/rigid.rs).
 2. Run the command above with its name, and look at the previews.
 3. Add an entry to `PRODUCTS` in [`src/products.rs`](../src/products.rs) with its sizes, colours and print areas.
 4. Run `cargo test`. The tests check every product: that print areas lie on their panels, that the cloth is not tangled, and that a centimetre of print is a centimetre of cloth.
 
 Please take measurements from a published size chart and name it in the pull request.
+
+### Sewing while you watch
+
+At the Pattern tab the tailor works on a thread of its own ([`live.rs`](../src/sew/live.rs)), with points 2 cm apart. When the pattern changes it is cut
+again, and every point starts where that spot of the old cloth hung, so the garment moves on from where it was instead of being put on
+afresh. At rest it waits and uses nothing. Once you leave the table the garment is sewn again with points 1 cm apart, and that mesh becomes the
+product. A garment in a project is its pattern: without its mesh, it is simply sewn again.
+
+[Sewing garments](garments.md) says what this covers, what it does not, and which sources it was written from.
 
 ## Products people add
 
@@ -93,6 +105,20 @@ other, except that its size is known. The recipe stays next to the product, as `
   asks for it, kept in `~/Platen/tools`, and run on this computer. Delete that folder to be rid of it.
 - Platen names one version and its checksums in its own source, so a file that was swapped on the way, or later, is not installed.
 - A recipe may come from anywhere. It is built in an empty temporary folder, may not open files (`--no-fs`), and is stopped after a minute.
+
+## The editors inside the window
+
+ArtCraft publishes PhotoCraft and VectorCraft as web pages too, under MIT or Apache 2.0. Platen does not contain them: it names one version of
+each and its checksum ([`craft.rs`](../src/craft.rs)), fetches it from ArtCraft’s releases when somebody first opens that tab, and keeps it in
+`~/Platen/tools`. The web view that macOS and Windows come with shows it inside Platen’s window ([`desk.rs`](../src/desk.rs)).
+
+- The page is served from disk and its rules allow no connection to anywhere else.
+- A [small script](../assets/craft.js) stands in for the parts of a browser the editors save files with, and passes pictures of the open document on.
+  It may only write the files Platen gave it, or new ones in the project’s `art` folder.
+- Their makers do not offer a live picture of an unsaved PhotoCraft document there, so that one shows on saving.
+- Linux has no web view one can count on, so the apps open in windows of their own.
+
+The web view starts only when one of these tabs is opened. Everything else is drawn by Platen itself.
 
 ## The link to the editors
 
@@ -170,7 +196,8 @@ EDITOR=VectorCraft SHOT=/path/to/pictures cargo test --bin platen real_editor --
 presses the button that opens the real editor, then waits for you to change something, save and quit. `EDITOR` can also be
 PhotoCraft, Photoshop or Illustrator. GitHub has none of them, so there the script for Adobe’s apps runs against
 [a stand-in](../src/adobe/fake.js), through the real helpers of macOS and Windows. `cargo test sculta -- --ignored` downloads the real Sculta and builds a bottle with it, as GitHub does for every
-pull request. `shot` and `film` draw the pictures in this documentation; see the comments above `shot` and
+pull request. `cargo test craft -- --ignored` does the same for the editors, and `cargo run --example editors` opens both for a moment and
+draws in them. `shot` and `film` draw the pictures in this documentation; see the comments above `shot` and
 `film` in [`src/app/tests.rs`](../src/app/tests.rs).
 
 ## Releasing

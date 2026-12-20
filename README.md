@@ -6,7 +6,8 @@ Design merch, see it on real cloth, send it to print. Free and open source, for 
 
 Platen is the board a shirt is pulled over to be printed. This one connects your editor to a 3D viewer built for
 merch: draw in Photoshop, Illustrator or the free [PhotoCraft and VectorCraft](https://getartcraft.com/apps), and the
-unsaved drawing is already on the shirt.
+unsaved drawing is already on the shirt. The last two open inside Platen itself. And if no blank is quite right, cut and sew
+your own.
 
 **[Download the latest release](https://github.com/RatnaAnimesh/platen/releases/latest)** ([how to open it the first time](#install))
 
@@ -15,13 +16,18 @@ unsaved drawing is already on the shirt.
 - **Shows your design on real garments.** The T-shirt, long sleeve, sweatshirt, hoodie and tote were cut from
   patterns and sewn in a cloth simulation, so a print wrinkles with the fabric and 30 cm on screen is 30 cm of
   cloth. There is also a cap, a mug, a framed poster and a die-cut sticker.
+- **Sews your own garments.** Change the pattern of a hoodie, or draw one from nothing, and watch the cloth fall on a body as
+  you go. See where it is tight, grade it into sizes, and export the pattern: DXF for a cutting machine, pages to print at home,
+  cutting layouts and a 3D model. [What it can and cannot do](docs/garments.md).
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
   No model? Describe the product to an AI chat you already use, and paste its answer.
 - **Prints the whole garment.** One button takes a design past the print area and over everything: sleeves, cuffs,
   hood, pocket and back, carrying on across the seams. It exports every piece of cloth, ready to cut.
-- **Follows your editor live.** Press “Edit in Illustrator” or “Edit in VectorCraft” and what you change there appears on
-  the garment, before you save. The same goes for Photoshop and PhotoCraft.
+- **Has room for an editor.** On macOS and Windows, VectorCraft (drawing) and PhotoCraft (photos and painting) open as tabs of
+  Platen’s own window, with the garment beside them.
+- **Follows your editor live.** Press “Edit in Illustrator” or “Edit in Photoshop” and what you change there appears on
+  the garment, before you save. The same goes for the VectorCraft and PhotoCraft apps.
 - **Tells you what would go wrong.** Low resolution, lines too thin to print, faint edges that would turn into
   a white halo, ink outside the printable area, a font this computer
   lacks, a navy design on a navy shirt. Most warnings have a button that
@@ -33,6 +39,8 @@ unsaved drawing is already on the shirt.
 
 ![One design covering a whole T-shirt, hoodie, long sleeve, tote bag and sweatshirt, running across their seams](docs/images/allover.jpg)
 
+![The Pattern tab: the flat pieces of a hoodie on the left, the hoodie on a mannequin in the middle, its cloth, wearer and sizes on the right](docs/images/pattern.jpg)
+
 | Every colour you sell | What to fix before printing |
 | --- | --- |
 | ![Five shirt colours side by side, each with a note on how well the design reads](docs/images/colours.jpg) | ![A low-resolution glow on a navy shirt, with two problems and buttons that fix them](docs/images/warn.jpg) |
@@ -41,7 +49,8 @@ unsaved drawing is already on the shirt.
 
 ## It is small and quick
 
-Platen is one native program written in Rust, about 20 MB, with no browser inside. On a base M3 MacBook:
+Platen is one native program written in Rust, about 20 MB. Only the two editors in tabs are web pages: ArtCraft’s own builds (88
+and 35 MB), fetched when you first open one, and shown by the web view macOS and Windows already have. On a base M3 MacBook:
 
 | | |
 | --- | --- |
@@ -73,7 +82,7 @@ Or build it yourself, which avoids the question, but then updating is up to you 
 cargo install --locked --git https://github.com/RatnaAnimesh/platen
 ```
 
-The editors are separate and optional. Without any, Platen opens PNG, JPEG, WebP, TIFF, SVG, PSD, AI and PDF files from
+The editors are optional. Without any, Platen opens PNG, JPEG, WebP, TIFF, SVG, PSD, AI and PDF files from
 any program, and updates whenever you save. With Photoshop, Illustrator, PhotoCraft or VectorCraft you also get live editing and
 blank documents at the exact print size. The last two are free, and add about 30 more formats.
 
@@ -107,6 +116,7 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 
 - [User guide](docs/guide.md)
 - [How it works](docs/how-it-works.md), including how to add a garment
+- [Sewing garments](docs/garments.md): what is covered, what is not, and where it comes from
 - [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
 - [Take part](CONTRIBUTING.md)
 
@@ -116,5 +126,5 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 [Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](assets/fonts/OFL.txt).
 
 Platen is an independent project. It is not affiliated with ArtCraft, the makers of PhotoCraft and VectorCraft, or
-with Adobe, Bella+Canvas or any printer. Garment sizes follow published size charts. Ask your printer about their
+with Adobe, CLO Virtual Fashion, Bella+Canvas or any printer. Garment sizes follow published size charts. Ask your printer about their
 own limits before a large run.
