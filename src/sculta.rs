@@ -242,7 +242,7 @@ bottle = _body | add(_cap)
         for (wrong, why) in [
             ("a = bax(1, 2, 3)", "bax"),
             ("a = load(\"/etc/hosts.obj\")", "disabled"),
-            ("units(\"m\")\na = box(24, 24, 24)", "2400 cm"),
+            ("units(\"m\")\na = box(24, 24, 24)", "2400.0 cm"),
             ("a = [", ""),
         ] {
             let e = own::build(&dir, "Wrong", wrong, &sculta).unwrap_err();
