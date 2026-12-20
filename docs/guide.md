@@ -190,10 +190,12 @@ Platen shows nearest RGB colours. If an ink has to match exactly, agree on a Pan
 
 ## Updates
 
-Platen looks for a new version when it opens and every ten minutes after that. It installs what it finds by itself, and
-**Restart to update** appears at the top. Your work is saved as always, so you can press it at any moment, or ignore it: the
-next time you open Platen it is the new version. What changed is listed on the
+When you open Platen and there is a new version, a box says so. **Update now** saves your work, closes Platen and opens it
+again as the new version. With **Later** you get it the next time you open Platen. What changed is listed on the
 [releases page](https://github.com/RatnaAnimesh/platen/releases).
+
+Platen goes on looking every ten minutes. What comes out while you work does not interrupt you: **Restart to update** appears
+at the top, for whenever it suits you.
 
 For this, Platen must be in a folder you may change, such as Applications on a Mac. It does not update while it runs from the
 disk image it came in.

@@ -1,6 +1,6 @@
 //! A release on disk, packed as the real ones are, installed over a program that is running.
 
-use platen::update::{VERSION, update_from};
+use platen::update::{self, VERSION};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -79,17 +79,27 @@ fn a_newer_release_takes_the_place_of_a_running_program() {
         assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1, "nothing is left behind");
     };
 
-    assert_eq!(update_from(&from, "0.0.1", &place), Ok(None), "no list, as without a connection");
+    // What it gives back, and the version it spoke of before getting it.
+    let update_from = |from: &str, have: &str, place: &Path| {
+        let mut found = None;
+        let done = update::update_from(from, have, place, |v| found = Some(v.to_string()));
+        (done, found)
+    };
+    let new = Some(VERSION.to_string());
+    let nothing = (Ok(None), None);
+
+    assert_eq!(update_from(&from, "0.0.1", &place), nothing, "no list, as without a connection");
     untouched();
     list(&"a".repeat(64));
-    assert!(update_from(&from, "0.0.1", &place).unwrap_err().contains("damaged"));
+    let (done, found) = update_from(&from, "0.0.1", &place);
+    assert!(done.unwrap_err().contains("damaged") && found == new);
     untouched();
     list(&sum[..64]);
-    assert_eq!(update_from(&from, VERSION, &place), Ok(None), "nothing newer");
-    assert_eq!(update_from(&from, "999.0.0", &place), Ok(None), "never back to an older one");
+    assert_eq!(update_from(&from, VERSION, &place), nothing, "nothing newer");
+    assert_eq!(update_from(&from, "999.0.0", &place), nothing, "never back to an older one");
     untouched();
 
-    assert_eq!(update_from(&from, "0.0.1", &place), Ok(Some(VERSION.into())));
+    assert_eq!(update_from(&from, "0.0.1", &place), (Ok(new.clone()), new));
     assert_eq!(run(&inside(&place).to_string_lossy(), &[&"--version"]).trim(), format!("platen {VERSION}"));
     assert!(running.try_wait().unwrap().is_none(), "what was running still is");
     running.kill().unwrap();

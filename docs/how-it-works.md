@@ -114,6 +114,9 @@ the file for this system, compares its checksum, unpacks it next to the installe
 and swaps the two. Any step that fails leaves the old version where it was. Downloading and unpacking are done by `curl`, `tar`
 and, on a Mac, `hdiutil`, which the systems include.
 
+On a Mac, the new version is opened only after the old one has closed. Two copies open at once would leave a second icon in the
+Dock.
+
 Releases are not signed with a key of their own: whoever can merge into `main` decides what every installed copy becomes. Copies
 built from source have no release number and never update themselves.
 
