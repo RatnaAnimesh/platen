@@ -6,6 +6,8 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | --- | --- |
 | [`src/products.rs`](../src/products.rs) | Products, sizes, colours, print areas, and what each print method can hold |
 | [`src/mesh.rs`](../src/mesh.rs) | The garment format: a 3D surface whose texture coordinates are centimetres on the sewing pattern |
+| [`src/model.rs`](../src/model.rs), [`src/shade.rs`](../src/shade.rs) | Reading a glTF or GLB file and making a clean, shaded solid of it |
+| [`src/own.rs`](../src/own.rs) | Products people add themselves: their size, and laying their surface flat where the print goes |
 | [`src/seams.rs`](../src/seams.rs) | Laying the pieces of a garment against each other, so that a design can cross the seams |
 | [`src/project.rs`](../src/project.rs) | The saved project, placements, undo |
 | [`src/art.rs`](../src/art.rs), [`src/shelf.rs`](../src/shelf.rs) | Reading and resizing artwork, in linear light; remembering what has been opened |
@@ -51,6 +53,32 @@ is used. Sleeves, cuffs, hood and waistband are shared between front and back al
 
 Please take measurements from a published size chart and name it in the pull request.
 
+## Products people add
+
+A 3D model from somewhere else has no sewing pattern, and its own texture coordinates say nothing about centimetres. So Platen makes
+the pattern.
+
+**Once, when the model comes in** ([`model.rs`](../src/model.rs)): corners that the file splits are joined again, crowded models are
+thinned out to 100,000 triangles by taking away the edges that matter least (Garland and Heckbert), solids that are inside out are
+turned, flat faces are cut into well-shaped triangles, and contact shading is added. The result goes to `products/NAME.mesh` in the
+project, in the same format as the garments. `project.json` has the rest: the name, the real size, and for each print area a point on
+the surface with a width and a height.
+
+**Whenever the project opens** ([`own.rs`](../src/own.rs)): from the middle of each print area Platen folds one triangle after another
+down into the plane, nearest first, each around the edge it shares with the last. Flat and round things unroll exactly that way. What curves
+both ways cannot, so the error is shared out until every triangle is as close to its true shape as its neighbours allow (as rigid as
+possible, after Sorkine and Alexa). The sheet stops at sharp edges beyond the print and before it would come to lie on itself. What is left of the error is
+what the “Bends out of shape” warning reports.
+
+The little bumps of a generated model would make the sheet larger than a real label, so on crowded models it is measured on a
+smoothed copy of the surface. Only the print lies on that copy; what you see is the model itself.
+
+Each print area is a panel like the pieces of a garment, with coordinates in centimetres, so placing, checking, drawing and exporting
+need to know nothing about where the product came from.
+
+A model file is untrusted: the reader checks every offset and count, never opens files beyond the model’s own folder, and gives up with a
+sentence in words on anything that does not add up.
+
 ## The link to the editors
 
 PhotoCraft and VectorCraft can be controlled by other programs through a local connection. When Platen opens one, it
@@ -80,6 +108,7 @@ built from source have no release number and never update themselves.
 
 - Artwork is read and studied on other threads while the system is still opening the window.
 - Garments are in the program, already sewn. The window draws only when something changes, and nothing at rest.
+- Products people add are laid flat again when a project with them opens, all at once on separate threads. That adds 0.05 to 0.2 seconds.
 - Multisampled buffers live in the graphics card’s tile memory, where there is any.
 - Buffers over a megabyte go back to the system as soon as they are freed ([`alloc.rs`](../src/alloc.rs)). The standard allocators on macOS and Linux keep them, which was 300 MB for nothing.
 

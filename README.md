@@ -15,6 +15,8 @@ and the unsaved drawing is already on the shirt.
 - **Shows your design on real garments.** The T-shirt, long sleeve, sweatshirt, hoodie and tote were cut from
   patterns and sewn in a cloth simulation, so a print wrinkles with the fabric and 30 cm on screen is 30 cm of
   cloth. There is also a cap, a mug, a framed poster and a die-cut sticker.
+- **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
+  real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
 - **Prints the whole garment.** One button takes a design past the print area and over everything: sleeves, cuffs,
   hood, pocket and back, carrying on across the seams. It exports every piece of cloth, ready to cut.
 - **Follows your editor live.** Press “Edit in VectorCraft” and every change you make there appears on the
@@ -92,6 +94,10 @@ platen mockup logo.svg --product hoodie --color Navy --out hoodie.png
 
 ```bash
 platen mockup pattern.png --product hoodie --all-over --out hoodie.png
+```
+
+```bash
+platen add bottle.glb my-project --height 24 --art logo.svg
 ```
 
 `check` exits with an error if anything would ruin a print. `platen help` lists the rest.
