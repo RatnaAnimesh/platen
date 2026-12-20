@@ -24,6 +24,45 @@ jobs:
       - name: The real Sculta
         if: github.event_name == 'pull_request' # a release should not have to wait for somebody else's server
         run: cargo test --locked --lib sculta -- --ignored
+      - name: Pictures of what it builds
+        if: runner.os == 'macOS'
+        run: |
+          export PLATEN_HOME=$RUNNER_TEMP/platen
+          cargo run --locked -- sculta "a steel bottle, 24 cm tall" > asked.txt
+          cat > bottle.sculta <<'R'
+          # Steel bottle
+          units("cm")
+          _body = revolve([(0, 0), (3.2, 0), (3.5, 0.3), (3.5, 17), (3.3, 17.9), (2.6, 19), (1.9, 19.8), (1.6, 20.5), (1.6, 21.5), (0, 21.5)], segs=96)
+          _cap = cyl(1.9, 2.6, segs=96, z0=21.4) | bevel(top_rim, 0.2, segs=3)
+          bottle = _body | add(_cap)
+          R
+          cat > case.sculta <<'R'
+          # Phone case
+          units("cm")
+          _shell = box(7.6, 1.1, 15.4, z0=0) | bevel(vertical, 0.3, segs=4)
+          _phone = box(7.2, 1.1, 15.0, at=(0, 0.2, 0), z0=0.2)
+          _camera = box(2.6, 3, 2.6, at=(1.9, 0, 0), z0=11.6)
+          case = _shell | cut(_phone) | cut(_camera)
+          R
+          cat > tumbler.sculta <<'R'
+          # Tumbler
+          units("cm")
+          _cup = revolve([(0, 0), (3.1, 0), (3.3, 0.3), (4.4, 18), (4.2, 18), (3.1, 0.6), (0, 0.6)], segs=96)
+          _grip = torus(3.6, 0.6, segs=48, rings=16, rot=(90, 0, 0), at=(5.6, 0, 10))
+          tumbler = _cup | add(_grip)
+          R
+          for r in bottle case tumbler; do
+            cargo run --locked -- add $r.sculta mine --art assets/art/high-tide.svg || true
+          done
+          cargo run --locked -- check mine || true
+          cargo run --locked -- export mine --out out --mockups --prints
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          name: built
+          path: |
+            out
+            asked.txt
   lint:
     runs-on: ubuntu-latest
     steps:
