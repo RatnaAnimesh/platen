@@ -9,6 +9,7 @@ use crate::model::{self, LONGEST};
 use crate::products::{Area, CERAMIC, COTTON, Method, Product, Shape, Size, Swatch};
 use crate::project::{art_path, free_name};
 use glam::{Quat, Vec2, Vec3, vec2};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -257,13 +258,13 @@ impl Solid {
     fn open(path: &Path) -> Result<&'static Self, String> {
         static KNOWN: LazyLock<Mutex<HashMap<u64, &'static Solid>>> = LazyLock::new(Default::default);
         let stamp = crate::shelf::stamp(path);
-        let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(s) = known.get(&stamp) {
+        let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(s) = known().get(&stamp) {
             return Ok(s);
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let solid = Mesh::from_bytes(&bytes).and_then(Self::new).ok_or(format!("{} is damaged", path.display()))?;
-        Ok(known.entry(stamp).or_insert(Box::leak(Box::new(solid))))
+        Ok(known().entry(stamp).or_insert_with(|| leak(solid)))
     }
 
     /// Width, height and depth of it, stood up.
@@ -437,12 +438,7 @@ impl Own {
         let (side, _) = Side::ALL.into_iter().max_by(|a, b| a.0.out().dot(n).total_cmp(&b.0.out().dot(n)))?;
         let tidy = Vec3::from(at.to_array().map(|v| if v.abs() < near { 0.0 } else { v }));
         let at = self.look(tidy, side.out()).filter(|p| p.distance(at) < near * 2.5).unwrap_or(at);
-        Some(Spot { name: self.free(side.name()), ..self.around(at) })
-    }
-
-    /// A name no print area has yet.
-    pub fn free(&self, name: &str) -> String {
-        free(name, |n| self.areas.iter().any(|a| a.name == n))
+        Some(Spot { name: side.name().into(), ..self.around(at) })
     }
 
     /// A print area around a point of the surface, cm.
@@ -480,7 +476,8 @@ impl Own {
                 cover: n.cover,
             })
             .collect();
-        let sizes: Vec<Size> = made.sizes.iter().map(|(name, h)| Size { name, width: *h, length: *h }).collect();
+        let wide = made.measures().x / made.measures().y;
+        let sizes: Vec<Size> = made.sizes.iter().map(|(name, h)| Size { name, width: h * wide, length: *h }).collect();
         let high =
             made.sizes.iter().map(|s| format!("{}", (s.1 * 10.0).round() / 10.0)).collect::<Vec<_>>().join(" or ");
         let product: &'static Product = leak(Product {
@@ -530,10 +527,12 @@ impl Own {
             let material = self.surface.material();
             out.panels.push(Panel { name, material, indices, uv_min: -half, uv_max: half, flat });
         };
-        for (n, a) in self.areas.iter().enumerate() {
+        let unrolled = self.areas.par_iter().map(|a| {
             let size = Vec2::from(a.size);
             let half = size / 2.0 + margin(size);
-            let flat = Unrolled::new(self, turn * Vec3::from(a.at) * unit, size / 2.0, half);
+            (size, half, Unrolled::new(self, turn * Vec3::from(a.at) * unit, size / 2.0, half))
+        });
+        for (n, (size, half, flat)) in unrolled.collect::<Vec<_>>().into_iter().enumerate() {
             // Two areas may share a triangle: each draws it, at exactly the same depth.
             flat.tris.iter().for_each(|t| free[*t as usize] = false);
             let mut corners = flat.tris.iter().zip(&flat.corners).flat_map(|(t, c)| {
@@ -1091,10 +1090,35 @@ pub mod tests {
             let area = &item.product().areas[0];
             assert!(area.cover > 0.98, "{wide}: {}", area.cover);
             off.push(area.stretch);
+            let art = image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 30, 40, 255]));
+            let study = crate::study::Study::new(&art, 64, 64, true);
+            let layer = item.place("art/a.svg", 1.0, study.visible, area);
+            let said = crate::study::check(&study, &layer, &item, &item.lineup[0]);
+            assert_eq!(said.iter().any(|f| f.title == "Bends out of shape"), wide > 10.0, "{wide}");
         }
         assert!(off[0] < 0.01 && off[1] < STRETCHED && off[2] > STRETCHED, "{off:?}");
         let suggested = item.own.as_ref().unwrap().suggest(Side::Front).unwrap();
         assert!(suggested.size.iter().all(|s| (6.0..18.0).contains(s)), "{suggested:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Drawing programs fill a flat face with needles that all meet in one corner of it.
+    #[test]
+    fn a_flat_back_made_of_needles_takes_a_print_all_over() {
+        let dir = folder("needles");
+        // A phone case: a round tin pulled apart into four corners, 7.6 by 15.2 cm.
+        let bend = (0..=8).map(|i| (i as f32 / 16.0 * PI).sin_cos());
+        let rim: Vec<(f32, f32)> = bend.map(|(s, c)| (0.009 + 0.003 * s, -0.003 * c)).chain([(0.012, 0.008)]).collect();
+        let mut raw = lathe(&rim, 64);
+        for p in raw.points.iter_mut().filter(|p| p.x != 0.0 || p.z != 0.0) {
+            *p += Vec3::new(0.026_f32.copysign(p.x), 0.0, 0.064_f32.copysign(p.z));
+        }
+        let mut item = Item::own(bring(&dir, "Case", &raw));
+        let spot = item.own.as_ref().unwrap().suggest(Side::Bottom).unwrap();
+        assert!(spot.size[0] >= 5.5 && spot.size[1] >= 12.0, "{spot:?}");
+        item.alter(|o| o.areas = vec![spot]);
+        let area = &item.product().areas[0];
+        assert!(area.cover == 1.0 && area.stretch < 0.005, "{} {}", area.cover, area.stretch);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1133,13 +1157,21 @@ pub mod tests {
     #[test]
     fn pressing_a_product_marks_a_print_area_there() {
         let dir = folder("press");
-        let own = bring(&dir, "Bottle", &bottle());
+        let mut item = Item::own(bring(&dir, "Bottle", &bottle()));
+        let own = item.own.clone().unwrap();
         let spot = own.press(Vec3::new(0.2, 1.0, 3.5)).unwrap();
-        assert_eq!(spot.name, "Front 2");
         assert!((Vec3::from(spot.at) * own.unit()).abs_diff_eq(Vec3::new(0.0, 1.0, 3.5), 0.02), "{:?}", spot.at);
+        item.layers.push(item.place("art/a.png", 1.0, [0.0, 0.0, 1.0, 1.0], &item.product().areas[0]));
+        assert_eq!(item.put_area(None, spot.clone()), "Front 2", "another one on the same side");
+        assert_eq!(item.put_area(Some("Front 2"), spot), "Front 2", "moved, but not renamed");
         let spot = own.press(Vec3::new(-2.8, -8.0, 2.1)).unwrap();
-        assert_eq!(spot.name, "Left");
         assert!((Vec3::from(spot.at) * own.unit()).abs_diff_eq(Vec3::new(-2.8, -8.0, 2.1), 0.02));
+        assert_eq!(item.put_area(Some("Front"), spot), "Left");
+        assert_eq!(item.layers[0].area, "Left", "the artwork goes along");
+
+        let (wide, up) = (item.layers[0].width, item.layers[0].y);
+        item.grow(0.5);
+        assert!((item.layers[0].width - wide / 2.0).abs() < 1e-3 && (item.layers[0].y - up / 2.0).abs() < 1e-3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

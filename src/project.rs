@@ -8,6 +8,7 @@ use crate::render::{Camera, Decal, Scene};
 use crate::seams::{self, Piece};
 use crate::study::Study;
 use glam::{Vec2, vec2};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -125,12 +126,21 @@ impl Item {
         }
     }
 
-    /// Move a print area somewhere else, or give it another shape or name. What is printed there goes along.
-    pub fn move_area(&mut self, name: &str, to: own::Spot) {
-        for l in self.layers.iter_mut().filter(|l| l.area == name) {
-            l.area.clone_from(&to.name);
+    /// Put a print area where `old` was, and what is printed there with it, or else add it. Gives its name.
+    pub fn put_area(&mut self, old: Option<&str>, spot: own::Spot) -> String {
+        let Some(own) = &self.own else { return String::new() };
+        let at = own.areas.iter().position(|a| Some(a.name.as_str()) == old);
+        let others = |n: &str| own.areas.iter().enumerate().any(|(i, a)| Some(i) != at && a.name == n);
+        let name = own::free(&spot.name, others);
+        let spot = own::Spot { name: name.clone(), ..spot };
+        for l in self.layers.iter_mut().filter(|l| at.is_some() && Some(l.area.as_str()) == old) {
+            l.area.clone_from(&name);
         }
-        self.alter(|o| o.areas.iter_mut().filter(|a| a.name == name).for_each(|a| *a = to.clone()));
+        self.alter(|o| match at {
+            Some(i) => o.areas[i] = spot,
+            None => o.areas.push(spot),
+        });
+        name
     }
 
     /// Keep only what still makes sense on this product.
@@ -367,6 +377,15 @@ impl Project {
         self.add(Item::new(product), visible);
     }
 
+    /// Take a product out of the range. Its files stay, so that undo can bring it back.
+    pub fn remove(&mut self, n: usize) {
+        self.items.remove(n);
+        if self.items.is_empty() {
+            self.items.push(Item::new(&products::PRODUCTS[0]));
+        }
+        self.current = self.current.min(self.items.len() - 1);
+    }
+
     /// A name for item `n` that no other product has: the files of an export are called by it.
     pub fn free_product(&self, name: &str, n: usize) -> String {
         let name = if name.trim().is_empty() { "Product" } else { name.trim() };
@@ -421,11 +440,9 @@ impl Project {
         p.version = VERSION;
         // The file may have been edited by hand or by a newer catalogue: keep what still makes sense.
         p.items.retain(|i| i.own.is_some() || products::find(&i.product).is_some());
+        // Going on without one of them would lose the work on it at the next save.
+        p.items.par_iter_mut().try_for_each(|i| i.own.as_mut().map_or(Ok(()), |own| own.open(dir, &i.product)))?;
         for i in &mut p.items {
-            if let Some(own) = &mut i.own {
-                // Going on without it would lose the work on it at the next save.
-                own.open(dir, &i.product)?;
-            }
             i.settle();
             for l in &mut i.layers {
                 let sane = |v: f32, or: f32| if v.is_finite() { v } else { or };

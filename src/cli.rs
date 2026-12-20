@@ -288,7 +288,11 @@ fn add(args: &[String]) -> Result<i32, String> {
                  The file itself says {w:.1} wide, {h:.1} high and {d:.1} deep, which is often not true"
             ));
         }
-        _ => return Err("Give one measurement only. The others follow from it".into()),
+        _ => {
+            return Err(
+                "Give one measurement only, or --sizes with the height of each. The others follow from it".into()
+            );
+        }
     };
 
     let (dir, mut project) = crate::app::home::open(&dir)?;
