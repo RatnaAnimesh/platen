@@ -102,7 +102,7 @@ impl Drop for Temp {
     }
 }
 
-fn quiet(program: &Path) -> Command {
+pub(crate) fn quiet(program: &Path) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
     #[cfg(windows)]
@@ -201,7 +201,7 @@ impl Editor {
     }
 }
 
-fn finish(mut c: Command, name: &str) -> Result<String, String> {
+pub(crate) fn finish(mut c: Command, name: &str) -> Result<String, String> {
     let out = c.stdin(Stdio::null()).output().map_err(|e| format!("Could not run {name}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());

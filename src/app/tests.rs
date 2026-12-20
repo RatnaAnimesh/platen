@@ -260,6 +260,95 @@ fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
 }
 
 #[test]
+fn a_garment_colour_is_mixed_on_the_wheel_and_shows_at_once() {
+    let mut d = Desk::new("wheel");
+    let stock = d.ui.state().item().lineup.clone();
+    d.press("Edit colours");
+    let hold = |d: &mut Desk, label: &str, at: egui::Vec2| {
+        let r = d.button(label).rect();
+        let to = r.center() + at * r.size() / 2.0;
+        d.ui.hover_at(to);
+        d.ui.run_steps(2);
+        d.ui.drag_at(to);
+        d.ui.run_steps(3);
+        to
+    };
+    // Three o'clock on the ring is a quarter of the way from red: a yellow green.
+    let at = hold(&mut d, "Hue", egui::vec2(0.9, 0.0));
+    let a = d.ui.state();
+    let [r, g, b] = a.item().color.rgb;
+    assert!(g > r && r > b, "the shirt changes while the button is still down: {r} {g} {b}");
+    assert_eq!(a.stage.as_ref().unwrap().drawn.as_ref().unwrap().color, [r, g, b], "and so does its picture");
+    assert!(!a.stage.as_ref().unwrap().drawn.as_ref().unwrap().decals.is_empty(), "with the artwork still on it");
+    assert_eq!(a.item().lineup.len(), stock.len() + 1);
+    assert_eq!(a.item().lineup[..stock.len()], stock, "the colours that were there stay as they were");
+    d.ui.drop_at(at);
+    d.ui.run_steps(3);
+
+    let at = hold(&mut d, "Shade", egui::vec2(1.0, -1.0));
+    d.ui.drop_at(at);
+    d.ui.run_steps(3);
+    let item = d.ui.state().item();
+    assert_eq!(item.color.rgb, wheel::from_hsv([0.25, 1.0, 1.0]), "the top right corner is the hue itself");
+    assert_eq!(item.lineup.len(), stock.len() + 1, "the same colour changed, not a third one");
+
+    d.ui.get_by_label("Colour code").click();
+    d.ui.run_steps(2);
+    d.ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.ui.get_by_label("Colour code").type_text("#1d3557");
+    d.ui.run_steps(3);
+    assert_eq!(d.ui.state().item().color.rgb, [0x1D, 0x35, 0x57]);
+    assert_eq!(d.ui.state().item().color.name, "#1D3557");
+
+    d.press("Mix another");
+    assert_eq!(d.ui.state().item().lineup.len(), stock.len() + 2);
+    d.press("Remove");
+    assert_eq!(d.ui.state().item().lineup.len(), stock.len() + 1);
+    assert!(d.ui.state().item().lineup.iter().any(|c| c.name == "#1D3557"));
+}
+
+#[test]
+fn feedback_goes_to_a_filled_in_form_or_to_the_clipboard() {
+    let mut d = Desk::new("feedback");
+    d.press("Feedback");
+    let sent = |d: &mut Desk, label: &str| {
+        d.button(label).click();
+        for _ in 0..4 {
+            d.ui.step();
+            if let Some(c) = d.ui.output().platform_output.commands.first() {
+                return Some(c.clone());
+            }
+        }
+        None
+    };
+    assert!(sent(&mut d, "Post on GitHub").is_none(), "nothing to say yet");
+    d.ui.get_by_label("Your feedback").click();
+    d.ui.run_steps(2);
+    d.ui.get_by_label("Your feedback").type_text("Where is 50% & “more”?");
+    d.ui.run_steps(3);
+    let Some(egui::OutputCommand::OpenUrl(to)) = sent(&mut d, "Post on GitHub") else { panic!("no page opened") };
+    let wanted =
+        "/issues/new?template=feedback.yml&what=Where%20is%2050%25%20%26%20%E2%80%9Cmore%E2%80%9D%3F&about=Platen%20";
+    assert!(to.url.contains(wanted), "{}", to.url);
+    let Some(egui::OutputCommand::CopyText(text)) = sent(&mut d, "Copy to send in a chat") else {
+        panic!("not copied")
+    };
+    assert!(text.starts_with("Where is 50% & “more”?\n\n(Platen ") && text.contains("T-shirt in 3D"), "{text}");
+}
+
+#[test]
+fn an_update_that_was_installed_offers_to_restart() {
+    let mut d = Desk::new("update");
+    assert!(d.ui.query_by_label("Restart to update").is_none());
+    d.ui.state().post.send(Msg::Updated("9.0.0".into(), d.dir.join("no such program")));
+    d.until("it is offered", |a| a.newer.is_some());
+    d.press("Restart to update");
+    if !cfg!(target_os = "macos") {
+        assert!(d.ui.state().toast.as_ref().is_some_and(|t| t.bad), "a restart that fails says so and stays open");
+    }
+}
+
+#[test]
 fn artwork_sent_to_a_project_that_was_left_goes_nowhere() {
     let mut d = Desk::new("left");
     let art = Art::new(image::RgbaImage::from_pixel(9, 9, image::Rgba([1, 2, 3, 255])), false, 7);

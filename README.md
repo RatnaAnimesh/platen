@@ -62,7 +62,9 @@ The builds are not signed with a paid Apple or Microsoft certificate, so the sys
 - **Linux** (`.tar.gz`): unpack it and run `./install.sh`, or just `./platen`. It needs a graphics driver with Vulkan, which
   current distributions include.
 
-Or build it yourself, which avoids the question. You need [Rust](https://rustup.rs):
+From then on Platen updates itself: it looks for a new release while it is open, installs it, and offers to restart.
+
+Or build it yourself, which avoids the question, but then updating is up to you as well. You need [Rust](https://rustup.rs):
 
 ```bash
 cargo install --locked --git https://github.com/RatnaAnimesh/platen
@@ -98,7 +100,8 @@ platen mockup pattern.png --product hoodie --all-over --out hoodie.png
 
 - [User guide](docs/guide.md)
 - [How it works](docs/how-it-works.md), including how to add a garment
-- [Report a problem](https://github.com/RatnaAnimesh/platen/issues)
+- [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
+- [Take part](CONTRIBUTING.md)
 
 ## Licence
 

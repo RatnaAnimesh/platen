@@ -2,7 +2,7 @@
 # Makes dist/platen-VERSION-windows-x86_64.zip. Run it in Git Bash.
 set -eu
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=${PLATEN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 name="platen-$version-windows-x86_64"
 # No separate runtime to install.
 RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bin platen

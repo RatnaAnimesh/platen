@@ -83,7 +83,7 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
             Ok(0)
         }
         "--version" | "-V" => {
-            println!("platen {}", env!("CARGO_PKG_VERSION"));
+            println!("platen {}", platen::update::VERSION);
             Ok(0)
         }
         f if f.starts_with('-') => Err(format!("Unknown option {f}. Try platen --help")),

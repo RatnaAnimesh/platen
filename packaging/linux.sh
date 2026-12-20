@@ -2,7 +2,7 @@
 # Makes dist/platen-VERSION-linux-ARCH.tar.gz.
 set -eu
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=${PLATEN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 name="platen-$version-linux-$(uname -m)"
 cargo build --locked --release --bin platen
 rm -rf dist

@@ -1,7 +1,7 @@
 //! What stands around the garment: the project, the products, and where, which colour, what size.
 
 use super::look::{self, PAPERS, chip, choose, small, solid, strong, tick, word};
-use super::{App, Drag, View, home};
+use super::{App, Drag, View, home, wheel};
 use eframe::egui::{
     self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
     UiBuilder, pos2, vec2,
@@ -11,6 +11,7 @@ use platen::link::{PHOTO, SITE, VECTOR};
 use platen::print;
 use platen::products::PRODUCTS;
 use platen::project::Dye;
+use platen::update;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -41,6 +42,12 @@ pub fn reveal(path: &Path) {
         c.arg(if path.is_file() { path.parent().unwrap_or(path) } else { path });
     }
     let _ = c.spawn();
+}
+
+/// Text as part of a web address.
+fn escape(text: &str) -> String {
+    let byte = |b: u8| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") };
+    text.bytes().map(byte).collect()
 }
 
 /// A pop-up that stays while you use what is in it.
@@ -126,7 +133,7 @@ impl App {
         });
 
         let at =
-            Rect::from_min_max(pos2(full.max.x - 340.0, full.min.y + 9.0), pos2(full.max.x - 24.0, full.min.y + 46.0));
+            Rect::from_min_max(pos2(full.max.x - 440.0, full.min.y + 9.0), pos2(full.max.x - 24.0, full.min.y + 46.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)), |ui| {
             let text = self.export.as_ref().map_or("Export".to_string(), |e| format!("Exporting {:.0}%", e.0 * 100.0));
             let r = solid(ui, &look, &text);
@@ -141,11 +148,52 @@ impl App {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.color_edit_button_srgb(&mut self.project.backdrop);
-                    ui.label(small(&look, "Your own colour"));
-                });
+                ui.add_space(2.0);
+                ui.label(small(&look, "Or mix your own"));
+                wheel::wheel(ui, &look.on_tag(), &mut self.project.backdrop);
+                wheel::code(ui, &mut self.project.backdrop);
             });
+            let say = word(ui, &look, "Feedback", FontId::proportional(14.5), false);
+            panel(&say, RectAlign::BOTTOM_END, 300.0, |ui| self.feedback_panel(ui));
+            if let Some((version, place)) = self.newer.clone() {
+                let r = word(ui, &look, "Restart to update", strong(14.5), true);
+                let about = format!("Platen {version} is installed. It starts now, or the next time you open Platen.");
+                if r.on_hover_text(about).clicked() {
+                    self.restart(&place);
+                }
+            }
+        });
+    }
+
+    fn feedback_panel(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        ui.label(RichText::new("What do you think of Platen?").font(strong(16.0)));
+        ui.label(small(&look, "What annoyed you, what is missing, what you liked."));
+        // Any longer, and in some scripts it would not fit in a link.
+        let text = egui::TextEdit::multiline(&mut self.feedback).char_limit(800).desired_rows(5);
+        let r = ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Your feedback"));
+        let view = ["3D", "Flat", "Colours", "Sizes"][self.view as usize];
+        let gpu = self.gpu.adapter.get_info().name;
+        let (version, os) = (update::VERSION, std::env::consts::OS);
+        let about = format!("Platen {version}, {os}, {gpu}. {} in {view}", self.product().name);
+        ui.label(small(&look, format!("Goes with it: {about}.")));
+        let said = !self.feedback.trim().is_empty();
+        ui.add_enabled_ui(said, |ui| {
+            if solid(ui, &look, "Post on GitHub").clicked() {
+                let url = format!(
+                    "{}/issues/new?template=feedback.yml&what={}&about={}",
+                    update::SITE,
+                    escape(self.feedback.trim()),
+                    escape(&about)
+                );
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+            ui.label(small(&look, "Everyone can read it there. Needs a free account; you can add pictures."));
+            if ui.button("Copy to send in a chat").clicked() {
+                ui.ctx().copy_text(format!("{}\n\n({about})", self.feedback.trim()));
+                self.say("Copied. Paste it to whoever sent you Platen.".into(), None);
+            }
         });
     }
 
@@ -304,7 +352,9 @@ impl App {
             }
             let more = item.lineup.len().saturating_sub(fits.max(3));
             let text = if more > 0 { format!("+{more} more") } else { "Edit colours".into() };
-            let r = word(ui, &look, &text, FontId::proportional(14.5), false);
+            let mut r = word(ui, &look, &text, FontId::proportional(14.5), false);
+            // This word moves along when a colour is added. Its panel must not, least of all while you drag in it.
+            (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
             panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
         });
         if product.sizes.len() > 1 {
@@ -344,28 +394,55 @@ impl App {
                     self.toggle(dye);
                 }
             }
-            let own: Vec<Dye> = self
-                .item()
-                .lineup
-                .iter()
-                .filter(|d| !product.colors.iter().any(|c| Dye::from(c) == **d))
-                .cloned()
-                .collect();
+            let own: Vec<Dye> = self.item().lineup.iter().filter(|d| self.own(d)).cloned().collect();
             for d in own {
                 if chip(ui, &look, d.rgb, 30.0, true, &d.name).clicked() {
-                    self.toggle(d);
+                    self.project.item_mut().color = d;
                 }
             }
         });
+        ui.add_space(2.0);
+        let own = self.own(&self.item().color);
+        ui.label(small(&look, if own { "Mixing your own colour" } else { "Or mix your own" }));
+        let mut c = self.item().color.rgb;
+        let mut mixed = wheel::wheel(ui, &look, &mut c);
         ui.horizontal(|ui| {
-            let id = ui.scope_id().with("own");
-            let mut c = ui.data(|d| d.get_temp::<[u8; 3]>(id)).unwrap_or([0x7A, 0x9E, 0x9F]);
-            ui.color_edit_button_srgb(&mut c);
-            ui.data_mut(|d| d.insert_temp(id, c));
-            if ui.button("Add this colour").clicked() {
-                self.toggle(Dye { name: look::hex(c), rgb: c, heather: false });
+            mixed |= wheel::code(ui, &mut c);
+            if own && ui.button("Mix another").clicked() {
+                self.mix(wheel::turned(c, 0.12), true);
+            }
+            if own && ui.button("Remove").clicked() {
+                self.toggle(self.item().color.clone());
             }
         });
+        if mixed {
+            self.mix(c, false);
+        }
+    }
+
+    /// Whether a colour was mixed here, rather than picked from the product's own.
+    fn own(&self, dye: &Dye) -> bool {
+        !self.product().colors.iter().any(|c| Dye::from(c) == *dye)
+    }
+
+    /// Give the product a mixed colour, at once on screen. One mixed before changes, unless it is to be `another`.
+    fn mix(&mut self, rgb: [u8; 3], another: bool) {
+        let old = self.item().color.clone();
+        let change = self.own(&old) && !another;
+        // Artwork that depends on the garment's colour stays up while it is prepared for the new one.
+        let which = self.project.current;
+        let here = |k: &(usize, usize, [u8; 3])| k.0 == which && k.2 == old.rgb;
+        let up: Vec<_> = self.looks.iter().filter(|(k, _)| here(k)).map(|(k, v)| ((k.0, k.1, rgb), *v)).collect();
+        self.looks.retain(|k, _| !(change && here(k)));
+        self.looks.extend(up);
+        let dye = Dye { name: look::hex(rgb), rgb, heather: false };
+        let item = self.project.item_mut();
+        match item.lineup.iter().position(|d| change && *d == old) {
+            Some(i) => item.lineup[i] = dye.clone(),
+            None if item.lineup.contains(&dye) => {}
+            None => item.lineup.push(dye.clone()),
+        }
+        item.color = dye;
     }
 
     fn toggle(&mut self, dye: Dye) {

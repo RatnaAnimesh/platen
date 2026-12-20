@@ -109,6 +109,17 @@ The choice of method changes how the print looks on screen, and which problems P
 
 Press any picture in Colours or Sizes to continue with that one.
 
+## Colours
+
+**Edit colours** at the bottom left has the colours blanks are commonly sold in. Press each one you will sell.
+
+Under them is a colour wheel to mix your own: drag on the ring for the hue and in the square for how pale or dark it is. The
+garment changes as you drag. Or type or paste a code such as `#1D3557` in the field below. **Mix another** adds a second
+colour of your own, **Remove** takes the current one away. Ask your supplier whether they can dye cloth in a mixed colour, or use
+the All-over method, which prints the garment colour too.
+
+The same wheel is under **Backdrop**, and behind every ink of a screen print.
+
 ## Exporting
 
 Press **Export** and tick what you need. Everything goes to a new folder under `Exports`, so nothing is overwritten.
@@ -127,6 +138,16 @@ Press **Export** and tick what you need. Everything goes to a new folder under `
 - **Fill a PSD mockup…** puts your print into the smart object of a Photoshop mockup you already own. This needs PhotoCraft.
 
 Platen shows nearest RGB colours. If an ink has to match exactly, agree on a Pantone number with your printer.
+
+## Updates
+
+Platen looks for a new version when it opens and once an hour after that. It installs what it finds by itself, and
+**Restart to update** appears at the top. Your work is saved as always, so you can press it at any moment, or ignore it: the
+next time you open Platen it is the new version. What changed is listed on the
+[releases page](https://github.com/RatnaAnimesh/platen/releases).
+
+For this, Platen must be in a folder you may change, such as Applications on a Mac. It does not update while it runs from the
+disk image it came in.
 
 ## Command line
 
@@ -149,4 +170,6 @@ On Windows, PowerShell does not wait for windowed programs. Add `| Out-Default` 
 - **A file is missing.** The last good picture stays on the product. Put the file back in `art` and it reconnects.
 - **The lettering looks different.** The file uses live text in a font this computer lacks. Platen names the font. Turn
   the text into outlines in your editor; print shops ask for that anyway.
-- Anything else: [open an issue](https://github.com/RatnaAnimesh/platen/issues), with the project folder if you can share it.
+- Anything else: press **Feedback** at the top. It opens a form on GitHub with your version and system filled in, which you can
+  read before you post it. Without an account there, **Copy to send in a chat** puts the same text on the clipboard. Platen sends
+  nothing by itself.

@@ -1,0 +1,21 @@
+name: Feedback
+description: What you think of Platen, what went wrong, or what it should do
+labels: [feedback]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you think?
+      description: What annoyed you, what is missing, what you liked. If something went wrong, say what you did just before.
+    validations:
+      required: true
+  - type: textarea
+    id: picture
+    attributes:
+      label: A picture
+      description: Drag a screenshot or your design in here, or paste it. Everyone can see it.
+  - type: input
+    id: about
+    attributes:
+      label: Your Platen
+      description: Version and system. Filled in when you come from the Feedback button in Platen.
