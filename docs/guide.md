@@ -23,8 +23,12 @@ is saved as you work. To share a project, send the folder.
 Drop files on the product, paste a picture, or press **Add artwork…**. A file lands where you drop it. Platen
 copies it into the project, so your original is never touched.
 
-PNG, JPEG, WebP, TIFF and SVG always work. With PhotoCraft installed you can also add PSD, PSB, Krita, GIMP, RAW,
-HEIC and more. With VectorCraft you can add AI, PDF, EPS, Affinity, CorelDRAW and DXF.
+PNG, JPEG, WebP, TIFF, SVG, PSD, PSB, AI and PDF always work. With PhotoCraft installed you can also add Krita, GIMP, RAW,
+HEIC and more. With VectorCraft you can add EPS, Affinity, CorelDRAW and DXF.
+
+Two settings in Adobe’s apps matter, and both are normally on. Photoshop files need **Maximize Compatibility**, which
+Photoshop asks about when you save, and Illustrator files need **Create PDF Compatible File**. Without them the file does not
+contain the picture Platen shows.
 
 On the product:
 
@@ -60,27 +64,40 @@ The tag on the right has exact numbers for all of it. Width and height are those
 the file. “Below the collar” is measured from the collar seam, the way print shops do it. Press the project’s name
 to change between centimetres and inches.
 
-## Working with PhotoCraft and VectorCraft
+## Working with an editor
 
-Both are free, from [getartcraft.com/apps](https://getartcraft.com/apps). Platen finds them by itself. If yours are
-somewhere unusual, press **Locate** in the project menu.
+Platen works with Adobe’s Photoshop and Illustrator, and with PhotoCraft and VectorCraft, which are free from
+[getartcraft.com/apps](https://getartcraft.com/apps). It finds the ones you have and offers those. If yours is somewhere
+unusual, press **Locate** in the project menu.
 
-**Edit in PhotoCraft** or **Edit in VectorCraft** opens the artwork there. From then on, what you change shows on the
-product before you save it, usually within half a second. Saving keeps it. Closing without saving puts the product back to the
-last saved version.
+**Edit in Photoshop**, or whichever you choose, opens the artwork there. From then on, what you change shows on the product
+before you save it. Saving keeps it. Closing without saving puts the product back to the last saved version.
 
-**Shapes and lettering in VectorCraft** and **Painting and photos in PhotoCraft** start a blank page
-exactly the size of the print area you are looking at, and put it on the product.
+**Shapes and lettering in…** and **Painting and photos in…** start a blank page exactly the size of the print area you are
+looking at, and put it on the product.
 
-The editors can be opened together, and Platen follows both.
-
-If the editor was already open when you pressed Edit, Platen leaves it alone and follows your saves instead. Quit the
-editor and press Edit again for the live view.
-
-On Linux, install the editors from their `.deb`, `.rpm` or `.tar.gz`. The AppImage does not include the command-line
-tools that Platen needs to read their formats.
+The editors can be opened together, and Platen follows all of them.
 
 Any other editor works too: save over the file in the project’s `art` folder and the product updates.
+
+### Photoshop and Illustrator
+
+Changes show about two seconds after you pause. It makes no difference whether the app was already open.
+
+- **On a Mac**, macOS asks once whether Platen may control Photoshop or Illustrator. Press **OK** (or **Allow**). If you pressed
+  Don’t Allow, turn it on in System Settings, Privacy & Security, Automation. Without it, changes show when you save. macOS may
+  ask again after Platen has updated.
+- **In Photoshop**, unsaved work shows for RGB and greyscale documents. CMYK ones show when you save.
+- **In Illustrator**, Platen notices changes to what you have selected, to words and to layers. Anything it misses shows with your
+  next change, or when you save.
+
+### PhotoCraft and VectorCraft
+
+Changes usually show within half a second. If the editor was already open when you pressed Edit, Platen leaves it alone and
+follows your saves instead. Quit the editor and press Edit again for the live view.
+
+On Linux, install them from their `.deb`, `.rpm` or `.tar.gz`. The AppImage does not include the command-line tools that
+Platen needs to read their formats.
 
 ## Products of your own
 
@@ -186,7 +203,8 @@ Press **Export** and tick what you need. Everything goes to a new folder under `
 - **Screen-print films**: a PDF with one page per ink in solid black at true size, with registration marks, and a white
   underbase for dark shirts. Print it at 100%.
 - **Spec sheet**: a PDF for the shop with sizes, distances and inks.
-- **Fill a PSD mockup…** puts your print into the smart object of a Photoshop mockup you already own. This needs PhotoCraft.
+- **Fill a PSD mockup…** puts your print into the smart object of a Photoshop mockup you already own. This needs PhotoCraft, or
+  Photoshop, which opens the mockup for a moment and closes it without changing it.
 
 Platen shows nearest RGB colours. If an ink has to match exactly, agree on a Pantone number with your printer.
 

@@ -13,7 +13,8 @@ for p in meta["packages"]:
     if p["name"] == "platen":
         continue
     print(f"{p['name']} {p['version']}, {p['license']}, {p['repository'] or 'https://crates.io/crates/' + p['name']}")
-    for f in sorted(pathlib.Path(p["manifest_path"]).parent.iterdir()):
+    root = pathlib.Path(p["manifest_path"]).parent
+    for f in sorted([*root.iterdir(), *root.glob("assets/*")]):  # some carry fonts with terms of their own
         if f.is_file() and f.name.upper().startswith(("LICEN", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT")):
             texts.setdefault(f.read_text("utf-8", "replace").strip(), []).append(p["name"])
 font = pathlib.Path("assets/fonts/OFL.txt").read_text("utf-8")

@@ -13,5 +13,6 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Platen opens your artwork in Photoshop or Illustrator, and shows your changes on the product as you make them.</string>
 </dict>
 </plist>

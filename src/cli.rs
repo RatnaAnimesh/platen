@@ -22,7 +22,7 @@ Platen: design merch, see it on real cloth, send it to print.
   platen mockup ART --out FILE.png         one picture of artwork on a product
        [--product ID] [--color NAME|#RRGGBB] [--area NAME] [--all-over] [--size PX] [--clear]
   platen psd MOCKUP.psd ART --out FILE.png [--layer NAME]
-                                           fill a Photoshop mockup's smart object (needs PhotoCraft)
+                                           fill a Photoshop mockup's smart object (needs PhotoCraft or Photoshop)
   platen products                          list products, colours and print areas
   platen add MODEL.glb PROJECT --height CM put a product of your own in a project, from a 3D model
        [--width CM | --depth CM]           measure another side instead

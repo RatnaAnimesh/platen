@@ -7,7 +7,7 @@ use eframe::egui::{
     UiBuilder, pos2, vec2,
 };
 use platen::export::Want;
-use platen::link::{PHOTO, SITE, VECTOR};
+use platen::link::{EDITORS, PHOTO, PHOTOSHOP, SITE};
 use platen::print;
 use platen::products::{PRODUCTS, Product};
 use platen::project::Dye;
@@ -274,11 +274,14 @@ impl App {
                 self.settings.save();
             }
         });
-        for e in [&PHOTO, &VECTOR] {
-            if !self.has(e) {
+        for e in EDITORS {
+            // Adobe makes nothing for Linux.
+            if !self.has(e) && !(e.adobe && cfg!(target_os = "linux")) {
                 ui.horizontal(|ui| {
                     ui.label(small(&look, format!("{} not found.", e.name)));
-                    ui.hyperlink_to(RichText::new("Get it free").underline(), SITE);
+                    if !e.adobe {
+                        ui.hyperlink_to(RichText::new("Get it free").underline(), SITE);
+                    }
                     if ui.link(RichText::new("Locate…").underline()).clicked() {
                         self.pick_editor(e);
                     }
@@ -332,9 +335,12 @@ impl App {
         });
         ui.separator();
         let here = self.area().name.to_lowercase();
-        let r = ui.add_enabled(self.has(&PHOTO), Button::new("Fill a PSD mockup…").frame_when_inactive(false));
+        let r = ui.add_enabled(
+            self.has(&PHOTO) || self.has(&PHOTOSHOP),
+            Button::new("Fill a PSD mockup…").frame_when_inactive(false),
+        );
         let r = r.on_hover_text(format!("Puts the {here} print into a Photoshop mockup’s smart object"));
-        if r.on_disabled_hover_text("This needs PhotoCraft, which is free").clicked() {
+        if r.on_disabled_hover_text("This needs Photoshop, or PhotoCraft, which is free").clicked() {
             self.fill_psd();
         }
     }

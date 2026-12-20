@@ -1,6 +1,6 @@
 //! Where projects and preferences live: `~/Platen`, in plain sight.
 
-use platen::link::{PHOTO, VECTOR};
+use platen::link::{self, Editor};
 use platen::products::INCH;
 use platen::project::{self, FILE, Project, free_name};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ pub struct Settings {
     /// Editors that are not where Platen looks by itself.
     pub photocraft: Option<PathBuf>,
     pub vectorcraft: Option<PathBuf>,
+    pub photoshop: Option<PathBuf>,
+    pub illustrator: Option<PathBuf>,
 }
 
 /// Centimetres inside, whichever the person prefers on screen.
@@ -63,16 +65,26 @@ pub fn tools() -> PathBuf {
 impl Settings {
     /// Preferences are not worth failing over: anything unreadable means the defaults.
     pub fn load() -> Self {
-        let s: Self = std::fs::read(root().join("settings.json"))
+        let mut s: Self = std::fs::read(root().join("settings.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        for (e, p) in [(&PHOTO, &s.photocraft), (&VECTOR, &s.vectorcraft)] {
-            if let Some(p) = p {
+        for e in link::EDITORS {
+            if let Some(p) = s.place(e) {
                 e.set_home(p);
             }
         }
         s
+    }
+
+    /// Where the person says an editor is.
+    pub fn place(&mut self, e: &Editor) -> &mut Option<PathBuf> {
+        match e.name {
+            "PhotoCraft" => &mut self.photocraft,
+            "VectorCraft" => &mut self.vectorcraft,
+            "Photoshop" => &mut self.photoshop,
+            _ => &mut self.illustrator,
+        }
     }
 
     pub fn save(&self) {

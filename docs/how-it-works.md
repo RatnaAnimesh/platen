@@ -16,7 +16,9 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/prep.rs`](../src/prep.rs) | Ink separation, halftones, knockout, die-cut outlines |
 | [`src/print.rs`](../src/print.rs), [`src/pdf.rs`](../src/pdf.rs), [`src/export.rs`](../src/export.rs) | Print files, films, spec sheets, mockups |
 | [`src/render/`](../src/render) | The renderer: [wgpu](https://wgpu.rs) and one [shader](../src/render/cloth.wgsl) |
-| [`src/link.rs`](../src/link.rs) | PhotoCraft and VectorCraft |
+| [`src/psd.rs`](../src/psd.rs) | Reading the finished picture out of a Photoshop file |
+| [`src/link.rs`](../src/link.rs) | The link to the editors |
+| [`src/adobe.rs`](../src/adobe.rs) | The same link, for Photoshop and Illustrator |
 | [`src/update.rs`](../src/update.rs) | Replacing an installed Platen with the newest release |
 | [`src/app/`](../src/app) | The window, in [egui](https://github.com/emilk/egui) |
 | [`examples/sew/`](../examples/sew) | The tailor: turns patterns into garments. Not part of the program |
@@ -102,7 +104,23 @@ saving over anything.
 - The token is in a file only the current user can read, and is deleted as soon as the editor has started.
 - Platen never changes the settings of ArtCraft’s programs and never controls a copy it did not start. If the editor is
   already running, Platen opens the file in it and watches for saves.
-- Other formats are read with the editors’ own `photocraft-cli` and `vectorcraft-cli`.
+- Formats Platen does not read itself are read with the editors’ own `photocraft-cli` and `vectorcraft-cli`.
+
+### Photoshop and Illustrator
+
+Adobe’s apps have no such connection, but they run scripts sent from outside: through Apple events on a Mac and COM on Windows.
+A helper that comes with the system (`osascript`, or `cscript`) carries [one script](../src/adobe/inside.jsx) in, which
+answers the same questions in the same form as the ArtCraft editors. Everything after that is shared.
+
+- Platen asks once a second, and asks for a picture only after the document has changed and then stayed the same until the
+  next question. The picture is saved as a copy, so the document keeps its name, its history and its unsaved mark.
+- Photoshop numbers the steps of its history, which tells whether something changed. Illustrator has nothing like that, so the script
+  describes what is selected, the words and the layers, and compares.
+- While the app is in a menu or a transformation it does not answer. Platen keeps showing the last picture and asks again.
+
+Photoshop files are read without Photoshop. They end with one flat copy of the document, drawn by Photoshop itself, so effects
+and text look exactly as they did there. Half-clear pixels in it lie on white, which Platen takes out again. Illustrator files are PDFs inside, and are drawn with
+[hayro](https://github.com/LaurenzV/hayro). Colours in other profiles, such as Display P3, Adobe RGB or CMYK, are converted to sRGB.
 
 ## Updates
 
@@ -146,11 +164,12 @@ adapter; on Linux a software one will do (`mesa-vulkan-drivers`). They run one a
 crash when one test closes its driver while another opens one. Some are skipped unless asked for:
 
 ```bash
-EDITOR=vector SHOT=/path/to/pictures cargo test --bin platen real_editor -- --ignored
+EDITOR=VectorCraft SHOT=/path/to/pictures cargo test --bin platen real_editor -- --ignored
 ```
 
-presses the button that opens the real editor, then waits for you to change something, save and quit. `EDITOR=photo` does the
-same for PhotoCraft. `cargo test sculta -- --ignored` downloads the real Sculta and builds a bottle with it, as GitHub does for every
+presses the button that opens the real editor, then waits for you to change something, save and quit. `EDITOR` can also be
+PhotoCraft, Photoshop or Illustrator. GitHub has none of them, so there the script for Adobe’s apps runs against
+[a stand-in](../src/adobe/fake.js), through the real helpers of macOS and Windows. `cargo test sculta -- --ignored` downloads the real Sculta and builds a bottle with it, as GitHub does for every
 pull request. `shot` and `film` draw the pictures in this documentation; see the comments above `shot` and
 `film` in [`src/app/tests.rs`](../src/app/tests.rs).
 
