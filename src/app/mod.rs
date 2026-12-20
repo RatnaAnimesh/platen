@@ -129,6 +129,13 @@ enum Msg {
         art: Art,
         spot: Spot,
     },
+    /// A product built from a recipe, and the one it is the new shape of, if any.
+    Built {
+        own: Result<platen::own::Own, String>,
+        project: PathBuf,
+        old: Option<String>,
+    },
+    GotSculta(Result<(), String>),
     Changed(String),
     Picked {
         paths: Vec<PathBuf>,
@@ -243,6 +250,7 @@ pub struct App {
     setup: bool,
     /// Models being made into products.
     bringing: usize,
+    recipes: own::Recipes,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors found on this computer. Looked for again whenever the window is returned to.
     installed: Vec<&'static str>,
@@ -297,6 +305,7 @@ impl App {
             drag: Drag::None,
             setup: false,
             bringing: 0,
+            recipes: own::Recipes::default(),
             links: HashMap::new(),
             installed: vec![],
             want: Want::default(),
@@ -466,7 +475,7 @@ impl App {
             if n > 0 {
                 (spot.at, spot.replace) = (None, None);
             }
-            if platen::model::readable(&path) {
+            if platen::model::readable(&path) || platen::sculta::readable(&path) {
                 self.bring(path, spot.project);
                 continue;
             }
@@ -907,6 +916,8 @@ impl App {
                 }
                 Msg::Picked { paths, spot } => self.add(paths, spot),
                 Msg::Brought { own, project } => self.brought(own, &project),
+                Msg::Built { own, project, old } => self.built(own, &project, old),
+                Msg::GotSculta(done) => self.got_sculta(done),
                 Msg::OpenProject(dir) => self.open_project(home::open(&dir)),
                 Msg::Located(editor, path) => {
                     editor.set_home(&path);
@@ -975,6 +986,7 @@ impl App {
         if let Some(p) = pasted {
             self.paste(&p);
         }
+        self.paste_recipe(ui);
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return; // the keys below belong to whatever has the focus
         }

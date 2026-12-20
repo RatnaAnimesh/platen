@@ -283,6 +283,65 @@ fn a_model_becomes_a_product_that_is_measured_and_printed_on() {
     assert_eq!(d.ui.state().project.items.len(), 2);
 }
 
+/// With a stand-in for Sculta; the real one is tried in `src/sculta.rs`.
+#[cfg(unix)]
+#[test]
+fn a_recipe_from_a_chat_becomes_a_product_and_changes_its_shape() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = Desk::new("recipe");
+    let paste = |d: &mut Desk, text: &str| {
+        d.ui.input_mut().events.push(egui::Event::Paste(text.into()));
+        d.ui.run_steps(2);
+    };
+    let answer = "Here you go:\n```\n# Travel case\ncase = box(7.2, 1, 14.7)\n```\nEnjoy!";
+    paste(&mut d, answer);
+    let said = |d: &Desk| d.ui.state().toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(said(&d).contains("gets it for you"), "{}", said(&d));
+    d.press("Add your own…");
+    d.button("Get Sculta"); // not pressed: it would download
+
+    let tools = home::tools();
+    std::fs::create_dir_all(&tools).unwrap();
+    crate::cli::tests::phone_case(&tools.join("case"));
+    let script = "#!/bin/sh
+        [ $1 = spec ] && echo 'box(sx,sy,sz)' && exit
+        grep -q bax $8 && echo 'ERR: there is no bax' >&2 && exit 1
+        cp $(dirname $0)/case $7\n";
+    std::fs::write(tools.join("sculta-0.4.7"), script).unwrap();
+    std::fs::set_permissions(tools.join("sculta-0.4.7"), PermissionsExt::from_mode(0o700)).unwrap();
+    d.ui.run_steps(3);
+    type_into(&mut d, "What it is, and how large", "a travel case");
+    d.press("Copy what to ask");
+    assert!(said(&d).starts_with("Copied"), "{}", said(&d));
+    paste(&mut d, "some other text");
+    assert!(said(&d).contains("no recipe"), "{}", said(&d));
+
+    // What went wrong is there to be sent back, where it was pasted.
+    paste(&mut d, &answer.replace("1,", "bax,"));
+    d.until("there is an explanation", |a| a.bringing == 0);
+    d.ui.run_steps(5);
+    d.button("Copy what to tell the chat");
+    paste(&mut d, answer);
+    d.until("the case is in the range", |a| a.item().own.is_some());
+    d.ui.run_steps(5);
+    let first = d.ui.state().item().product.clone();
+    assert!(d.ui.state().setup && d.ui.state().product().name == "Travel case", "{first}");
+    assert_eq!(d.ui.state().item().layers.len(), 1);
+
+    // A new answer changes that product, and undo changes it back.
+    d.button("Paste its new recipe");
+    paste(&mut d, answer);
+    d.until("it has its new shape", |a| a.item().product != first);
+    d.ui.run_steps(5);
+    let a = d.ui.state();
+    assert_eq!((a.project.items.len(), a.item().layers.len(), a.product().name), (2, 1, "Travel case"));
+    assert!(a.setup);
+    d.press("Undo");
+    assert_eq!(d.ui.state().item().product, first);
+    d.until("it is saved", |a| a.project == a.saved);
+    assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+}
+
 /// Replace what a field says, and leave it.
 fn type_into(d: &mut Desk, label: &str, text: &str) {
     d.button(label).click();

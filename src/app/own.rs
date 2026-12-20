@@ -2,10 +2,11 @@
 
 use super::home::Length;
 use super::look::{self, Look, choose, small, solid, strong, word};
-use super::{App, Msg, View};
+use super::{App, Msg, View, home};
 use eframe::egui::{self, Align, Button, DragValue, FontId, Layout, RichText, TextEdit, Ui, vec2};
 use platen::own::{self, HEIGHTS, SIDES, STRETCHED, Side, Spot, Surface, Up};
 use platen::project::Item;
+use platen::sculta::{self, Sculta};
 use platen::study::Level;
 use std::path::PathBuf;
 
@@ -44,12 +45,26 @@ fn naming(ui: &mut Ui, label: &str, now: &str, width: f32) -> Option<String> {
     (text != now).then_some(text)
 }
 
+/// What is on its way between the person, an AI chat and Sculta.
+#[derive(Default)]
+pub struct Recipes {
+    wish: String,
+    /// Why the last one could not be built.
+    trouble: Option<String>,
+    /// The panel closes while something is built. This brings it back.
+    reopen: bool,
+    getting: bool,
+}
+
+const WISH: &str = "What it is, and how large";
+
 impl App {
     /// Ask for a 3D model without holding up the window.
     fn pick_model(&self) {
         let (post, spot) = (self.post.clone(), self.spot());
         std::thread::spawn(move || {
-            let d = rfd::FileDialog::new().set_title("Choose a 3D model").add_filter("3D model", &["glb", "gltf"]);
+            let d = rfd::FileDialog::new().set_title("Choose a 3D model");
+            let d = d.add_filter("3D model", &["glb", "gltf", "sculta"]);
             if let Some(path) = d.pick_file() {
                 post.send(Msg::Picked { paths: vec![path], spot });
             }
@@ -58,6 +73,12 @@ impl App {
 
     /// Make a product of a 3D model. Shading it takes a few seconds.
     pub fn bring(&mut self, path: PathBuf, project: PathBuf) {
+        if sculta::readable(&path) {
+            return match std::fs::read_to_string(&path) {
+                Ok(recipe) => self.build(recipe, &path.file_stem().unwrap_or_default().to_string_lossy()),
+                Err(e) => self.fail(format!("{}: {e}", path.display())),
+            };
+        }
         self.bringing += 1;
         self.post.later(move || Msg::Brought { own: own::import(&project, &path), project });
     }
@@ -74,6 +95,118 @@ impl App {
                 self.enter_setup();
             }
             Ok(_) => {} // the person has moved on to another project
+        }
+    }
+
+    /// A chat's answer may be pasted anywhere but in a text field.
+    pub fn paste_recipe(&mut self, ui: &Ui) {
+        let wish = egui::Id::unique(WISH);
+        let typing = ui.ctx().text_edit_focused();
+        if typing && ui.ctx().memory(|m| m.focused()) != Some(wish) {
+            return;
+        }
+        let found = ui.input_mut(|i| {
+            let text = |e: &egui::Event| if let egui::Event::Paste(t) = e { sculta::recipe(t) } else { None };
+            let n = i.events.iter().position(|e| text(e).is_some())?;
+            text(&i.events.remove(n))
+        });
+        if let Some(recipe) = found {
+            let name = sculta::name(&recipe).unwrap_or("My product").to_string();
+            self.build(recipe, &name);
+        } else if !typing && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
+            self.fail("There is no recipe in what you copied, and no picture".into());
+        }
+    }
+
+    /// Build a recipe: a new shape for the product being set up, if that came from one, or else a new product.
+    fn build(&mut self, recipe: String, name: &str) {
+        let Some(sculta) = Sculta::find(&home::tools()) else {
+            return self.fail("Recipes need Sculta, a free program. “Add your own…” gets it for you".into());
+        };
+        let old = Some(&self.item().product).filter(|id| self.setup && own::recipe(&self.dir, id).is_some()).cloned();
+        let (project, name) = (self.dir.clone(), name.to_string());
+        (self.recipes.trouble, self.toast, self.bringing) = (None, None, self.bringing + 1);
+        self.post.later(move || Msg::Built { own: own::build(&project, &name, &recipe, &sculta), project, old });
+    }
+
+    pub fn built(&mut self, own: Result<own::Own, String>, project: &std::path::Path, old: Option<String>) {
+        let at = old.and_then(|old| self.project.items.iter().position(|i| i.product == old));
+        match (own, at) {
+            (Err(e), _) => {
+                self.bringing -= 1;
+                (self.recipes.trouble, self.recipes.reopen) = (Some(e), at.is_none());
+            }
+            // shortcut: earlier shapes stay in the products folder, as undo needs them; sweep it when folders grow.
+            (Ok(own), Some(n)) if project == self.dir => {
+                self.bringing -= 1;
+                self.project.items[n].reshape(own);
+                self.looks.clear(); // another shape may take other methods
+                self.face(self.area().name);
+            }
+            (own, _) => self.brought(own, project),
+        }
+    }
+
+    pub fn got_sculta(&mut self, done: Result<(), String>) {
+        self.recipes.getting = false;
+        if let Err(e) = done {
+            self.fail(e);
+        }
+    }
+
+    /// Have a chat write a recipe: what to ask it, and where its answer goes.
+    fn recipes(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        ui.reset_style(); // a menu's buttons look like text
+        ui.label(RichText::new("No model? Describe it").font(strong(15.0)));
+        let Some(sculta) = Sculta::find(&home::tools()) else {
+            ui.label("An AI chat you already use writes a recipe, and Sculta, a free program, builds it here.");
+            if self.recipes.getting {
+                ui.label(small(&look, "Getting Sculta…"));
+            } else if ui.button("Get Sculta").clicked() {
+                self.recipes.getting = true;
+                let (post, tools) = (self.post.clone(), home::tools());
+                std::thread::spawn(move || post.send(Msg::GotSculta(Sculta::get(&tools).map(|_| ()))));
+            }
+            ui.label(small(&look, "3 MB, from its makers on GitHub."));
+            ui.hyperlink_to(RichText::new("What is Sculta?").underline(), sculta::SITE);
+            return;
+        };
+        let label = ui.label(small(&look, WISH)).id;
+        let text = TextEdit::multiline(&mut self.recipes.wish).id(egui::Id::unique(WISH)).char_limit(2000);
+        let text = text.hint_text("A steel water bottle, 24 cm tall and 7 cm wide").desired_rows(2);
+        ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0))).labelled_by(label);
+        ui.add_enabled_ui(!self.recipes.wish.trim().is_empty(), |ui| {
+            if ui.button("Copy what to ask").clicked() {
+                match sculta.ask(&self.recipes.wish) {
+                    Ok(text) => {
+                        ui.ctx().copy_text(text);
+                        self.say("Copied. Paste it into any AI chat, then copy its answer.".into(), None);
+                    }
+                    Err(e) => self.fail(e),
+                }
+            }
+        });
+        if ui.button("Paste its answer").clicked() {
+            self.setup = false; // it is for a new product
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        self.trouble(ui);
+    }
+
+    fn trouble(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        let Some(why) = &self.recipes.trouble else { return };
+        ui.horizontal_top(|ui| {
+            look::mark(ui, &look, Level::Warn);
+            let short: String = why.chars().take(200).collect();
+            ui.add(egui::Label::new(small(&look, format!("It could not be built: {short}"))).wrap());
+        });
+        if ui.button("Copy what to tell the chat").clicked() {
+            ui.ctx().copy_text(format!(
+                "Sculta could not build that:\n\n{why}\n\nAnswer with the whole recipe, corrected."
+            ));
+            self.say("Copied. Paste it into the chat, then copy its new answer.".into(), None);
         }
     }
 
@@ -98,6 +231,9 @@ impl App {
             return;
         }
         let r = word(ui, &look, "Add your own…", FontId::proportional(15.0), false);
+        if std::mem::take(&mut self.recipes.reopen) {
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
+        }
         super::bars::panel(&r, egui::RectAlign::RIGHT_START, 270.0, |ui| {
             let look = self.look.on_tag();
             ui.label(RichText::new("Add your own product").font(strong(16.0)));
@@ -107,6 +243,8 @@ impl App {
                 ui.close();
             }
             ui.label(small(&look, "A GLB or glTF file. You can also drop it on the window."));
+            ui.add_space(6.0);
+            self.recipes(ui);
         });
     }
 
@@ -165,6 +303,18 @@ impl App {
                 let now = Up::ALL.iter().position(|u| u.0 == own.up).unwrap_or(0);
                 self.project.item_mut().alter(|o| o.stand(Up::ALL[(now + 1) % Up::ALL.len()].0));
                 self.face(self.product().areas[0].name);
+            }
+
+            if own::recipe(&self.dir, &self.item().product).is_some() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Shape").font(strong(15.0)));
+                ui.label(small(&look, "Tell the chat what to change, and copy its answer. Your artwork stays on."));
+                if self.bringing > 0 {
+                    ui.label(small(&look, "Building…"));
+                } else if ui.button("Paste its new recipe").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
+                self.trouble(ui);
             }
 
             ui.add_space(6.0);
