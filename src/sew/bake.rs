@@ -1,12 +1,12 @@
-//! Turn a draped cloth into the mesh the app ships: folded hems, smooth normals, ambient occlusion.
+//! Turn a draped cloth into a mesh: folded hems and smooth normals.
 
-use crate::cloth::Cloth;
-use crate::pattern::{Edge, Finish, Garment, Piece};
+use super::cloth::{Cloth, Finish, Garment};
+use crate::mesh::{Material, Mesh, Panel, Vertex};
 use glam::{Vec2, Vec3};
-use platen::mesh::{Mesh, Panel, Vertex};
 use std::collections::HashMap;
 
-pub fn mesh(g: &Garment, c: &Cloth, thickness: f32) -> Mesh {
+/// `thickness` is how far an open edge of each piece turns in on itself, cm.
+pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32]) -> Mesh {
     let mut particle_normal = vec![Vec3::ZERO; c.pos.len()];
     for t in &c.tris {
         let p = t.map(|i| c.particle[i]);
@@ -16,7 +16,7 @@ pub fn mesh(g: &Garment, c: &Cloth, thickness: f32) -> Mesh {
         }
     }
     let mut m = Mesh::default();
-    for (piece, cut) in g.pieces.iter().zip(&c.pieces) {
+    for ((piece, cut), thickness) in g.pieces.iter().zip(&c.pieces).zip(thickness) {
         let first = m.indices.len() as u32;
         let base = m.vertices.len();
         for i in cut.verts.clone() {
@@ -72,7 +72,7 @@ pub fn mesh(g: &Garment, c: &Cloth, thickness: f32) -> Mesh {
     m
 }
 
-pub fn finish_panel(m: &mut Mesh, name: &'static str, material: platen::mesh::Material, first: u32, flat: Vec2) {
+pub fn finish_panel(m: &mut Mesh, name: &'static str, material: Material, first: u32, flat: Vec2) {
     let indices = first..m.indices.len() as u32;
     let (uv_min, uv_max) = m.indices[first as usize..]
         .iter()
@@ -80,56 +80,6 @@ pub fn finish_panel(m: &mut Mesh, name: &'static str, material: platen::mesh::Ma
         .fold((Vec2::MAX, Vec2::MIN), |(a, b), v| (a.min(v), b.max(v)));
     m.panels.push(Panel { name, material, indices, uv_min, uv_max, flat });
 }
-
-/// Lay a flat piece onto the front panel, lifted off it: a kangaroo pocket, open at its slanted sides.
-pub fn pocket(m: &mut Mesh, lift: f32) {
-    let (top, bottom, y0, y1) = (11.5, 17.5, 1.8, 20.5);
-    let line = |a: [f32; 2], b: [f32; 2], finish| Edge { line: vec![a.into(), b.into()], finish, segments: 0 };
-    let mut g = Garment {
-        pieces: vec![Piece {
-            name: "pocket",
-            material: m.panel("front").unwrap().material,
-            edges: vec![
-                line([-bottom, y0], [bottom, y0], Finish::Seam),
-                line([bottom, y0], [bottom, 6.0], Finish::Seam),
-                line([bottom, 6.0], [top, y1], Finish::Hem),
-                line([top, y1], [-top, y1], Finish::Seam),
-                line([-top, y1], [-bottom, 6.0], Finish::Hem),
-                line([-bottom, 6.0], [-bottom, y0], Finish::Seam),
-            ],
-            place: Box::new(|p| p.extend(0.0)),
-            flat: Vec2::ZERO,
-        }],
-        seams: vec![],
-    };
-    let mut c = Cloth::sew(&mut g, 0.8);
-    let front = m.panel("front").unwrap().clone();
-    let under = &m.indices[front.indices.start as usize..front.indices.end as usize];
-    for (i, &p) in c.particle.iter().enumerate() {
-        let uv = c.uv[i];
-        // The front's own surface at this point of the pattern.
-        let (pos, normal) = under
-            .chunks_exact(3)
-            .find_map(|t| {
-                let [a, b, d] = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
-                let area = (b.uv - a.uv).perp_dot(d.uv - a.uv);
-                let w = [(b.uv - uv).perp_dot(d.uv - uv), (d.uv - uv).perp_dot(a.uv - uv)].map(|x| x / area);
-                let w = [w[0], w[1], 1.0 - w[0] - w[1]];
-                (area.abs() > 1e-6 && w.iter().all(|x| *x >= -1e-3)).then(|| {
-                    (a.pos * w[0] + b.pos * w[1] + d.pos * w[2], a.normal * w[0] + b.normal * w[1] + d.normal * w[2])
-                })
-            })
-            .expect("the pocket lies inside the front panel");
-        c.pos[p] = pos + normal.normalize() * lift * (0.5 + 0.5 * (c.edge[i].y / 3.0).min(1.0));
-    }
-    let patch = mesh(&g, &c, 0.3);
-    let (base, first) = (m.vertices.len() as u32, m.indices.len() as u32);
-    m.vertices.extend(patch.vertices);
-    m.indices.extend(patch.indices.iter().map(|i| i + base));
-    finish_panel(m, "pocket", front.material, first, front.flat + Vec2::new(0.0, -36.0));
-}
-
-// --- Ambient occlusion -------------------------------------------------------------------------
 
 /// A plain shaded picture, for judging folds while working on a pattern.
 pub fn preview(m: &Mesh, yaw: f32, size: u32) -> image::RgbImage {

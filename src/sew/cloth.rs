@@ -1,0 +1,736 @@
+//! Cut, sew and drape: pattern pieces become one particle system, solved with small-step XPBD.
+
+use super::body::Body;
+use crate::mesh::{EDGE_MAX, Material};
+use glam::{Vec2, Vec3};
+use rayon::prelude::*;
+use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Finish {
+    /// Joined to another edge.
+    Seam,
+    /// A folded, stitched opening.
+    Hem,
+    /// Cut edge drawn plain (a rib's top, a fold).
+    Plain,
+}
+
+pub struct Edge {
+    pub line: Vec<Vec2>,
+    pub finish: Finish,
+    /// Straight segments the edge is divided into; sewn edges share a count.
+    pub segments: usize,
+    /// How long elastic makes it, as a share of its length on the pattern.
+    pub elastic: f32,
+}
+
+/// How a cloth behaves, as the solver wants it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Give {
+    /// Compliance across and along the grain, and on the bias between them.
+    pub stretch: [f32; 3],
+    pub bend: f32,
+    /// How far the cloth rides off the body, cm.
+    pub thickness: f32,
+    /// Degrees the grain is turned on the piece.
+    pub grain: f32,
+}
+
+/// A pattern piece, drawn as seen from outside the garment, counter-clockwise. Two pieces sewn
+/// together therefore usually run along their shared seam in opposite directions.
+pub struct Piece {
+    pub name: &'static str,
+    pub material: Material,
+    /// The outline, in order.
+    pub edges: Vec<Edge>,
+    /// Lines on the piece that something is sewn to. They are numbered after the outline's edges.
+    pub inner: Vec<Edge>,
+    /// Outlines of parts that are cut away.
+    pub holes: Vec<Vec<Vec2>>,
+    /// Where each flat point starts in 3D, before draping.
+    pub place: Box<dyn Fn(Vec2) -> Vec3 + Send + Sync>,
+    pub flat: Vec2,
+    pub give: Give,
+    /// It stays where it is and holds what is sewn to it.
+    pub still: bool,
+}
+
+/// A piece and one of its edges, twice. They are joined end to start, or start to start if flipped.
+pub struct Seam {
+    pub a: (usize, usize),
+    pub b: (usize, usize),
+    pub flip: bool,
+}
+
+pub struct Garment {
+    pub pieces: Vec<Piece>,
+    pub seams: Vec<Seam>,
+}
+
+pub fn length(line: &[Vec2]) -> f32 {
+    line.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+/// `n + 1` points evenly spaced along a polyline.
+pub fn resample(line: &[Vec2], n: usize) -> Vec<Vec2> {
+    let total = length(line);
+    let mut out = Vec::with_capacity(n + 1);
+    let (mut seg, mut walked) = (0, 0.0);
+    for i in 0..=n {
+        let want = total * i as f32 / n as f32;
+        while seg + 2 < line.len() && walked + line[seg].distance(line[seg + 1]) < want {
+            walked += line[seg].distance(line[seg + 1]);
+            seg += 1;
+        }
+        let d = line[seg].distance(line[seg + 1]).max(1e-6);
+        out.push(line[seg].lerp(line[seg + 1], ((want - walked) / d).clamp(0.0, 1.0)));
+    }
+    out
+}
+
+impl Piece {
+    fn edge(&self, n: usize) -> &Edge {
+        self.edges.get(n).unwrap_or_else(|| &self.inner[n - self.edges.len()])
+    }
+
+    fn edge_mut(&mut self, n: usize) -> &mut Edge {
+        let outline = self.edges.len();
+        if n < outline { &mut self.edges[n] } else { &mut self.inner[n - outline] }
+    }
+}
+
+impl Garment {
+    /// Divide every edge to about `h` cm, giving both sides of a seam the same count.
+    fn divide(&mut self, h: f32) {
+        for p in &mut self.pieces {
+            for e in p.edges.iter_mut().chain(&mut p.inner) {
+                e.segments = ((length(&e.line) / h).round() as usize).max(1);
+            }
+        }
+        // An edge may be in more than one seam, so a count may have to travel.
+        for _ in 0..4 {
+            for s in &self.seams {
+                let n = [s.a, s.b].map(|(p, e)| self.pieces[p].edge(e).segments);
+                for (p, e) in [s.a, s.b] {
+                    self.pieces[p].edge_mut(e).segments = n[0].max(n[1]);
+                }
+            }
+        }
+    }
+}
+
+impl Garment {
+    /// The piece another lies flat on, being sewn to nothing but lines on it; and how it is turned and moved to
+    /// get there: by this angle about the first point, and then to the second.
+    fn lies_on(&self, piece: usize) -> Option<(usize, f32, Vec2, Vec2)> {
+        let mut host = None;
+        let mut pairs = vec![];
+        for s in self.seams.iter().filter(|s| s.a.0 == piece || s.b.0 == piece) {
+            let (mine, other) = if s.a.0 == piece { (s.a, s.b) } else { (s.b, s.a) };
+            let on_line = other.0 != piece && other.1 >= self.pieces[other.0].edges.len();
+            if !on_line || host.is_some_and(|h| h != other.0) {
+                return None;
+            }
+            host = Some(other.0);
+            let (a, mut b) = (&self.pieces[piece].edge(mine.1).line, self.pieces[other.0].edge(other.1).line.clone());
+            if !s.flip {
+                b.reverse();
+            }
+            pairs.extend(resample(a, 8).into_iter().zip(resample(&b, 8)));
+        }
+        let n = pairs.len().max(1) as f32;
+        let (here, there) = pairs.iter().fold((Vec2::ZERO, Vec2::ZERO), |(a, b), p| (a + p.0 / n, b + p.1 / n));
+        let turn = pairs.iter().fold(Vec2::ZERO, |t, (a, b)| {
+            let (a, b) = (*a - here, *b - there);
+            t + Vec2::new(a.dot(b), a.perp_dot(b))
+        });
+        Some((host?, turn.y.atan2(turn.x), here, there))
+    }
+}
+
+pub struct Cut {
+    /// Range of `Cloth::uv` / `Cloth::particle` this piece owns.
+    pub verts: Range<usize>,
+    pub tris: Range<usize>,
+}
+
+struct Spring {
+    a: usize,
+    b: usize,
+    rest: f32,
+    give: f32,
+}
+
+pub struct Cloth {
+    pub pieces: Vec<Cut>,
+    pub uv: Vec<Vec2>,
+    /// Drawn vertex → simulated particle. Vertices along a seam share one.
+    pub particle: Vec<usize>,
+    pub tris: Vec<[usize; 3]>,
+    pub pos: Vec<Vec3>,
+    /// Distance along the pattern to the nearest hem and seam.
+    pub edge: Vec<Vec2>,
+    vel: Vec<Vec3>,
+    springs: Vec<Spring>,
+    bends: Vec<Spring>,
+    neighbours: Vec<HashSet<usize>>,
+    patches: Vec<Over>,
+    /// How far each particle rides off the body.
+    lift: Vec<f32>,
+    still: Vec<bool>,
+    /// Particles held in place, and where.
+    pub held: HashMap<usize, Vec3>,
+    close: Vec<(usize, usize)>,
+    steps: usize,
+    spacing: f32,
+}
+
+/// A point of a patch lies on the piece it is sewn to, over three particles of it.
+struct Over {
+    p: usize,
+    on: [usize; 3],
+    share: Vec3,
+}
+
+/// A way of letting cloth go for a while.
+#[derive(Clone, Copy)]
+pub struct Fall {
+    pub gravity: f32,
+    pub damping: f32,
+    /// A multiple of what the cloth's own bending gives way.
+    pub bend: f32,
+    /// Whether cloth pushes cloth away. Off while seams pull together, or folds lock in place.
+    pub touches: bool,
+}
+
+impl Fall {
+    /// The seams pull together.
+    pub const GATHER: Self = Self { gravity: 98.0, damping: 10.0, bend: 0.1, touches: false };
+    pub const DROP: Self = Self { gravity: 981.0, damping: 1.5, bend: 1.0, touches: true };
+    pub const SETTLE: Self = Self { damping: 9.0, ..Self::DROP };
+}
+
+pub fn inside(poly: &[Vec2], p: Vec2) -> bool {
+    let mut hit = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            hit = !hit;
+        }
+    }
+    hit
+}
+
+pub fn to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+    p.distance(a + (b - a) * t)
+}
+
+fn to_edges<'a>(p: Vec2, edges: impl Iterator<Item = &'a Edge>) -> f32 {
+    edges.flat_map(|e| e.line.windows(2)).map(|w| to_segment(p, w[0], w[1])).fold(EDGE_MAX, f32::min)
+}
+
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// The triangle a point is in, or the nearest to it, and its shares of the three corners.
+fn locate(uv: &[Vec2], tris: &[[usize; 3]], at: Vec2) -> Option<([usize; 3], Vec3)> {
+    let mut best: Option<([usize; 3], Vec3)> = None;
+    for t in tris {
+        let [a, b, c] = t.map(|i| uv[i]);
+        let area = (b - a).perp_dot(c - a);
+        let (u, v) = ((b - at).perp_dot(c - at) / area, (c - at).perp_dot(a - at) / area);
+        let w = Vec3::new(u, v, 1.0 - u - v);
+        if best.is_none_or(|b| w.min_element() > b.1.min_element()) {
+            best = Some((*t, w));
+            if w.min_element() >= 0.0 {
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// A piece's triangles, its points, and for every edge and inner line the points along it.
+type Flat = (Vec<[usize; 3]>, Vec<Vec2>, Vec<Vec<usize>>);
+
+/// Fill a piece with triangles whose sides are about `spacing` long.
+fn fill(piece: &Piece, spacing: f32) -> Result<Flat, String> {
+    let crossed = || format!("The outline of “{}” crosses itself", piece.name);
+    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+    let mut points: Vec<Vec2> = vec![];
+    let mut add = |cdt: &mut ConstrainedDelaunayTriangulation<_>, p: Vec2| {
+        let h = cdt.insert(Point2::new(f64::from(p.x), f64::from(p.y))).map_err(|_| crossed())?;
+        if h.index() == points.len() {
+            points.push(p);
+        }
+        Ok::<_, String>(h)
+    };
+    let mut outline = vec![];
+    let mut ids: Vec<Vec<usize>> = vec![];
+    for e in &piece.edges {
+        let first = outline.len();
+        outline.extend(resample(&e.line, e.segments).into_iter().take(e.segments));
+        ids.push((first..=outline.len()).collect());
+    }
+    if let Some(last) = ids.last_mut().and_then(|l| l.last_mut()) {
+        *last = 0;
+    }
+    let handles = outline.iter().map(|p| add(&mut cdt, *p)).collect::<Result<Vec<_>, _>>()?;
+    if cdt.num_vertices() != outline.len() || outline.len() < 3 {
+        return Err(crossed());
+    }
+    for i in 0..handles.len() {
+        let (a, b) = (handles[i], handles[(i + 1) % handles.len()]);
+        if !cdt.can_add_constraint(a, b) {
+            return Err(crossed());
+        }
+        cdt.add_constraint(a, b);
+    }
+    let mut lines = vec![];
+    for e in &piece.inner {
+        let mut chain = vec![];
+        for p in resample(&e.line, e.segments) {
+            // Right at the outline it meets a point that is there already: a new one would be a hole in the seam.
+            let near = outline.iter().position(|o| o.distance(p) < spacing * 0.55);
+            let h = near.map_or_else(|| add(&mut cdt, p), |i| Ok(handles[i]))?;
+            chain.push(h);
+        }
+        for w in chain.windows(2) {
+            if w[0] != w[1] && cdt.can_add_constraint(w[0], w[1]) {
+                cdt.add_constraint(w[0], w[1]);
+            }
+        }
+        ids.push(chain.iter().map(|h| h.index()).collect());
+        lines.push(e.line.as_slice());
+    }
+    let (lo, hi) = outline.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+    let row = spacing * 0.866;
+    for j in 0..=((hi.y - lo.y) / row) as i32 {
+        for i in 0..=((hi.x - lo.x) / spacing) as i32 + 1 {
+            let shift = if j % 2 == 0 { 0.0 } else { 0.5 };
+            let p = lo + Vec2::new((i as f32 + shift) * spacing, j as f32 * row);
+            let off = |a: Vec2, b: Vec2| to_segment(p, a, b) > spacing * 0.6;
+            let clear = (0..outline.len()).all(|k| off(outline[k], outline[(k + 1) % outline.len()]))
+                && lines.iter().all(|l| l.windows(2).all(|w| off(w[0], w[1])));
+            if clear && inside(&outline, p) {
+                add(&mut cdt, p)?;
+            }
+        }
+    }
+    let mut tris = vec![];
+    for f in cdt.inner_faces() {
+        let t = f.vertices().map(|v| v.index());
+        let mid = (points[t[0]] + points[t[1]] + points[t[2]]) / 3.0;
+        let area = (points[t[1]] - points[t[0]]).perp_dot(points[t[2]] - points[t[0]]).abs();
+        // Rounding along a straight edge leaves slivers outside it; they are not cloth.
+        let cloth = inside(&outline, mid) && !piece.holes.iter().any(|h| inside(h, mid));
+        if area > 1e-3 * spacing * spacing && cloth {
+            tris.push(t);
+        }
+    }
+    if tris.is_empty() { Err(format!("“{}” has no cloth in it", piece.name)) } else { Ok((tris, points, ids)) }
+}
+
+impl Cloth {
+    /// Sew the pieces together where they were placed. Says what is wrong with a pattern that cannot be cut.
+    pub fn sew(g: &mut Garment, spacing: f32) -> Result<Self, String> {
+        g.divide(spacing);
+        let flat = g.pieces.par_iter().map(|p| fill(p, spacing)).collect::<Result<Vec<_>, _>>()?;
+        let (mut uv, mut start, mut tris, mut edge) = (vec![], vec![], vec![], vec![]);
+        let mut pieces = vec![];
+        // boundary[piece][edge] = vertex ids along it, both ends included
+        let mut boundary: Vec<Vec<Vec<usize>>> = vec![];
+        for (piece, (mine, points, ids)) in g.pieces.iter().zip(flat) {
+            let (v0, t0) = (uv.len(), tris.len());
+            tris.extend(mine.into_iter().map(|t| t.map(|i| i + v0)));
+            boundary.push(ids.into_iter().map(|l| l.into_iter().map(|i| i + v0).collect()).collect());
+            let near = |p: &Vec2| {
+                let of = |f: Finish| {
+                    let inner = piece.inner.iter().filter(move |e| f == Finish::Seam && e.finish == f);
+                    to_edges(*p, piece.edges.iter().filter(move |e| e.finish == f).chain(inner))
+                };
+                (Vec2::new(of(Finish::Hem), of(Finish::Seam)), (piece.place)(*p))
+            };
+            let (e, s): (Vec<_>, Vec<_>) = points.par_iter().map(near).unzip();
+            edge.extend(e);
+            start.extend(s);
+            uv.extend(points);
+            pieces.push(Cut { verts: v0..uv.len(), tris: t0..tris.len() });
+        }
+
+        let mut parent: Vec<usize> = (0..uv.len()).collect();
+        for s in &g.seams {
+            let (a, b) = (&boundary[s.a.0][s.a.1], &boundary[s.b.0][s.b.1]);
+            for (i, &a) in a.iter().enumerate() {
+                let Some(&b) = b.get(if s.flip { i } else { b.len().wrapping_sub(1 + i) }) else { continue };
+                let (a, b) = (find(&mut parent, a), find(&mut parent, b));
+                parent[a] = b;
+            }
+        }
+        let mut dense = HashMap::new();
+        let particle: Vec<usize> = (0..uv.len())
+            .map(|i| {
+                let root = find(&mut parent, i);
+                let next = dense.len();
+                *dense.entry(root).or_insert(next)
+            })
+            .collect();
+        let n = dense.len();
+        let (mut pos, mut count) = (vec![Vec3::ZERO; n], vec![0.0; n]);
+        let (mut lift, mut still) = (vec![0.0_f32; n], vec![false; n]);
+        for (piece, cut) in g.pieces.iter().zip(&pieces) {
+            for i in cut.verts.clone() {
+                let p = particle[i];
+                // What stays put says where its seams are.
+                let w = if piece.still { 1e6 } else { 1.0 };
+                pos[p] += start[i] * w;
+                count[p] += w;
+                lift[p] = lift[p].max(piece.give.thickness);
+                still[p] |= piece.still;
+            }
+        }
+        pos.iter_mut().zip(&count).for_each(|(p, c)| *p /= *c);
+
+        // A patch pocket starts on top of its cloth, and stays on that side of it.
+        let mut patches = vec![];
+        for (i, cut) in pieces.iter().enumerate() {
+            let Some((host, turn, here, there)) = g.lies_on(i) else { continue };
+            for v in cut.verts.clone() {
+                let at = Vec2::from_angle(turn).rotate(uv[v] - here) + there;
+                let Some((on, share)) = locate(&uv, &tris[pieces[host].tris.clone()], at) else { continue };
+                let on = on.map(|k| particle[k]);
+                if !on.contains(&particle[v]) {
+                    let [a, b, c] = on.map(|k| pos[k]);
+                    let up = (b - a).cross(c - a).normalize_or_zero();
+                    pos[particle[v]] = a * share.x + b * share.y + c * share.z + up * spacing * 0.5;
+                    patches.push(Over { p: particle[v], on, share });
+                }
+            }
+        }
+
+        // Elastic shortens the sides along its edge.
+        let mut shorter: HashMap<(usize, usize), f32> = HashMap::new();
+        for (piece, ids) in g.pieces.iter().zip(&boundary) {
+            for (e, ids) in piece.edges.iter().chain(&piece.inner).zip(ids).filter(|(e, _)| e.elastic != 1.0) {
+                for w in ids.windows(2) {
+                    let (a, b) = (particle[w[0]], particle[w[1]]);
+                    shorter.insert((a.min(b), a.max(b)), e.elastic);
+                }
+            }
+        }
+
+        // Springs along every triangle side, at the length it has on the flat pattern.
+        struct Side {
+            far: usize,
+            len: f32,
+            along: f32,
+            away: f32,
+            give: f32,
+            bend: f32,
+        }
+        // The cloth was tuned at 0.95 cm. A particle of a coarser net carries more of it.
+        let heavy = (spacing / 0.95).powi(2);
+        let mut sides: HashMap<(usize, usize), Vec<Side>> = HashMap::new();
+        for (piece, cut) in g.pieces.iter().zip(&pieces) {
+            let grain = Vec2::from_angle(piece.give.grain.to_radians());
+            for t in &tris[cut.tris.clone()] {
+                for k in 0..3 {
+                    let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                    let (pa, pb) = (particle[a], particle[b]);
+                    if pa == pb {
+                        continue; // sewn to itself within a stitch, at the point of a dart
+                    }
+                    let (a, b) = if pa < pb { (a, b) } else { (b, a) };
+                    let len = uv[a].distance(uv[b]).max(1e-4);
+                    // The far corner, measured along and away from this side, to unfold across it later.
+                    let dir = (uv[b] - uv[a]) / len;
+                    let rel = uv[c] - uv[a];
+                    // Along a thread its own give counts; between threads they shear.
+                    let (x, y) = (grain.dot(dir).powi(2), grain.perp_dot(dir).powi(2));
+                    let [weft, warp, bias] = piece.give.stretch;
+                    let give = weft * x * x + warp * y * y + bias * 2.0 * x * y;
+                    sides.entry((pa.min(pb), pa.max(pb))).or_default().push(Side {
+                        far: particle[c],
+                        len,
+                        along: rel.dot(dir),
+                        away: rel.perp_dot(dir).abs(),
+                        give: give * heavy,
+                        bend: piece.give.bend * heavy,
+                    });
+                }
+            }
+        }
+        let (mut springs, mut bends) = (vec![], vec![]);
+        let mut neighbours = vec![HashSet::new(); n];
+        let mut link = |a: usize, b: usize| {
+            neighbours[a].insert(b);
+            neighbours[b].insert(a);
+        };
+        let mut ordered: Vec<_> = sides.into_iter().collect();
+        ordered.sort_by_key(|(k, _)| *k);
+        for ((a, b), around) in ordered {
+            let pull = shorter.get(&(a, b)).copied().unwrap_or(1.0);
+            for s in &around {
+                springs.push(Spring { a, b, rest: s.len * pull, give: s.give });
+            }
+            link(a, b);
+            if let [s, t] = &around[..]
+                && s.far != t.far
+            {
+                let rest = Vec2::new(s.along - t.along, s.away + t.away).length();
+                bends.push(Spring { a: s.far, b: t.far, rest, give: (s.bend + t.bend) / 2.0 });
+                link(s.far, t.far);
+            }
+        }
+        // A fixed shuffle stops the solver from favouring one direction across the cloth.
+        let mut seed = 0x2545_f491_u32;
+        for list in [&mut springs, &mut bends] {
+            for i in (1..list.len()).rev() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                list.swap(i, (seed >> 8) as usize % (i + 1));
+            }
+        }
+        Ok(Cloth {
+            pieces,
+            uv,
+            particle,
+            tris,
+            vel: vec![Vec3::ZERO; n],
+            pos,
+            edge,
+            springs,
+            bends,
+            neighbours,
+            patches,
+            lift,
+            still,
+            held: HashMap::new(),
+            close: vec![],
+            steps: 0,
+            spacing,
+        })
+    }
+
+    /// Hang there as an earlier cut of the same garment does. `same` gives a piece's number in that one.
+    pub fn follow(&mut self, old: &Cloth, same: impl Fn(usize) -> Option<usize> + Sync) {
+        let found: Vec<(usize, Vec3)> = self
+            .pieces
+            .par_iter()
+            .enumerate()
+            .filter_map(|(i, cut)| Some((cut, old.pieces.get(same(i)?)?)))
+            .flat_map_iter(|(cut, was)| cut.verts.clone().map(move |v| (v, was)))
+            .filter_map(|(v, was)| Some((self.particle[v], old.locate(was, self.uv[v])?)))
+            .collect();
+        let (mut sum, mut count) = (vec![Vec3::ZERO; self.pos.len()], vec![0.0; self.pos.len()]);
+        for (p, at) in found {
+            sum[p] += at;
+            count[p] += 1.0;
+        }
+        for p in (0..sum.len()).filter(|p| count[*p] > 0.0) {
+            self.pos[p] = sum[p] / count[p];
+        }
+    }
+
+    /// Where a point of a piece hangs. Beyond the cloth, where it would if there were more of it.
+    fn locate(&self, piece: &Cut, at: Vec2) -> Option<Vec3> {
+        let (on, w) = locate(&self.uv, &self.tris[piece.tris.clone()], at)?;
+        // Not too far beyond, or a narrow triangle would throw it across the room.
+        let w = if w.min_element() < -1.5 { Vec3::splat(1.0 / 3.0) } else { w };
+        let [a, b, c] = on.map(|i| self.pos[self.particle[i]]);
+        Some(a * w.x + b * w.y + c * w.z)
+    }
+
+    /// The particle nearest to a point of a piece.
+    pub fn nearest(&self, piece: usize, at: Vec2) -> Option<usize> {
+        let all = self.pieces.get(piece)?.verts.clone();
+        let far = |i: &usize| self.uv[*i].distance_squared(at);
+        all.min_by(|a, b| far(a).total_cmp(&far(b))).map(|i| self.particle[i])
+    }
+
+    /// Sew, fall and come to rest, as a garment that is put on does.
+    pub fn drape(&mut self, body: &Body) {
+        self.fall(body, Fall::GATHER, 0.8);
+        self.fall(body, Fall::DROP, 2.4);
+        self.fall(body, Fall::SETTLE, 0.8);
+    }
+
+    /// Let the cloth go for `seconds`.
+    pub fn fall(&mut self, body: &Body, how: Fall, seconds: f32) {
+        // A coarse net is for working with: it can take longer steps.
+        let dt = if self.spacing > 1.5 { 1.0 / 750.0 } else { 1.0 / 1500.0 };
+        let n = self.pos.len();
+        let weight: Vec<f32> =
+            (0..n).map(|i| if self.still[i] || self.held.contains_key(&i) { 0.0 } else { 1.0 }).collect();
+        for (&i, &at) in &self.held {
+            (self.pos[i], self.vel[i]) = (at, Vec3::ZERO);
+        }
+        let keep = (-how.damping * dt).exp();
+        let (ground, figure) = (body.floor() + 0.3, body.figure());
+        let mut prev = self.pos.clone();
+        for _ in 0..(seconds / dt) as usize {
+            prev.copy_from_slice(&self.pos);
+            for i in 0..n {
+                if weight[i] > 0.0 {
+                    self.vel[i].y -= how.gravity * dt;
+                    self.pos[i] += self.vel[i] * dt;
+                }
+            }
+            for (list, times) in [(&self.springs, 1.0), (&self.bends, how.bend)] {
+                for s in list {
+                    let d = self.pos[s.b] - self.pos[s.a];
+                    let len = d.length().max(1e-6);
+                    let w = weight[s.a] + weight[s.b];
+                    if w > 0.0 {
+                        let push = d * ((len - s.rest) / len / (w + s.give * times / (dt * dt)));
+                        self.pos[s.a] += push * weight[s.a];
+                        self.pos[s.b] -= push * weight[s.b];
+                    }
+                }
+            }
+            if how.touches {
+                if self.steps.is_multiple_of(24) {
+                    self.close = self.contacts();
+                }
+                self.steps += 1;
+                let apart = self.spacing * 0.75;
+                for &(a, b) in &self.close {
+                    let d = self.pos[b] - self.pos[a];
+                    let len = d.length();
+                    if len < apart && len > 1e-6 {
+                        let push = d * ((len - apart) / len * 0.25);
+                        self.pos[a] += push * weight[a];
+                        self.pos[b] -= push * weight[b];
+                    }
+                }
+            }
+            for o in &self.patches {
+                let [a, b, c] = o.on.map(|k| self.pos[k]);
+                let up = (b - a).cross(c - a).normalize_or_zero();
+                let off = (self.pos[o.p] - a * o.share.x - b * o.share.y - c * o.share.z).dot(up);
+                if off < 0.35 {
+                    let push = up * ((0.35 - off) / 2.0);
+                    self.pos[o.p] += push * weight[o.p];
+                    o.on.iter().for_each(|k| self.pos[*k] -= push * weight[*k]);
+                }
+            }
+            let lift = &self.lift;
+            self.pos.par_iter_mut().enumerate().with_min_len(256).for_each(|(i, p)| {
+                if weight[i] == 0.0 {
+                    return;
+                }
+                p.y = p.y.max(ground);
+                let Some((d, normal)) = figure.sample(*p, lift[i]) else { return };
+                let depth = lift[i] - d;
+                if depth > 0.0 {
+                    *p += normal * depth;
+                    // Friction: give back part of the sideways slip.
+                    let slip = *p - prev[i];
+                    let side = slip - normal * slip.dot(normal);
+                    *p -= side * 0.35;
+                }
+            });
+            let top = 400.0; // cm/s, so a badly placed piece cannot explode
+            for i in 0..n {
+                self.vel[i] = ((self.pos[i] - prev[i]) / dt).clamp_length_max(top) * keep;
+            }
+        }
+    }
+
+    /// How fast the quicker part of it still moves, cm/s.
+    pub fn unrest(&self) -> f32 {
+        let mut v: Vec<f32> = self.vel.iter().map(|v| v.length()).collect();
+        let k = v.len() * 9 / 10;
+        if v.is_empty() { 0.0 } else { *v.select_nth_unstable_by(k, f32::total_cmp).1 }
+    }
+
+    /// Pairs of particles that are near in space but not on the pattern.
+    fn contacts(&self) -> Vec<(usize, usize)> {
+        let cell = self.spacing * 1.2;
+        let at = |p: Vec3| (p / cell).floor().as_ivec3();
+        let mut grid: HashMap<glam::IVec3, Vec<usize>> = HashMap::new();
+        for (i, &p) in self.pos.iter().enumerate() {
+            grid.entry(at(p)).or_default().push(i);
+        }
+        let mut pairs: Vec<(usize, usize)> = (0..self.pos.len())
+            .into_par_iter()
+            .flat_map_iter(|i| {
+                let c = at(self.pos[i]);
+                let mut found = vec![];
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            for &j in grid.get(&(c + glam::IVec3::new(dx, dy, dz))).into_iter().flatten() {
+                                if j > i && self.pos[i].distance(self.pos[j]) < cell && !self.neighbours[i].contains(&j)
+                                {
+                                    found.push((i, j));
+                                }
+                            }
+                        }
+                    }
+                }
+                found
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
+    /// Ease out solver noise without moving folds: one shrinking and one growing Laplacian pass.
+    pub fn smooth(&mut self, passes: usize) {
+        let mut ring = vec![vec![]; self.pos.len()];
+        for s in &self.springs {
+            ring[s.a].push(s.b);
+            ring[s.b].push(s.a);
+        }
+        for r in &mut ring {
+            r.sort_unstable();
+            r.dedup();
+        }
+        for pass in 0..passes * 2 {
+            let k = if pass % 2 == 0 { 0.5 } else { -0.52 };
+            self.pos = (0..self.pos.len())
+                .into_par_iter()
+                .map(|i| {
+                    let mean = ring[i].iter().map(|&j| self.pos[j]).sum::<Vec3>() / ring[i].len().max(1) as f32;
+                    self.pos[i] + (mean - self.pos[i]) * k
+                })
+                .collect();
+        }
+    }
+
+    /// Mean and worst stretch of the sewn cloth against its pattern, as ratios.
+    pub fn strain(&self) -> (f32, f32) {
+        let each = self.springs.iter().map(|s| (self.pos[s.a].distance(self.pos[s.b]) / s.rest - 1.0).abs());
+        (each.clone().sum::<f32>() / self.springs.len().max(1) as f32, each.fold(0.0, f32::max))
+    }
+
+    /// At each drawn point, how long the cloth is across its pattern, along it and whichever way it is pulled
+    /// most, against how it was cut.
+    pub fn stretched(&self) -> Vec<Vec3> {
+        let (mut sum, mut count) = (vec![Vec3::ZERO; self.uv.len()], vec![0.0_f32; self.uv.len()]);
+        for t in &self.tris {
+            let (u, p) = (t.map(|i| self.uv[i]), t.map(|i| self.pos[self.particle[i]]));
+            let (a, b) = (u[1] - u[0], u[2] - u[0]);
+            let (e, f) = (p[1] - p[0], p[2] - p[0]);
+            let area = a.perp_dot(b);
+            let across = (e * b.y - f * a.y) / area;
+            let along = (f * a.x - e * b.x) / area;
+            let (x, y, xy) = (across.length_squared(), along.length_squared(), across.dot(along));
+            let most = ((x + y) / 2.0 + (((x - y) / 2.0).powi(2) + xy * xy).sqrt()).sqrt();
+            for i in *t {
+                sum[i] += Vec3::new(x.sqrt(), y.sqrt(), most) * area.abs();
+                count[i] += area.abs();
+            }
+        }
+        sum.iter().zip(&count).map(|(s, c)| if *c > 0.0 { *s / *c } else { Vec3::ONE }).collect()
+    }
+}

@@ -4,11 +4,27 @@
 //! pattern piece, artwork placed at "30 cm wide" is 30 cm of real cloth, however it drapes.
 
 use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+/// The same word for good: names of panels are compared all the time, and few of them are ever new.
+pub fn name(s: &str) -> &'static str {
+    static KNOWN: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.get(s).copied().unwrap_or_else(|| {
+        let new: &'static str = s.to_owned().leak();
+        known.insert(new);
+        new
+    })
+}
 
 /// How a panel is shaded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[repr(u8)]
 pub enum Material {
+    #[default]
     Jersey = 0,
     Rib = 1,
     Fleece = 2,
@@ -159,8 +175,7 @@ impl Mesh {
         for _ in 0..np {
             let head = r.take(2)?;
             let material = Material::from_u8(head[1])?;
-            // Kept for good: a handful of words, and the same ones every time.
-            let name = std::str::from_utf8(r.take(head[0] as usize)?).ok()?.to_owned().leak();
+            let name = name(std::str::from_utf8(r.take(head[0] as usize)?).ok()?);
             let indices = r.u32()?..r.u32()?;
             let flat = Vec2::new(r.f32()?, r.f32()?);
             if indices.start > indices.end || indices.end as usize > ni {

@@ -1,96 +1,25 @@
 //! Sews the garments Platen ships: `cargo run --release --example sew [name…] [--preview DIR]`.
 //!
-//! Output goes to `assets/garments/<name>.mesh`. Nothing here runs in the app.
+//! Output goes to `assets/garments/<name>.mesh`. With `--preview` it only draws them, to judge the folds.
 
-mod bake;
-mod body;
-mod cloth;
-mod pattern;
 mod rigid;
 
-use body::Form;
-use cloth::{Cloth, Fabric};
 use glam::Vec3;
-use pattern::Top;
-use platen::mesh::{Material, Mesh};
+use platen::mesh::Mesh;
+use platen::sew::{bake, blocks, cloth::Cloth};
 
-/// Unisex tee, size L (22 × 30 in body, as in Bella+Canvas 3001's chart).
-const TEE: Top = Top {
-    chest: 56.0,
-    length: 76.0,
-    shoulder: 46.5,
-    shoulder_drop: 4.8,
-    armhole: 22.0,
-    neck: 20.0,
-    neck_front: 11.5,
-    neck_back: 2.4,
-    sleeve: 24.0,
-    bicep: 20.5,
-    wrist: 17.5,
-    neck_rib: 1.9,
-    band: 0.0,
-    hood: false,
-    body: Material::Jersey,
-};
-
-const LONG: Top = Top { sleeve: 66.0, wrist: 10.5, bicep: 19.5, ..TEE };
-
-const CREW: Top = Top {
-    chest: 60.0,
-    length: 67.0,
-    shoulder: 52.0,
-    shoulder_drop: 5.0,
-    armhole: 24.5,
-    sleeve: 60.0,
-    bicep: 22.5,
-    wrist: 13.5,
-    neck: 20.0,
-    neck_front: 10.5,
-    neck_rib: 2.6,
-    band: 6.5,
-    body: Material::Fleece,
-    ..TEE
-};
-
-const HOODIE: Top = Top { hood: true, neck: 20.0, neck_front: 10.0, ..CREW };
-
-fn drape_top(t: &Top, fabric: Fabric, spacing: f32) -> Mesh {
-    let mut g = pattern::top(t);
-    let mut c = Cloth::sew(&mut g, spacing);
-    let form = Form::Person { head: t.hood };
-    let light = Fabric { gravity: fabric.gravity * 0.1, bend: fabric.bend * 0.1, touches: false, ..fabric };
-    c.drape(form, light, 0.8, 10.0, &[]); // pull the seams together
-    c.drape(form, fabric, 2.4, 1.5, &[]); // fall
-    c.drape(form, fabric, 0.8, 9.0, &[]); // settle
+/// Cut, sew and drape one of the patterns that come with Platen, as finely as the spacing says.
+fn sewn(block: &str, spacing: f32) -> Mesh {
+    let d = blocks::start(block).expect("it is one of the patterns");
+    let mut g = d.cut();
+    let mut c = Cloth::sew(&mut g, spacing).expect("it can be cut");
+    d.hold(&mut c);
+    c.drape(&d.body);
     c.smooth(2);
     let (mean, worst) = c.strain();
     println!("  {} particles, stretch {:.1}% mean, {:.0}% worst", c.pos.len(), mean * 100.0, worst * 100.0);
-    let mut m = bake::mesh(&g, &c, if t.body == Material::Fleece { 0.35 } else { 0.18 });
-    if t.hood {
-        bake::pocket(&mut m, 0.9);
-    }
-    platen::shade::occlude(&mut m, 22.0);
-    m
-}
-
-const JERSEY: Fabric = Fabric { stretch: 2e-7, bend: 7e-7, thickness: 0.35, gravity: 981.0, touches: true };
-const FLEECE: Fabric = Fabric { stretch: 2e-7, bend: 5e-7, thickness: 0.6, gravity: 981.0, touches: true };
-const CANVAS: Fabric = Fabric { stretch: 3e-8, bend: 2e-7, thickness: 0.2, gravity: 981.0, touches: true };
-
-fn tote() -> Mesh {
-    let mut g = pattern::tote();
-    let mut c = Cloth::sew(&mut g, 0.9);
-    // Hang it by the crowns of both handles.
-    let top = c.pos.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-    let pinned: Vec<usize> = (0..c.pos.len()).filter(|&i| c.pos[i].y > top - 0.25).collect();
-    c.drape(Form::Contents, CANVAS, 2.0, 2.5, &pinned);
-    c.drape(Form::Contents, CANVAS, 0.8, 9.0, &pinned);
-    c.smooth(2);
-    let (mean, worst) = c.strain();
-    println!("  {} particles, stretch {:.1}% mean, {:.0}% worst", c.pos.len(), mean * 100.0, worst * 100.0);
-    let mut m = bake::mesh(&g, &c, 0.12);
-    platen::shade::occlude(&mut m, 14.0);
-    m
+    let hems: Vec<f32> = d.pieces.iter().map(|p| d.fabrics[p.fabric].hem()).collect();
+    occluded(bake::mesh(&g, &c, &hems), 22.0)
 }
 
 fn occluded(mut m: Mesh, reach: f32) -> Mesh {
@@ -100,11 +29,16 @@ fn occluded(mut m: Mesh, reach: f32) -> Mesh {
 
 type Maker = fn() -> Mesh;
 const ALL: &[(&str, Maker)] = &[
-    ("tee", || drape_top(&TEE, JERSEY, 0.95)),
-    ("long", || drape_top(&LONG, JERSEY, 1.05)),
-    ("crew", || drape_top(&CREW, FLEECE, 1.05)),
-    ("hoodie", || drape_top(&HOODIE, FLEECE, 1.05)),
-    ("tote", tote),
+    ("tee", || sewn("T-shirt", 0.95)),
+    ("long", || sewn("Long sleeve", 1.05)),
+    ("crew", || sewn("Crewneck", 1.05)),
+    ("hoodie", || sewn("Hoodie", 1.05)),
+    ("tote", || sewn("Tote bag", 0.9)),
+    // Only patterns to start from: there is no finished garment to write.
+    ("boxy", || sewn("Boxy T-shirt", 1.0)),
+    ("tank", || sewn("Tank top", 1.0)),
+    ("joggers", || sewn("Joggers", 1.05)),
+    ("shorts", || sewn("Shorts", 1.0)),
     ("mug", || occluded(rigid::mug(), 7.0)),
     ("cap", || occluded(rigid::cap(), 9.0)),
     ("poster", || occluded(rigid::poster(), 4.0)),
@@ -127,7 +61,9 @@ fn main() {
         m.vertices.iter_mut().for_each(|v| v.pos -= mid);
         let bytes = m.to_bytes();
         let path = format!("{}/assets/garments/{name}.mesh", env!("CARGO_MANIFEST_DIR"));
-        std::fs::write(&path, &bytes).unwrap();
+        if preview.is_none() && std::path::Path::new(&path).exists() {
+            std::fs::write(&path, &bytes).unwrap();
+        }
         println!(
             "  {} vertices, {} triangles, {} KB, {:.0?}",
             m.vertices.len(),

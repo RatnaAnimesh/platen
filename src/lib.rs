@@ -16,6 +16,7 @@ mod psd;
 pub mod render;
 pub mod sculta;
 pub mod seams;
+pub mod sew;
 pub mod shade;
 pub mod shelf;
 pub mod study;
