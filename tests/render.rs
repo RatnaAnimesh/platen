@@ -156,7 +156,7 @@ fn transparent_export_has_clear_corners_and_a_solid_product() {
 fn clicking_the_cloth_finds_the_pattern() {
     let r = Renderer::headless().unwrap();
     let mut s = scene("tee");
-    let Hit { panel, at, inside } = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    let Hit { panel, at, inside, .. } = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
     assert!(!inside);
     assert_eq!(panel, "front");
     assert!(at.x.abs() < 3.0 && (20.0..55.0).contains(&at.y), "{at}");
@@ -166,7 +166,7 @@ fn clicking_the_cloth_finds_the_pattern() {
     s.camera.yaw = std::f32::consts::PI;
     assert_eq!(r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap().panel, "back");
     s.unfold = 1.0;
-    let Hit { panel, at, inside } = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
+    let Hit { panel, at, inside, .. } = r.pick(&s, 1.0, vec2(0.5, 0.5)).unwrap();
     assert!(!inside);
     assert_eq!(panel, "front");
     assert!(at.distance(vec2(0.0, 38.0)) < 0.5, "{at}");

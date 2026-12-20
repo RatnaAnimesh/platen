@@ -69,7 +69,7 @@ fn drape_top(t: &Top, fabric: Fabric, spacing: f32) -> Mesh {
     if t.hood {
         bake::pocket(&mut m, 0.9);
     }
-    bake::occlude(&mut m, 22.0);
+    platen::shade::occlude(&mut m, 22.0);
     m
 }
 
@@ -89,12 +89,12 @@ fn tote() -> Mesh {
     let (mean, worst) = c.strain();
     println!("  {} particles, stretch {:.1}% mean, {:.0}% worst", c.pos.len(), mean * 100.0, worst * 100.0);
     let mut m = bake::mesh(&g, &c, 0.12);
-    bake::occlude(&mut m, 14.0);
+    platen::shade::occlude(&mut m, 14.0);
     m
 }
 
 fn occluded(mut m: Mesh, reach: f32) -> Mesh {
-    bake::occlude(&mut m, reach);
+    platen::shade::occlude(&mut m, reach);
     m
 }
 

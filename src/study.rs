@@ -1,5 +1,6 @@
 //! Looking at artwork once, closely, so that every question about printing it is then instant.
 
+use crate::own::STRETCHED;
 use crate::prep::{Edges, Histogram, distance_to};
 use crate::products::{INCH, Method, Product};
 use crate::project::{Dye, Item, Layer};
@@ -222,6 +223,23 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
         }
         let detail = format!("{over:.1} cm runs past the {} print area and will be cut off.", area.name.to_lowercase());
         say(Level::Stop, "Outside the print area".into(), detail, fix);
+    }
+
+    if area.stretch > STRETCHED {
+        let detail = format!(
+            "The surface curves both ways here, so nothing flat lies on it without stretching: shapes come out up to {} \
+             off. A smaller print area, or a flatter place, is truer.",
+            percent(area.stretch)
+        );
+        say(Level::Warn, "Bends out of shape".into(), detail, vec![]);
+    }
+    if area.cover < 0.98 {
+        let detail = format!(
+            "{} of the {} print area hangs over an edge or a hole. What is drawn there will be missing.",
+            percent(1.0 - area.cover),
+            area.name.to_lowercase()
+        );
+        say(Level::Warn, "Runs off the product".into(), detail, vec![]);
     }
 
     if product.is_cloth() {

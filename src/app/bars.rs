@@ -9,7 +9,7 @@ use eframe::egui::{
 use platen::export::Want;
 use platen::link::{PHOTO, SITE, VECTOR};
 use platen::print;
-use platen::products::PRODUCTS;
+use platen::products::{PRODUCTS, Product};
 use platen::project::Dye;
 use platen::update;
 use std::path::Path;
@@ -114,10 +114,9 @@ impl App {
         let at = Rect::from_center_size(pos2(room.center().x, full.min.y + 28.0), vec2(264.0, 34.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut v = self.view;
-            let cloth = self.product().is_cloth();
             let options =
                 [(View::Worn, "3D"), (View::Flat, "Flat"), (View::Colours, "Colours"), (View::Sizes, "Sizes")];
-            let keep = if cloth && self.product().sizes.len() > 1 { 4 } else { 3 };
+            let keep = if self.product().sizes.len() > 1 { 4 } else { 3 };
             ui.spacing_mut().item_spacing.x = 2.0;
             let used = if keep == 4 { 246.0 } else { 188.0 };
             ui.add_space((264.0_f32 - used).max(0.0) / 2.0);
@@ -176,7 +175,9 @@ impl App {
         let view = ["3D", "Flat", "Colours", "Sizes"][self.view as usize];
         let gpu = self.gpu.adapter.get_info().name;
         let (version, os) = (update::VERSION, std::env::consts::OS);
-        let about = format!("Platen {version}, {os}, {gpu}. {} in {view}", self.product().name);
+        // What someone calls a product of their own is nobody else's business.
+        let what = if self.item().own.is_some() { "Own product" } else { self.product().name };
+        let about = format!("Platen {version}, {os}, {gpu}. {what} in {view}");
         ui.label(small(&look, format!("Goes with it: {about}.")));
         let said = !self.feedback.trim().is_empty();
         ui.add_enabled_ui(said, |ui| {
@@ -300,23 +301,34 @@ impl App {
 
     /// The range, as a plain list. A dot marks products that already carry art.
     fn catalogue(&mut self, ui: &mut Ui, full: Rect) {
-        let look = self.look;
         let at =
             Rect::from_min_max(full.min + vec2(24.0, TOP + 26.0), pos2(full.min.x + LEFT + 20.0, full.max.y - FOOT));
         ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            for p in PRODUCTS {
-                let on = self.product().id == p.id;
-                let r = word(ui, &look, p.name, strong(19.0), on);
-                let used = self.project.items.iter().any(|i| i.product == p.id && i.layers.iter().any(|l| !l.hidden));
-                if used {
-                    super::stage::dot(ui, r.rect.left_center() - vec2(3.0, -1.0));
+            egui::ScrollArea::vertical().id_salt("catalogue").auto_shrink([false, true]).show(ui, |ui| {
+                for p in PRODUCTS {
+                    self.in_catalogue(ui, p);
                 }
-                if r.on_hover_text(p.blank).clicked() {
-                    self.show_product(p);
-                }
-            }
+                self.own_products(ui);
+            });
         });
+    }
+
+    pub fn in_catalogue(&mut self, ui: &mut Ui, p: &'static Product) {
+        let on = self.product().id == p.id;
+        let mut name = p.name.to_string();
+        if name.chars().count() > 15 {
+            name = name.chars().take(14).collect::<String>() + "…";
+        }
+        let r = word(ui, &self.look, &name, strong(19.0), on);
+        let used = self.project.items.iter().any(|i| i.product == p.id && i.layers.iter().any(|l| !l.hidden));
+        if used {
+            super::stage::dot(ui, r.rect.left_center() - vec2(3.0, -1.0));
+        }
+        let about = if name == p.name { p.blank.to_string() } else { format!("{}. {}", p.name, p.blank) };
+        if r.on_hover_text(about).clicked() {
+            self.show_product(p);
+        }
     }
 
     fn footer(&mut self, ui: &mut Ui, full: Rect, room: Rect) {

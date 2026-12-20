@@ -88,10 +88,10 @@ fn private_dir(name: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub PathBuf);
 
 impl Temp {
-    fn new(name: &str) -> Result<Self, String> {
+    pub fn new(name: &str) -> Result<Self, String> {
         private_dir(name).map(Self).map_err(|e| format!("Could not make a temporary folder: {e}"))
     }
 }

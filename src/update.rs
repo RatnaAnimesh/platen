@@ -73,7 +73,8 @@ pub fn update_from(releases: &str, have: &str, place: &Path) -> Result<Option<St
     done
 }
 
-fn install(archive: &Path, sum: &str, new: &str, stage: &Path, place: &Path) -> Result<(), String> {
+/// Whether a download is, to the last bit, the file that was meant.
+pub(crate) fn intact(archive: &Path, sum: &str) -> Result<(), String> {
     let mut c = if cfg!(target_os = "macos") {
         quiet("/usr/bin/shasum".as_ref())
     } else if cfg!(windows) {
@@ -91,7 +92,18 @@ fn install(archive: &Path, sum: &str, new: &str, stage: &Path, place: &Path) -> 
     if !finish(c, "The checksum program")?.to_lowercase().contains(sum) {
         return Err("the download is damaged".into());
     }
+    Ok(())
+}
 
+pub(crate) fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
+    let tar = if cfg!(windows) { system32("tar.exe") } else { "tar".into() };
+    let mut c = quiet(&tar);
+    c.arg("-xf").arg(archive).arg("-C").arg(into);
+    finish(c, "tar").map(|_| ())
+}
+
+fn install(archive: &Path, sum: &str, new: &str, stage: &Path, place: &Path) -> Result<(), String> {
+    intact(archive, sum)?;
     let (fresh, program);
     if cfg!(target_os = "macos") {
         let disk = stage.join("disk");
@@ -107,10 +119,7 @@ fn install(archive: &Path, sum: &str, new: &str, stage: &Path, place: &Path) -> 
         detach(stage);
         copied?;
     } else {
-        let tar = if cfg!(windows) { system32("tar.exe") } else { "tar".into() };
-        let mut c = quiet(&tar);
-        c.arg("-xf").arg(archive).arg("-C").arg(stage);
-        finish(c, "tar")?;
+        unpack(archive, stage)?;
         let folder = archive.file_name().unwrap_or_default().to_string_lossy();
         let folder = folder.trim_end_matches(".zip").trim_end_matches(".tar.gz");
         fresh = stage.join(folder).join(format!("platen{}", std::env::consts::EXE_SUFFIX));
@@ -153,7 +162,7 @@ fn system32(program: &str) -> PathBuf {
 }
 
 /// Download `url`. Some Linux systems have only one of these two.
-fn fetch(url: &str, to: &Path) -> bool {
+pub(crate) fn fetch(url: &str, to: &Path) -> bool {
     let curl = match () {
         () if cfg!(target_os = "macos") => "/usr/bin/curl".into(),
         () if cfg!(windows) => system32("curl.exe"),

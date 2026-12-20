@@ -48,7 +48,7 @@ pub const EDGE_MAX: f32 = 5.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
-    pub name: String,
+    pub name: &'static str,
     pub material: Material,
     /// Range into [`Mesh::indices`].
     pub indices: std::ops::Range<u32>,
@@ -159,7 +159,8 @@ impl Mesh {
         for _ in 0..np {
             let head = r.take(2)?;
             let material = Material::from_u8(head[1])?;
-            let name = std::str::from_utf8(r.take(head[0] as usize)?).ok()?.to_owned();
+            // Kept for good: a handful of words, and the same ones every time.
+            let name = std::str::from_utf8(r.take(head[0] as usize)?).ok()?.to_owned().leak();
             let indices = r.u32()?..r.u32()?;
             let flat = Vec2::new(r.f32()?, r.f32()?);
             if indices.start > indices.end || indices.end as usize > ni {
@@ -264,7 +265,7 @@ mod tests {
             vertices: vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)],
             indices: vec![0, 1, 2, 0, 2, 3],
             panels: vec![Panel {
-                name: "front".into(),
+                name: "front",
                 material: Material::Rib,
                 indices: 0..6,
                 uv_min: Vec2::ZERO,

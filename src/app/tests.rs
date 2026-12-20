@@ -34,10 +34,13 @@ impl Desk {
     /// The app saves as it goes, so work on a copy of a project that should stay as it is.
     fn copy_of(&self, project: &Path) -> PathBuf {
         let copy = self.dir.join("shown");
-        std::fs::create_dir_all(copy.join("art")).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
         std::fs::copy(project.join("project.json"), copy.join("project.json")).unwrap();
-        for f in std::fs::read_dir(project.join("art")).unwrap().map(|f| f.unwrap()) {
-            std::fs::copy(f.path(), copy.join("art").join(f.file_name())).unwrap();
+        for folder in ["art", platen::own::FOLDER].iter().filter(|f| project.join(f).is_dir()) {
+            std::fs::create_dir_all(copy.join(folder)).unwrap();
+            for f in std::fs::read_dir(project.join(folder)).unwrap().map(|f| f.unwrap()) {
+                std::fs::copy(f.path(), copy.join(folder).join(f.file_name())).unwrap();
+            }
         }
         copy
     }
@@ -207,6 +210,148 @@ fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
     assert_eq!(d.ui.state().item().layers.len(), 1);
     d.until("it is saved", |a| a.project == a.saved);
     assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+}
+
+#[test]
+fn a_model_becomes_a_product_that_is_measured_and_printed_on() {
+    let mut d = Desk::new("own");
+    let file = d.dir.join("Phone case.gltf");
+    crate::cli::tests::phone_case(&file);
+    d.ui.input_mut().dropped_files.push(dropped(&file));
+    d.until("the case is in the range", |a| a.item().own.is_some());
+    let art = |a: &App| a.stage.as_ref().is_some_and(|s| s.drawn.as_ref().is_some_and(|s| !s.decals.is_empty()));
+    d.until("the artwork is on it", art);
+    let size = |d: &Desk| d.ui.state().item().own.as_ref().unwrap().measures();
+    assert!(size(&d).abs_diff_eq(glam::Vec3::new(7.2, 1.0, 14.7), 0.01), "{}", size(&d));
+    assert!(d.ui.state().setup && d.ui.state().product().name == "Phone case");
+
+    // It came lying down. Stood up, its back is the front, and one measurement sets all three.
+    d.press("Stand it another way");
+    assert!(size(&d).abs_diff_eq(glam::Vec3::new(7.2, 14.7, 1.0), 0.01), "{}", size(&d));
+    let wide = d.ui.state().item().layers[0].width;
+    type_into(&mut d, "Height", "29.4");
+    assert!(size(&d).abs_diff_eq(glam::Vec3::new(14.4, 29.4, 2.0), 0.02), "{}", size(&d));
+    assert!((d.ui.state().item().layers[0].width / wide - 2.0).abs() < 1e-3, "the print keeps its place on it");
+    type_into(&mut d, "Product name", "Case, mine");
+    assert_eq!(d.ui.state().product().name, "Case, mine");
+
+    d.press("back");
+    assert_eq!((d.ui.state().area, d.ui.state().product().areas.len()), ("Back", 2));
+    type_into(&mut d, "Print width", "5");
+    type_into(&mut d, "Print height", "6");
+    assert_eq!(d.ui.state().area().size(false), glam::vec2(5.0, 6.0));
+    d.ui.run_steps(90);
+    // Pressing it moves the print area there, as large as it was. It shows its back, so right is left.
+    let (o, x, y) = (d.spot(glam::Vec2::ZERO), d.spot(glam::Vec2::X), d.spot(glam::Vec2::Y));
+    let p = o + (x - o) * 3.0 - (y - o) * 8.0;
+    d.ui.hover_at(p);
+    d.ui.step();
+    d.ui.drag_at(p);
+    d.ui.drop_at(p);
+    d.ui.run_steps(3);
+    let spot = d.ui.state().item().own.as_ref().unwrap().areas[1].clone();
+    let unit = 29.4 / platen::model::LONGEST;
+    let at = glam::vec2(spot.at[0], spot.at[2]) * unit;
+    assert!((at.x.abs() - 3.0).abs() < 0.2 && (at.y.abs() - 8.0).abs() < 0.2 && spot.size == [5.0, 6.0], "{spot:?}");
+
+    d.button("Add a larger size").scroll_to_me();
+    d.ui.run_steps(20);
+    d.press("Add a larger size");
+    d.button("Done").scroll_to_me();
+    d.ui.run_steps(20);
+    d.press("Done");
+    assert!(!d.ui.state().setup);
+    for v in ["Flat", "Colours", "Sizes", "3D"] {
+        d.press(v);
+        d.ui.run_steps(4);
+    }
+    d.press("T-shirt");
+    d.press("Case, mine");
+    assert_eq!(d.ui.state().item().size, "Size 1");
+    let sizes: Vec<_> = d.ui.state().product().sizes.iter().map(|s| (s.width, s.length)).collect();
+    assert!((sizes[1].0 - 18.0).abs() < 0.02 && (sizes[1].1 - 36.75).abs() < 0.02, "{sizes:?}");
+    d.until("it is saved", |a| a.project == a.saved);
+    assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+
+    d.press("Size and print areas…");
+    d.button("Remove this product").scroll_to_me();
+    d.ui.run_steps(20);
+    d.press("Remove this product");
+    assert!(d.ui.state().project.items.iter().all(|i| i.own.is_none()));
+    d.ui.run_steps(3);
+    d.press("Undo");
+    assert_eq!(d.ui.state().project.items.len(), 2);
+}
+
+/// With a stand-in for Sculta; the real one is tried in `src/sculta.rs`.
+#[cfg(unix)]
+#[test]
+fn a_recipe_from_a_chat_becomes_a_product_and_changes_its_shape() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = Desk::new("recipe");
+    let paste = |d: &mut Desk, text: &str| {
+        d.ui.input_mut().events.push(egui::Event::Paste(text.into()));
+        d.ui.run_steps(2);
+    };
+    let answer = "Here you go:\n```\n# Travel case\ncase = box(7.2, 1, 14.7)\n```\nEnjoy!";
+    paste(&mut d, answer);
+    let said = |d: &Desk| d.ui.state().toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(said(&d).contains("gets it for you"), "{}", said(&d));
+    d.press("Add your own…");
+    d.button("Get Sculta"); // not pressed: it would download
+
+    let tools = home::tools();
+    std::fs::create_dir_all(&tools).unwrap();
+    crate::cli::tests::phone_case(&tools.join("case"));
+    let script = "#!/bin/sh
+        [ $1 = spec ] && echo 'box(sx,sy,sz)' && exit
+        grep -q bax $8 && echo 'ERR: there is no bax' >&2 && exit 1
+        cp $(dirname $0)/case $7\n";
+    std::fs::write(tools.join("sculta-0.4.7"), script).unwrap();
+    std::fs::set_permissions(tools.join("sculta-0.4.7"), PermissionsExt::from_mode(0o700)).unwrap();
+    d.ui.run_steps(3);
+    type_into(&mut d, "What it is, and how large", "a travel case");
+    d.press("Copy what to ask");
+    assert!(said(&d).starts_with("Copied"), "{}", said(&d));
+    paste(&mut d, "some other text");
+    assert!(said(&d).contains("no recipe"), "{}", said(&d));
+
+    // What went wrong is there to be sent back, where it was pasted.
+    paste(&mut d, &answer.replace("1,", "bax,"));
+    d.until("there is an explanation", |a| a.bringing == 0);
+    d.ui.run_steps(5);
+    d.button("Copy what to tell the chat");
+    paste(&mut d, answer);
+    d.until("the case is in the range", |a| a.item().own.is_some());
+    d.ui.run_steps(5);
+    let first = d.ui.state().item().product.clone();
+    assert!(d.ui.state().setup && d.ui.state().product().name == "Travel case", "{first}");
+    assert_eq!(d.ui.state().item().layers.len(), 1);
+
+    // A new answer changes that product, and undo changes it back.
+    d.button("Paste its new recipe");
+    paste(&mut d, answer);
+    d.until("it has its new shape", |a| a.item().product != first);
+    d.ui.run_steps(5);
+    let a = d.ui.state();
+    assert_eq!((a.project.items.len(), a.item().layers.len(), a.product().name), (2, 1, "Travel case"));
+    assert!(a.setup);
+    d.press("Undo");
+    assert_eq!(d.ui.state().item().product, first);
+    d.until("it is saved", |a| a.project == a.saved);
+    assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+}
+
+/// Replace what a field says, and leave it.
+fn type_into(d: &mut Desk, label: &str, text: &str) {
+    d.button(label).click();
+    d.ui.run_steps(3);
+    d.ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.ui.run_steps(1);
+    d.button(label).type_text(text);
+    d.ui.run_steps(2);
+    d.ui.key_press(egui::Key::Enter);
+    d.ui.run_steps(4);
 }
 
 #[test]

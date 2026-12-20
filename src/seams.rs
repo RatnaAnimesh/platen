@@ -85,7 +85,7 @@ fn walk(product: &'static Product, start: &'static str, scale: Vec2) -> Vec<(Pie
     while let Some(i) = next.pop_front() {
         let (from, (lo, hi)) = out[i].clone();
         for (p, seam) in product.mesh().panels.iter().zip(around(product, from.panel)) {
-            if BODY.contains(&p.name.as_str()) || out.iter().any(|(o, _)| o.panel == p.name) {
+            if BODY.contains(&p.name) || out.iter().any(|(o, _)| o.panel == p.name) {
                 continue;
             }
             let seam: Vec<(Vec2, Vec2)> = seam
@@ -96,7 +96,7 @@ fn walk(product: &'static Product, start: &'static str, scale: Vec2) -> Vec<(Pie
             let Some((turn, there, here, kept)) = fit(seam) else { continue };
             let xs = kept.iter().map(|k| k.1.x);
             let span = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
-            let piece = Piece { panel: &p.name, turn: from.turn + turn, here, there: from.back(there), clip: all };
+            let piece = Piece { panel: p.name, turn: from.turn + turn, here, there: from.back(there), clip: all };
             out.push((piece, span));
             next.push_back(out.len() - 1);
         }
@@ -112,7 +112,7 @@ fn around(product: &'static Product, panel: &'static str) -> &'static [Vec<(Vec2
     known.entry((product.id, panel)).or_insert_with(|| {
         let mesh = product.mesh();
         let near = mesh.panel(panel).expect("every piece is in the garment");
-        mesh.panels.iter().map(|p| touching(mesh, near, &edge(mesh, p))).collect::<Vec<_>>().leak()
+        mesh.panels.iter().map(|p| touching(&mesh, near, &edge(&mesh, p))).collect::<Vec<_>>().leak()
     })
 }
 

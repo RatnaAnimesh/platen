@@ -57,7 +57,7 @@ pub fn pieces(item: &Item, shelf: &mut Shelf, dpi: f32) -> Result<Vec<(String, R
     let panels = &product.mesh().panels;
     for p in panels {
         let (w, h) = pixels((p.uv_max - p.uv_min) * scale + BLEED * 2.0, px);
-        out.push((p.name.clone(), RgbaImage::new(w, h)));
+        out.push((p.name.into(), RgbaImage::new(w, h)));
     }
     for layer in all_over(item) {
         let Some(area) = product.area(&layer.area) else { continue };

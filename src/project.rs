@@ -1,16 +1,19 @@
-//! A project is a folder: `project.json` beside an `art` folder. Everything else is derived.
+//! A project is a folder: `project.json` beside an `art` folder, and a `products` folder when it has
+//! products of its own. Everything else is derived.
 
+use crate::own::{self, Own};
 use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
 use crate::render::{Camera, Decal, Scene};
 use crate::seams::{self, Piece};
 use crate::study::Study;
 use glam::{Vec2, vec2};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "project.json";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The widest a print may be, cm: a little more than the span of the largest hoodie with its arms out.
 pub const WIDEST: f32 = 500.0;
 
@@ -62,6 +65,9 @@ pub struct Item {
     #[serde(default)]
     pub large: bool,
     pub layers: Vec<Layer>,
+    /// A product added to this project. `product` is then the file its solid is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Own>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,11 +92,75 @@ impl Item {
             color,
             large: false,
             layers: vec![],
+            own: None,
         }
     }
 
+    /// A product of one's own, as [`crate::own::import`] gives it.
+    pub fn own(own: Own) -> Self {
+        let product = own.product().unwrap_or(&products::PRODUCTS[0]);
+        Self { own: Some(own), ..Self::new(product) }
+    }
+
     pub fn product(&self) -> &'static Product {
-        products::find(&self.product).unwrap_or(&products::PRODUCTS[0])
+        let own = self.own.as_ref().and_then(Own::product);
+        own.or_else(|| products::find(&self.product)).unwrap_or(&products::PRODUCTS[0])
+    }
+
+    /// Change a product of one's own, and everything that follows from it.
+    pub fn alter(&mut self, change: impl FnOnce(&mut Own)) {
+        let Some(own) = &mut self.own else { return };
+        change(own);
+        own.make(&self.product);
+        self.settle();
+    }
+
+    /// Give a product of one's own the shape of another that has just been made, and keep the artwork on it.
+    pub fn reshape(&mut self, new: Own) {
+        if let Some(p) = new.product() {
+            self.product = p.id.into();
+            self.alter(|o| o.reshape(new));
+        }
+    }
+
+    /// Make a product of one's own larger or smaller, with everything on it.
+    pub fn grow(&mut self, by: f32) {
+        let tall = |i: &Self| i.own.as_ref().map_or(1.0, |o| o.measures().y);
+        let before = tall(self);
+        self.alter(|o| o.grow(by));
+        let by = tall(self) / before; // there are limits
+        for l in &mut self.layers {
+            (l.x, l.y, l.width) = (l.x * by, l.y * by, l.width * by);
+        }
+    }
+
+    /// Put a print area where `old` was, and what is printed there with it, or else add it. Gives its name.
+    pub fn put_area(&mut self, old: Option<&str>, spot: own::Spot) -> String {
+        let Some(own) = &self.own else { return String::new() };
+        let at = own.areas.iter().position(|a| Some(a.name.as_str()) == old);
+        let others = |n: &str| own.areas.iter().enumerate().any(|(i, a)| Some(i) != at && a.name == n);
+        let name = own::free(&spot.name, others);
+        let spot = own::Spot { name: name.clone(), ..spot };
+        for l in self.layers.iter_mut().filter(|l| at.is_some() && Some(l.area.as_str()) == old) {
+            l.area.clone_from(&name);
+        }
+        self.alter(|o| match at {
+            Some(i) => o.areas[i] = spot,
+            None => o.areas.push(spot),
+        });
+        name
+    }
+
+    /// Keep only what still makes sense on this product.
+    fn settle(&mut self) {
+        let product = self.product();
+        self.size = product.sizes[product.size_index(&self.size)].name.into();
+        self.layers.retain(|l| product.area(&l.area).is_some());
+        for l in &mut self.layers {
+            if !product.methods.contains(&l.method) {
+                l.method = product.methods[0];
+            }
+        }
     }
 
     /// What the ink lands on: the product's colour, except where only its frame is coloured.
@@ -307,13 +377,36 @@ impl Project {
     }
 
     /// Switch product, carrying the main artwork over the first time a product is opened.
-    pub fn show(&mut self, product: &'static Product, visible: impl Fn(&str) -> [f32; 4]) {
+    pub fn show(&mut self, product: &'static Product, visible: impl FnMut(&str) -> [f32; 4]) {
         if let Some(i) = self.items.iter().position(|i| i.product == product.id) {
             self.current = i;
             return;
         }
-        let from = self.item().clone();
-        let mut item = Item::new(product);
+        self.add(Item::new(product), visible);
+    }
+
+    /// Take a product out of the range. Its files stay, so that undo can bring it back.
+    pub fn remove(&mut self, n: usize) {
+        self.items.remove(n);
+        if self.items.is_empty() {
+            self.items.push(Item::new(&products::PRODUCTS[0]));
+        }
+        self.current = self.current.min(self.items.len() - 1);
+    }
+
+    /// A name for item `n` that no other product has: the files of an export are called by it.
+    pub fn free_product(&self, name: &str, n: usize) -> String {
+        let name = if name.trim().is_empty() { "Product" } else { name.trim() };
+        let others = self.items.iter().enumerate().filter(|i| i.0 != n).map(|i| i.1.product().name);
+        let taken: Vec<&str> = others.chain(products::PRODUCTS.iter().map(|p| p.name)).collect();
+        own::free(name, |n| taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
+    }
+
+    /// Add a product to the range and show it, with the main artwork on it.
+    pub fn add(&mut self, mut item: Item, mut visible: impl FnMut(&str) -> [f32; 4]) {
+        let name = item.own.as_ref().map(|o| self.free_product(&o.name, usize::MAX));
+        item.alter(|o| o.name = name.unwrap_or_default());
+        let (from, product) = (self.item().clone(), item.product());
         for (n, area) in product.areas.iter().enumerate() {
             let source = from.layers.iter().filter(|l| {
                 l.area == area.name || (n == 0 && Some(l.area.as_str()) == from.product().areas.first().map(|a| a.name))
@@ -352,19 +445,18 @@ impl Project {
         if p.version > VERSION {
             return Err(format!("{} was made by a newer version of Platen", p.name));
         }
+        p.version = VERSION;
         // The file may have been edited by hand or by a newer catalogue: keep what still makes sense.
-        p.items.retain(|i| products::find(&i.product).is_some());
+        p.items.retain(|i| i.own.is_some() || products::find(&i.product).is_some());
+        // Going on without one of them would lose the work on it at the next save.
+        p.items.par_iter_mut().try_for_each(|i| i.own.as_mut().map_or(Ok(()), |own| own.open(dir, &i.product)))?;
         for i in &mut p.items {
-            let product = i.product();
-            i.layers.retain(|l| product.area(&l.area).is_some());
+            i.settle();
             for l in &mut i.layers {
                 let sane = |v: f32, or: f32| if v.is_finite() { v } else { or };
                 l.width = sane(l.width, 20.0).clamp(0.2, WIDEST);
                 l.aspect = sane(l.aspect, 1.0).clamp(0.001, 1000.0);
                 (l.x, l.y, l.angle) = (sane(l.x, 0.0), sane(l.y, 0.0), sane(l.angle, 0.0));
-                if !product.methods.contains(&l.method) {
-                    l.method = product.methods[0];
-                }
             }
         }
         if p.items.is_empty() {
@@ -379,7 +471,11 @@ impl Project {
         let err = |e: std::io::Error| format!("Could not save to {}: {e}", dir.display());
         std::fs::create_dir_all(dir.join("art")).map_err(err)?;
         let temp = dir.join(".project.json.tmp");
-        std::fs::write(&temp, serde_json::to_string_pretty(self).expect("plain data")).map_err(err)?;
+        // An older Platen would leave a product it does not know out, and then save the project without it.
+        // It refuses a newer version, so a project is only marked as one when it has such a product.
+        let version = if self.items.iter().any(|i| i.own.is_some()) { VERSION } else { 1 };
+        let text = serde_json::to_string_pretty(&Self { version, ..self.clone() }).expect("plain data");
+        std::fs::write(&temp, text).map_err(err)?;
         std::fs::rename(&temp, dir.join(FILE)).map_err(err)
     }
 }
@@ -399,7 +495,7 @@ impl History {
     /// Looking at another product, size or colour is not a change to the work.
     fn same_work(a: &Project, b: &Project) -> bool {
         let same = |a: &Item, b: &Item| {
-            (&a.product, &a.lineup, a.large, &a.layers) == (&b.product, &b.lineup, b.large, &b.layers)
+            (&a.product, &a.own, &a.lineup, a.large, &a.layers) == (&b.product, &b.own, &b.lineup, b.large, &b.layers)
         };
         a.name == b.name
             && a.backdrop == b.backdrop
@@ -678,10 +774,11 @@ mod tests {
                     for l in &item.layers {
                         assert!(l.width <= WIDEST);
                         let top = p.area(&l.area).unwrap().top * item.scale();
+                        let mesh = p.mesh();
                         for piece in item.pieces(l) {
-                            let n = p.mesh().panel(piece.panel).unwrap();
-                            for i in &p.mesh().indices[n.indices.start as usize..n.indices.end as usize] {
-                                let uv = p.mesh().vertices[*i as usize].uv * item.scale();
+                            let n = mesh.panel(piece.panel).unwrap();
+                            for i in &mesh.indices[n.indices.start as usize..n.indices.end as usize] {
+                                let uv = mesh.vertices[*i as usize].uv * item.scale();
                                 let bare = piece.prints(uv) && !l.covers(v, top, piece.back(uv), 0.0);
                                 assert!(!bare, "{} {} {}: no print at {uv}", p.id, size.name, piece.panel);
                             }

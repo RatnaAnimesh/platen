@@ -10,6 +10,7 @@ A project is an ordinary folder in `~/Platen`:
 High Tide/
   project.json    products, colours and placements
   art/            your artwork, copied in when you add it
+  products/       products you have added yourself
   Exports/        everything you have exported
 ```
 
@@ -79,6 +80,54 @@ On Linux, install the editors from their `.deb`, `.rpm` or `.tar.gz`. The AppIma
 tools that Platen needs to read their formats.
 
 Any other editor works too: save over the file in the project’s `art` folder and the product updates.
+
+## Products of your own
+
+Anything solid can be a product: a water bottle, a phone case, a box, a candle. Platen needs a 3D model of it, as a **GLB or
+glTF** file. Drawing programs such as Blender save these, libraries of 3D models offer them, and so do most of the AI tools that
+make a model from a sentence or a photo. Without one, you can [describe the product](#without-a-3d-model) instead. Check that the model’s licence allows what you want to do with it.
+
+Drop the file on the window, or press **Add your own…** under the list of products. After a few seconds the product is
+there with your artwork on it, and the tag on the right asks for what the file cannot say:
+
+- **How large is it really?** Files are often wrong about this. Measure one side of the real thing and type it in; the others
+  follow. Everything printed depends on this number, so measure rather than guess.
+- **Stand it another way** turns a model that came in lying down or on its head.
+- **Surface**: glossy, satin, matte or fabric. This changes how it looks, not how it prints.
+- **Where it is printed**: press the product where the middle of the print goes, and set how wide and high the print can be. Ask
+  your printer for those numbers. There can be up to eight print areas.
+- **Sizes**, if it comes in several. Each is the same shape, larger. The artwork keeps its size, as it does on garments.
+
+Press **Done** and it behaves like any other product, in every view and every export. **Size and print areas…** brings these
+questions back.
+
+Platen lays the surface around each print area flat, the way a label is peeled off, so a centimetre on the print file is a
+centimetre on the product. That works exactly on flat things and on round ones such as bottles. On a surface that curves both ways,
+like a ball, nothing flat lies without stretching: the product’s warnings say by how much, and a smaller area helps.
+
+### Without a 3D model
+
+Any AI chat can write a recipe for a product, and [Sculta](https://github.com/wrong-nebula/sculta) builds it: a free modelling
+program by others, which Platen fetches when you press **Get Sculta** (3 MB). You need no key and no new account, only a chat you
+already use.
+
+1. Press **Add your own…** and say what it is and how large: “a steel water bottle, 24 cm tall and 7 cm wide”. Leave out
+   a size and the chat uses a common one.
+2. **Copy what to ask** and paste it into the chat. A photo of the real thing helps, if your chat takes pictures.
+3. Copy the chat’s whole answer and press **Paste its answer**. The product is there a moment later, as large as the recipe says.
+   Check that against the real thing all the same.
+
+If the recipe has a mistake in it, **Copy what to tell the chat** has the words that let the chat correct it. To change the shape later,
+tell the chat what is wrong (“the neck is too narrow”), copy its answer, and press **Paste its new recipe** in the product’s tag. Your artwork,
+print areas and settings stay.
+
+This suits shapes with clear lines: bottles, cases, boxes, tins, candles. For soft or natural shapes, such as a plush toy, use a 3D
+model.
+
+### Where it is kept
+
+The product is kept in the project’s `products` folder, so whoever you send the folder to has it too. The colours and pictures of
+the model itself are left out: you choose the colour as with any other product. All-over prints are for garments only.
 
 ## How it is printed
 
@@ -159,7 +208,22 @@ sudo ln -s /Applications/Platen.app/Contents/MacOS/platen /usr/local/bin/platen
 
 On Windows, PowerShell does not wait for windowed programs. Add `| Out-Default` when a script needs the result.
 
-`platen help` lists the commands.
+`platen help` lists the commands. This one adds a product of your own to a project, or starts a new project with it:
+
+```bash
+platen add bottle.glb my-project --height 24 --side Front,Back --art logo.svg
+```
+
+Coding assistants can write the model themselves. The first of these gets [Sculta](#without-a-3d-model) if it is not there yet, and prints
+what a recipe should be like; the second builds the recipe, or says what is wrong with it:
+
+```bash
+platen sculta "a steel water bottle, 24 cm tall"
+```
+
+```bash
+platen add bottle.sculta my-project --art logo.svg
+```
 
 ## If something looks wrong
 
