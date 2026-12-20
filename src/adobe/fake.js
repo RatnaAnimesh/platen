@@ -1,7 +1,7 @@
 // As much of Photoshop and Illustrator as inside.jsx uses, for the tests. FAKE is the folder with state.js in it.
 var disk, S, app, doc;
 if (typeof ObjC != "undefined") {
-    ObjC.import("Foundation");
+    ObjC["import"]("Foundation"); // Windows takes the bare word for a mistake
     disk = {
         read: function (p) { return $.NSString.stringWithContentsOfFileEncodingError(p, 4, null).js; },
         write: function (p, s) { $(s).writeToFileAtomicallyEncodingError(p, true, 4, null); },
@@ -25,6 +25,8 @@ if (S.busy) throw new Error("busy");
 
 function log(s) {
     var p = FAKE + "/log.txt";
+    // Windows would write other letters in the code page of the country.
+    s = s.replace(/[^ -~]/g, function (c) { return "<" + c.charCodeAt(0).toString(16) + ">"; });
     disk.write(p, (disk.there(p) ? disk.read(p) : "") + s + "\n");
 }
 function File(p) { this.fsName = p; }
