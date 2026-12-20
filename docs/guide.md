@@ -119,7 +119,7 @@ already use.
 
 If the recipe has a mistake in it, **Copy what to tell the chat** has the words that let the chat correct it. To change the shape later,
 tell the chat what is wrong (“the neck is too narrow”), copy its answer, and press **Paste its new recipe** in the product’s tag. Your artwork,
-sizes and print areas stay.
+print areas and settings stay.
 
 This suits shapes with clear lines: bottles, cases, boxes, tins, candles. For soft or natural shapes, such as a plush toy, use a 3D
 model.
