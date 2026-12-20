@@ -1,5 +1,7 @@
-//! A project is a folder: `project.json` beside an `art` folder. Everything else is derived.
+//! A project is a folder: `project.json` beside an `art` folder, and a `products` folder when it has
+//! products of its own. Everything else is derived.
 
+use crate::own::Own;
 use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
 use crate::render::{Camera, Decal, Scene};
@@ -10,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "project.json";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The widest a print may be, cm: a little more than the span of the largest hoodie with its arms out.
 pub const WIDEST: f32 = 500.0;
 
@@ -62,6 +64,9 @@ pub struct Item {
     #[serde(default)]
     pub large: bool,
     pub layers: Vec<Layer>,
+    /// A product added to this project. `product` is then the file its solid is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Own>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,11 +91,39 @@ impl Item {
             color,
             large: false,
             layers: vec![],
+            own: None,
         }
     }
 
+    /// A product of one's own, as [`crate::own::import`] gives it.
+    pub fn own(own: Own) -> Self {
+        let product = own.product().unwrap_or(&products::PRODUCTS[0]);
+        Self { own: Some(own), ..Self::new(product) }
+    }
+
     pub fn product(&self) -> &'static Product {
-        products::find(&self.product).unwrap_or(&products::PRODUCTS[0])
+        let own = self.own.as_ref().and_then(Own::product);
+        own.or_else(|| products::find(&self.product)).unwrap_or(&products::PRODUCTS[0])
+    }
+
+    /// Change a product of one's own, and everything that follows from it.
+    pub fn alter(&mut self, change: impl FnOnce(&mut Own)) {
+        let Some(own) = &mut self.own else { return };
+        change(own);
+        own.make(&self.product);
+        self.settle();
+    }
+
+    /// Keep only what still makes sense on this product.
+    fn settle(&mut self) {
+        let product = self.product();
+        self.size = product.sizes[product.size_index(&self.size)].name.into();
+        self.layers.retain(|l| product.area(&l.area).is_some());
+        for l in &mut self.layers {
+            if !product.methods.contains(&l.method) {
+                l.method = product.methods[0];
+            }
+        }
     }
 
     /// What the ink lands on: the product's colour, except where only its frame is coloured.
@@ -312,8 +345,12 @@ impl Project {
             self.current = i;
             return;
         }
-        let from = self.item().clone();
-        let mut item = Item::new(product);
+        self.add(Item::new(product), visible);
+    }
+
+    /// Add a product to the range and show it, with the main artwork on it.
+    pub fn add(&mut self, mut item: Item, visible: impl Fn(&str) -> [f32; 4]) {
+        let (from, product) = (self.item().clone(), item.product());
         for (n, area) in product.areas.iter().enumerate() {
             let source = from.layers.iter().filter(|l| {
                 l.area == area.name || (n == 0 && Some(l.area.as_str()) == from.product().areas.first().map(|a| a.name))
@@ -352,19 +389,20 @@ impl Project {
         if p.version > VERSION {
             return Err(format!("{} was made by a newer version of Platen", p.name));
         }
+        p.version = VERSION;
         // The file may have been edited by hand or by a newer catalogue: keep what still makes sense.
-        p.items.retain(|i| products::find(&i.product).is_some());
+        p.items.retain(|i| i.own.is_some() || products::find(&i.product).is_some());
         for i in &mut p.items {
-            let product = i.product();
-            i.layers.retain(|l| product.area(&l.area).is_some());
+            if let Some(own) = &mut i.own {
+                // Going on without it would lose the work on it at the next save.
+                own.open(dir, &i.product)?;
+            }
+            i.settle();
             for l in &mut i.layers {
                 let sane = |v: f32, or: f32| if v.is_finite() { v } else { or };
                 l.width = sane(l.width, 20.0).clamp(0.2, WIDEST);
                 l.aspect = sane(l.aspect, 1.0).clamp(0.001, 1000.0);
                 (l.x, l.y, l.angle) = (sane(l.x, 0.0), sane(l.y, 0.0), sane(l.angle, 0.0));
-                if !product.methods.contains(&l.method) {
-                    l.method = product.methods[0];
-                }
             }
         }
         if p.items.is_empty() {
@@ -379,7 +417,11 @@ impl Project {
         let err = |e: std::io::Error| format!("Could not save to {}: {e}", dir.display());
         std::fs::create_dir_all(dir.join("art")).map_err(err)?;
         let temp = dir.join(".project.json.tmp");
-        std::fs::write(&temp, serde_json::to_string_pretty(self).expect("plain data")).map_err(err)?;
+        // An older Platen would leave a product it does not know out, and then save the project without it.
+        // It refuses a newer version, so a project is only marked as one when it has such a product.
+        let version = if self.items.iter().any(|i| i.own.is_some()) { VERSION } else { 1 };
+        let text = serde_json::to_string_pretty(&Self { version, ..self.clone() }).expect("plain data");
+        std::fs::write(&temp, text).map_err(err)?;
         std::fs::rename(&temp, dir.join(FILE)).map_err(err)
     }
 }
@@ -399,7 +441,7 @@ impl History {
     /// Looking at another product, size or colour is not a change to the work.
     fn same_work(a: &Project, b: &Project) -> bool {
         let same = |a: &Item, b: &Item| {
-            (&a.product, &a.lineup, a.large, &a.layers) == (&b.product, &b.lineup, b.large, &b.layers)
+            (&a.product, &a.own, &a.lineup, a.large, &a.layers) == (&b.product, &b.own, &b.lineup, b.large, &b.layers)
         };
         a.name == b.name
             && a.backdrop == b.backdrop
@@ -678,10 +720,11 @@ mod tests {
                     for l in &item.layers {
                         assert!(l.width <= WIDEST);
                         let top = p.area(&l.area).unwrap().top * item.scale();
+                        let mesh = p.mesh();
                         for piece in item.pieces(l) {
-                            let n = p.mesh().panel(piece.panel).unwrap();
-                            for i in &p.mesh().indices[n.indices.start as usize..n.indices.end as usize] {
-                                let uv = p.mesh().vertices[*i as usize].uv * item.scale();
+                            let n = mesh.panel(piece.panel).unwrap();
+                            for i in &mesh.indices[n.indices.start as usize..n.indices.end as usize] {
+                                let uv = mesh.vertices[*i as usize].uv * item.scale();
                                 let bare = piece.prints(uv) && !l.covers(v, top, piece.back(uv), 0.0);
                                 assert!(!bare, "{} {} {}: no print at {uv}", p.id, size.name, piece.panel);
                             }

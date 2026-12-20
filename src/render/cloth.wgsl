@@ -25,7 +25,7 @@ struct Piece {
     turn: vec2f,     // cos, sin
     method: u32,
     inside: u32,
-    area: vec4f,     // printable rectangle, min xy max zw
+    area: vec4f,     // printable rectangle, min xy max zw. Cloth: how much of the piece is shown laid flat
     accent: vec4f,   // guides: their colour, w = 1 when an artwork is selected, 2 while it moves. Cloth and ink: w = how far it has faded into the paper
 };
 
@@ -261,6 +261,8 @@ fn stitches(d: f32, along: f32, first: f32, gap: f32, vis: f32) -> vec2f {
 
 @fragment
 fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    // Cloth ends where its piece does. The surface of a solid goes on, so it is trimmed to a label.
+    let off = any(s.uv < piece.area.xy - 0.01) || any(s.uv > piece.area.zw + 0.01);
     let cut = textureSample(art, art_sampler, sheet(s.uv)).r;
     let m = piece.material;
     let n0 = normalize(s.normal) * select(-1.0, 1.0, front);
@@ -292,6 +294,7 @@ fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4
         ao *= 1.0 - 0.38 * seam;
         if !front { albedo *= 0.94; }
     }
+    if off && g.fold.x > 0.0 { discard; }
     if m == 6u {
         let grain = smooth_noise(vec2f(s.uv.x * 0.5, s.uv.y * 9.0)) * 0.6 + smooth_noise(vec2f(s.uv.x * 1.5, s.uv.y * 30.0)) * 0.4;
         albedo *= 0.86 + 0.28 * grain;

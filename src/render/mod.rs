@@ -1,11 +1,12 @@
 //! Draws a product with its artwork, for the screen and for export, through the same code.
 
-use crate::mesh::{Material, Vertex};
+use crate::mesh::{Material, Mesh, Vertex};
 use crate::products::{Method, Product};
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view::look_to_mat4};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use std::collections::HashMap;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 /// Stored sRGB so that blending happens in linear light.
@@ -129,6 +130,8 @@ pub struct Hit {
     pub at: Vec2,
     /// The inside of the cloth, seen through an opening.
     pub inside: bool,
+    /// On the surface itself, cm in the size the pattern was cut in.
+    pub pos: Vec3,
 }
 
 /// The whole picture.
@@ -136,7 +139,7 @@ pub const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 impl PartialEq for Scene {
     fn eq(&self, o: &Self) -> bool {
-        self.product.id == o.product.id
+        std::ptr::eq(self.product, o.product)
             && (self.size, self.color, self.heather, self.focus, self.backdrop, self.cut)
                 == (o.size, o.color, o.heather, o.focus, o.backdrop, o.cut)
             && (self.camera, self.unfold, self.window) == (o.camera, o.unfold, o.window)
@@ -154,7 +157,9 @@ pub struct Texture {
 struct Model {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    panels: &'static [crate::mesh::Panel],
+    /// What this is the model of: a product of one's own keeps its name while it changes.
+    product: &'static Product,
+    mesh: Arc<Mesh>,
     low: Vec3,
     high: Vec3,
 }
@@ -471,27 +476,31 @@ impl Renderer {
         Canvas { width, height, texture, msaa, depth }
     }
 
-    fn model(&mut self, product: &'static Product) -> &Model {
-        self.models.entry(product.id).or_insert_with(|| {
-            let mesh = product.mesh();
-            let (low, high) = mesh.bounds();
-            let buffer = |contents, usage| {
-                self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
-            };
-            Model {
-                vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
-                indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
-                panels: &mesh.panels,
-                low,
-                high,
-            }
-        })
+    fn load(&mut self, product: &'static Product) {
+        if self.models.get(product.id).is_some_and(|m| std::ptr::eq(m.product, product)) {
+            return;
+        }
+        let mesh = product.mesh();
+        let (low, high) = mesh.bounds();
+        let buffer = |contents, usage| {
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
+        };
+        let model = Model {
+            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+            indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
+            product,
+            mesh,
+            low,
+            high,
+        };
+        self.models.insert(product.id, model);
     }
 
     pub fn draw(&mut self, canvas: &Canvas, scene: &Scene) {
-        self.model(scene.product);
+        self.load(scene.product);
         let model = &self.models[scene.product.id];
-        let view = View::new(scene, model.panels, (model.low, model.high), canvas.width as f32 / canvas.height as f32);
+        let panels = &model.mesh.panels;
+        let view = View::new(scene, panels, (model.low, model.high), canvas.width as f32 / canvas.height as f32);
         let globals = view.globals(scene);
         let globals = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -514,23 +523,25 @@ impl Renderer {
             offset
         };
         let all = scene.all_over();
+        let size = scene.product.scale(scene.size);
         let plain = |p: &crate::mesh::Panel| {
-            let fixed = !scene.product.dyed.is_empty() && !scene.product.dyed.contains(&p.name.as_str());
+            let fixed = !scene.product.dyed.is_empty() && !scene.product.dyed.contains(&p.name);
             Piece {
                 offset: p.flat,
                 material: p.material as u32,
-                stitch: stitch(&p.name, p.material),
+                stitch: stitch(p.name, p.material),
                 tint: to_linear(scene.product.fixed).extend(if fixed { 1.0 } else { 0.0 }),
                 // Laid flat, one piece is worked on and its neighbours step back.
                 accent: Vec4::new(0.0, 0.0, 0.0, if all || p.name == scene.focus { 0.0 } else { scene.unfold * 0.8 }),
+                area: Vec4::new(p.uv_min.x * size.x, p.uv_min.y * size.y, p.uv_max.x * size.x, p.uv_max.y * size.y),
                 ..Default::default()
             }
         };
         let bases: Vec<(u32, std::ops::Range<u32>)> =
-            model.panels.iter().map(|p| (add(plain(p)), p.indices.clone())).collect();
+            panels.iter().map(|p| (add(plain(p)), p.indices.clone())).collect();
         let mut inks = vec![];
         for d in &scene.decals {
-            let Some(p) = model.panels.iter().find(|p| p.name == d.panel) else {
+            let Some(p) = panels.iter().find(|p| p.name == d.panel) else {
                 continue;
             };
             let Some(art) = self.art.get(&d.art) else {
@@ -554,7 +565,7 @@ impl Renderer {
             inks.push((offset, p.indices.clone(), art));
         }
         let guides = scene.guides.as_ref().and_then(|g| {
-            let p = model.panels.iter().find(|p| p.name == g.panel)?;
+            let p = panels.iter().find(|p| p.name == g.panel)?;
             let (centre, half, angle) = g.selected.unwrap_or_default();
             let accent = to_linear(g.accent).extend(if g.selected.is_none() {
                 0.0
@@ -726,16 +737,17 @@ impl Renderer {
             return mesh.panels.iter().find_map(|panel| {
                 let uv = p / scale - panel.flat;
                 (uv.cmpge(panel.uv_min).all() && uv.cmple(panel.uv_max).all()).then(|| Hit {
-                    panel: &panel.name,
+                    panel: panel.name,
                     at: uv * scale,
                     inside: false,
+                    pos: mesh.at(panel, uv).unwrap_or_default().0,
                 })
             });
         }
         let s = vec3(scale.x, scale.y, scale.x);
-        let (i, uv, _) = mesh.raycast(o / s, d / s)?;
+        let (i, uv, t) = mesh.raycast(o / s, d / s)?;
         let inside = mesh.at(&mesh.panels[i], uv).is_some_and(|(_, n)| n.dot(d) > 0.0);
-        Some(Hit { panel: &mesh.panels[i].name, at: uv * scale, inside })
+        Some(Hit { panel: mesh.panels[i].name, at: uv * scale, inside, pos: (o + d * t) / s })
     }
 
     /// How far back the camera stands at zoom 1, cm. Equalise it to show sizes at one scale.
