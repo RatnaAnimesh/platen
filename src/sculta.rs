@@ -43,30 +43,16 @@ pub fn readable(path: &Path) -> bool {
 
 /// The recipe in what a chat answered. They wrap it in ``` and like to talk around it.
 pub fn recipe(said: &str) -> Option<String> {
-    const SHAPES: [&str; 15] = [
-        "box",
-        "cyl",
-        "cone",
-        "sphere",
-        "icosphere",
-        "torus",
-        "pipe",
-        "revolve",
-        "extrude2d",
-        "loft",
-        "sheet",
-        "sweep",
-        "tube",
-        "arc_tube",
-        "gear",
-    ];
     let block = said.split("```").skip(1).step_by(2).max_by_key(|b| b.len());
     let text = match block.map(|b| b.split_once('\n').unwrap_or(("", b))) {
         None => said,
         Some((_, inside)) => inside, // the first line only names the language
     };
-    let built = SHAPES.iter().any(|s| text.contains(&format!("{s}(")));
-    (built && text.contains('=') && text.len() < 100_000).then(|| format!("{}\n", text.trim()))
+    // Some line is like `cup = revolve(`. Sculta itself is better at saying what is wrong with the rest.
+    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let makes =
+        |l: &str| l.split_once('=').and_then(|(n, m)| Some(word(n.trim()) && word(m.split_once('(')?.0.trim())));
+    (text.len() < 100_000 && text.lines().any(|l| makes(l) == Some(true))).then(|| format!("{}\n", text.trim()))
 }
 
 /// What a recipe calls what it makes, in its first line.
@@ -191,7 +177,9 @@ bottle = _body | add(_cap)
         assert_eq!(recipe(BOTTLE).as_deref(), Some(BOTTLE), "copied without the marks");
         assert_eq!((name(BOTTLE), name("a = box(1, 2, 3)"), name("#")), (Some("Steel bottle"), None, None));
         assert_eq!(recipe(&format!("```\n{BOTTLE}")).as_deref(), Some(BOTTLE), "cut off at the end");
-        for other in ["", "a water bottle, 24 cm tall", "https://example.com/?a=1", "```\nlet a = 1;\n```"] {
+        let unknown = "tin = cylindre(4, 12)\n";
+        assert_eq!(recipe(unknown).as_deref(), Some(unknown), "Sculta can say what that should have been");
+        for other in ["", "a water bottle, 24 cm tall", "https://example.com/?a=1(b)", "```\nlet a = f(1);\n```"] {
             assert_eq!(recipe(other), None, "{other}");
         }
     }
