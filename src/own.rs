@@ -350,11 +350,10 @@ pub fn tailor(dir: &Path, name: &str, design: Design) -> Result<Own, String> {
     Ok(own)
 }
 
-/// Give a garment whose pattern was changed its new mesh: the one given, or it is sewn here, which takes some seconds.
+/// Give a garment whose pattern was changed the mesh that was sewn from it.
 // shortcut: earlier meshes stay in the products folder, as undo needs them; sweep it when folders grow.
-pub fn resew(dir: &Path, own: &Own, mesh: Option<Mesh>) -> Result<(String, Own), String> {
+pub fn resew(dir: &Path, own: &Own, mesh: Mesh) -> Result<(String, Own), String> {
     let design = own.design.clone().ok_or("It has no pattern")?;
-    let mesh = mesh.map_or_else(|| live::finish(&design, live::FINE), Ok)?;
     let (_, id) = store(dir, &own.name, &mesh)?;
     let kept = Kept { garment: Some(Arc::new(mesh)), ..Kept::default() };
     Ok((id, Own { sewn: Some(design.stamp()), kept, ..own.clone() }))
@@ -1212,7 +1211,9 @@ pub mod tests {
         assert_eq!(p.item().product().tint("front"), None);
         history.note(&p);
 
-        let (id, new) = resew(&dir, p.item().own.as_ref().unwrap(), None).unwrap();
+        let own = p.item().own.clone().unwrap();
+        let fine = live::finish(own.design.as_ref().unwrap(), live::FINE).unwrap();
+        let (id, new) = resew(&dir, &own, fine).unwrap();
         assert!(p.item_mut().sewn(&id, &new) && !p.item().own.as_ref().unwrap().stale());
         history.amend(&p);
         history.note(&p);

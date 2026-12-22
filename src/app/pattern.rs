@@ -16,10 +16,11 @@ use platen::render::{Hit, Scene};
 use platen::sew::body::Form;
 use platen::sew::cloth::{inside, resample};
 use platen::sew::design::{Button, Design, Line, Piece, Pin, Point, Run, Stitch, Tack, Trim, nearest, slice};
-use platen::sew::live::{Look as Worn, Map, Order, Pull, SKIN, Tailor};
+use platen::sew::live::{self, Look as Worn, Map, Order, Pull, SKIN, Tailor};
 use platen::study::Level;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Points of the screen around something that still count as it.
 const NEAR: f32 = 8.0;
@@ -196,8 +197,8 @@ pub struct Table {
     pub under: Option<(egui::TextureHandle, Vec2, f32)>,
     pub every_size: bool,
 
-    /// A garment is being sewn for good, and the one that came back, with what it was called.
-    finishing: bool,
+    /// The pattern being sewn for good and the flag that calls it off, and what came back, with what it was called.
+    pub finishing: Option<(u64, Arc<AtomicBool>)>,
     done: Option<(String, Sewn)>,
     /// A pattern that cannot be sewn. It is not tried again until it changes.
     hopeless: Option<u64>,
@@ -213,7 +214,7 @@ impl Table {
             serial: self.serial + 1,
             map: self.map,
             alone: self.alone,
-            finishing: self.finishing,
+            finishing: self.finishing.take(),
             done: self.done.take(),
             export: self.export,
             ..Self::default()
@@ -461,8 +462,15 @@ impl App {
             self.table.tell(Order::Walk(false));
             self.table.tell(Order::Wind(Vec3::ZERO));
         }
+        if let Some((stamp, off)) = &self.table.finishing {
+            // Changed or removed meanwhile: do not keep people waiting for what they will not see.
+            let wanted = |i: &Item| i.own.as_ref().and_then(|o| o.design.as_ref()).is_some_and(|d| d.stamp() == *stamp);
+            if !self.project.items.iter().any(wanted) {
+                off.store(true, Ordering::Relaxed);
+            }
+        }
         if let Some((old, done)) = self.table.done.take() {
-            self.table.finishing = false;
+            let off = self.table.finishing.take().is_some_and(|f| f.1.load(Ordering::Relaxed));
             let at = self.project.items.iter().position(|i| i.product == old);
             match (done, at) {
                 (Ok((id, new)), Some(n)) => {
@@ -471,13 +479,13 @@ impl App {
                         self.history.amend(&self.project);
                     }
                 }
-                (Err(e), Some(n)) => {
+                (Err(e), Some(n)) if !off => {
                     let own = self.project.items[n].own.as_ref();
                     self.table.hopeless = own.and_then(|o| o.design.as_ref()).map(|d| d.stamp());
                     let name = own.map_or(String::new(), |o| o.name.clone());
                     self.fail(format!("“{name}” cannot be sewn the way it is. {e}"));
                 }
-                (_, None) => {} // it was removed
+                _ => {} // it was changed or removed
             }
         }
         let waits = |i: &Item| {
@@ -489,31 +497,29 @@ impl App {
         if next.is_none() && std::mem::take(&mut self.table.export) {
             return self.start_export();
         }
-        let Some(n) = next.filter(|_| !self.table.finishing && (self.view != View::Pattern || self.table.export))
+        let Some(n) =
+            next.filter(|_| self.table.finishing.is_none() && (self.view != View::Pattern || self.table.export))
         else {
             return;
         };
-        self.table.finishing = true;
         let item = &self.project.items[n];
         let (old, dir, post) = (item.product.clone(), self.dir.clone(), self.post.clone());
-        let Some(own) = item.own.clone() else { return };
-        // Whoever has it hanging in front of them need not start again from flat pieces.
-        match (&self.table.tailor, &own.design) {
-            (Some(t), Some(d)) if self.table.on == n && self.table.told.is_some() => {
-                let d = d.clone();
-                let done = move |mesh: Result<_, String>| {
-                    let done = mesh.and_then(|m| own::resew(&dir, &own, Some(m)));
-                    post.send(Msg::Sewn(old, done));
-                };
-                t.tell(Order::Finish(d, Box::new(done)));
-            }
-            _ => _ = std::thread::spawn(move || post.send(Msg::Sewn(old, own::resew(&dir, &own, None)))),
+        let Some((own, d)) = item.own.clone().and_then(|o| Some((o.clone(), o.design?))) else { return };
+        let off = Arc::new(AtomicBool::new(false));
+        self.table.finishing = Some((d.stamp(), off.clone()));
+        let done = move |mesh: Result<_, String>| {
+            post.send(Msg::Sewn(old, mesh.and_then(|m| own::resew(&dir, &own, m))));
+        };
+        match &self.table.tailor {
+            // Whoever has it hanging in front of them need not start again from flat pieces.
+            Some(t) if self.table.on == n && self.table.told.is_some() => t.tell(Order::Finish(d, off, Box::new(done))),
+            _ => _ = std::thread::spawn(move || done(live::finish_unless(&d, live::FINE, &off))),
         }
     }
 
     /// Whether the garment on show is still the rough one.
     pub fn rough(&self) -> bool {
-        self.table.finishing && self.item().own.as_ref().is_some_and(Own::stale)
+        self.table.finishing.is_some() && self.item().own.as_ref().is_some_and(Own::stale)
     }
 
     /// Whether the export has to wait for the tailor. It starts by itself when everything is sewn.

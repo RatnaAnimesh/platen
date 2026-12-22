@@ -45,11 +45,12 @@ impl Desk {
         copy
     }
 
-    /// Work happens on other threads, so give it real time.
+    /// Work happens on other threads, so give it real time. The limit is there to end a hang, not to measure anything:
+    /// Windows's runner draws without a graphics card and takes many times as long as the others.
     fn until(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
         let t = Instant::now();
         while !ok(self.ui.state()) {
-            assert!(t.elapsed() < Duration::from_secs(60), "waited too long until {what}");
+            assert!(t.elapsed() < Duration::from_secs(180), "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
             self.ui.step();
         }
@@ -784,12 +785,18 @@ fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
     assert!(d.ui.state().item().own.as_ref().unwrap().stale());
     d.until("it is sewn", |a| !a.item().own.as_ref().unwrap().stale());
     assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad));
-    for _ in 0..2 {
+    let undo = |d: &mut Desk| {
         d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         d.ui.run_steps(2);
-    }
+    };
+    undo(&mut d);
+    let (_, off) = d.ui.state().table.finishing.clone().expect("it is sewn again at once");
+    assert!(!off.load(Ordering::Relaxed));
+    undo(&mut d);
     assert_eq!(hem(&d), (a, b), "two steps back");
+    assert!(off.load(Ordering::Relaxed), "it goes on sewing what was changed since");
     d.until("it is sewn again", |a| !a.item().own.as_ref().unwrap().stale());
+    assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad), "what is called off has not failed");
 
     // It prints and exports as any other product does.
     d.ui.state_mut().want = Want { mockups: false, films: false, spec: false, ..Want::default() };

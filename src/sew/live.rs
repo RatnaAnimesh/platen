@@ -11,6 +11,7 @@ use super::place::Spot;
 use super::trim::{self, Trims};
 use crate::mesh::{Material, Mesh, Vertex};
 use glam::{Vec2, Vec3, Vec3Swizzles};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -73,8 +74,8 @@ pub enum Order {
     /// Pull the cloth at a vertex of the latest picture.
     Grab(Pull),
     Let,
-    /// Sew this finely, starting from how the garment hangs now, and hand it over.
-    Finish(Arc<Design>, Done),
+    /// Sew this finely, starting from how the garment hangs now, and hand it over. Or stop once the flag is up.
+    Finish(Arc<Design>, Arc<AtomicBool>, Done),
 }
 
 pub type Done = Box<dyn FnOnce(Result<Mesh, String>) + Send>;
@@ -189,12 +190,16 @@ impl Work {
         if spacing >= COARSE { Ok(coarse) } else { Self::new(design, spacing, Some(&coarse)) }
     }
 
-    /// Let it come to rest where it hangs, and bake it.
-    fn finish(mut self) -> Mesh {
-        self.cloth.fall(&self.design.body, Fall::DROP, 0.8);
-        self.cloth.fall(&self.design.body, Fall::SETTLE, 0.8);
+    /// Let it come to rest where it hangs, and bake it, unless it is called off.
+    fn finish(mut self, off: &AtomicBool) -> Result<Mesh, String> {
+        for how in [[Fall::DROP; 5], [Fall::SETTLE; 5]].into_iter().flatten() {
+            if off.load(Ordering::Relaxed) {
+                return Err("It is not wanted any more".into());
+            }
+            self.cloth.fall(&self.design.body, how, 0.16);
+        }
         self.cloth.smooth(2);
-        self.baked().0
+        Ok(self.baked().0)
     }
 
     /// The garment as it hangs, lit, around the middle of the picture; and where that is.
@@ -327,13 +332,13 @@ impl Room {
                     return false;
                 }
             },
-            Order::Finish(design, done) => {
+            Order::Finish(design, off, done) => {
                 let there = self.age > 2.5 && self.stand == Some(design.body);
                 let worn = self.on.as_ref().filter(|_| there);
                 let new = worn.map(|w| Work::new(design.clone(), FINE, Some(w)));
                 std::thread::spawn(move || {
                     let body = design.body;
-                    done(new.unwrap_or_else(|| Work::dressed(design, &body, FINE)).map(Work::finish));
+                    done(new.unwrap_or_else(|| Work::dressed(design, &body, FINE)).and_then(|w| w.finish(&off)));
                 });
                 return false;
             }
@@ -600,7 +605,12 @@ fn hems(d: &Design) -> Vec<f32> {
 
 /// Sew a garment and let it come to rest, ready to be shown and printed on.
 pub fn finish(d: &Arc<Design>, spacing: f32) -> Result<Mesh, String> {
-    Ok(Work::dressed(d.clone(), &d.body, spacing)?.finish())
+    finish_unless(d, spacing, &AtomicBool::new(false))
+}
+
+/// The same, but it stops once the flag is up.
+pub fn finish_unless(d: &Arc<Design>, spacing: f32, off: &AtomicBool) -> Result<Mesh, String> {
+    Work::dressed(d.clone(), &d.body, spacing)?.finish(off)
 }
 
 #[cfg(test)]
