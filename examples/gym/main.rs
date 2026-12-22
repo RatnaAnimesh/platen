@@ -1,16 +1,18 @@
 //! A fitting room without a window, for teaching a machine to sew.
 //!
 //! It reads orders from its input and answers on its output, both as little-endian numbers, until the input ends.
-//! An order is how many garments (u32), then for each a style (f32) and [`MEASURES`] measurements (f32, cm). The
-//! answer has for each garment: whether it could be sewn (f32), its mean stretch (f32), and [`VIEWS`] pictures of
+//! An order is how many garments (u32), then for each of them [`ORDER`] numbers (f32, cm). The answer has for each
+//! garment: whether it could be sewn (f32), its mean stretch (f32), and [`VIEWS`] pictures of
 //! [`SIZE`]² distances from the camera (f32, m), 0 where there is no cloth. `--styles` lists the styles instead, and
 //! `--make NAME STYLE CM…` writes one garment as `NAME.json`, which Platen's Pattern tab opens, and `NAME.png`.
+//! `--look NAME` writes how one of the app's own patterns hangs in each of its sizes.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use platen::sew::bake;
-use platen::sew::blocks::{STYLES, to_measure};
+use platen::sew::blocks::{self, STYLES, to_measure};
 use platen::sew::body::{Body, Still};
 use platen::sew::cloth::{Cloth, Fall};
+use platen::sew::design::Design;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -73,8 +75,32 @@ fn still(all: &Wardrobe, body: &Body) -> Arc<Still> {
     s
 }
 
-fn sewn(order: &[f32], spacing: f32, bodies: &Wardrobe) -> Option<(f32, Vec<f32>)> {
-    let d = to_measure(order[0] as usize, &order[1..])?;
+/// How much an order is: a style, its measurements, and the wearer's height, chest, waist, hips and bust. No height is
+/// the mannequin the style is meant for.
+const ORDER: usize = 1 + MEASURES + 5;
+
+/// The garment on whoever is to wear it, and the mannequin it is meant for.
+fn ordered(o: &[f32]) -> Option<(Design, Body)> {
+    let mut d = to_measure(o[0] as usize, o.get(1..=MEASURES)?)?;
+    let own = d.body;
+    if let Some(&[height, chest, waist, hips, bust]) = o.get(1 + MEASURES..)
+        && height > 0.0
+    {
+        d.body = Body { height, chest, waist, hips, bust, ..own };
+    }
+    Some((d, own))
+}
+
+/// Where cloth on one body would be on another: as far down it, and as far away from it.
+fn onto(from: &Body, to: &Body, p: Vec3) -> Vec3 {
+    let q = p / from.scale();
+    let [a, b] = [from, to].map(|b| b.trunk(q.y * b.scale()) / b.scale());
+    let out = Vec2::new(q.x, q.z) / a;
+    let more = out / out.length().max(1.0) * (b - a);
+    (q + Vec3::new(more.x, 0.0, more.y)) * to.scale()
+}
+
+fn sewn(d: &Design, own: &Body, spacing: f32, bodies: &Wardrobe) -> Option<(f32, Vec<f32>)> {
     let mut c = Cloth::sew(&mut d.cut(), spacing).ok()?;
     d.hold(&mut c);
     c.still_body = Some(still(bodies, &d.body.rest()));
@@ -83,12 +109,14 @@ fn sewn(order: &[f32], spacing: f32, bodies: &Wardrobe) -> Option<(f32, Vec<f32>
     for (how, seconds) in [(Fall::GATHER, 0.6), (Fall::DROP, 1.2), (Fall::SETTLE, 0.4)] {
         c.fall(&body, how, seconds);
     }
+    // Seen as it would look on the mannequin, so that garments on different people can be compared.
+    c.pos.iter_mut().for_each(|p| *p = onto(&body, own, *p));
     c.pos.iter().all(|p| p.is_finite()).then(|| (c.strain().0, look(&c)))
 }
 
 /// Sewn as finely as the app finishes a garment, and drawn from three sides.
 fn make(name: &str, order: &[f32]) -> Result<(), String> {
-    let d = to_measure(order[0] as usize, &order[1..]).ok_or("there is no such garment")?;
+    let (d, _) = ordered(order).ok_or("there is no such garment")?;
     d.save(std::path::Path::new(&format!("{name}.json")))?;
     let mut g = d.cut();
     let mut coarse = Cloth::sew(&mut d.cut(), 2.0)?;
@@ -121,6 +149,20 @@ fn main() {
         }
         return;
     }
+    if let [flag, name] = &args[..]
+        && flag == "--look"
+    {
+        let d = blocks::start(name).expect("the app has such a pattern");
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a thread can be started");
+        for size in 0..d.sizes.len() {
+            let d = d.sized(size);
+            let seen = one.install(|| sewn(&d, &d.body, 4.0, &Wardrobe::default()));
+            let (_, seen) = seen.expect("the app's own patterns can be sewn");
+            let bytes: Vec<u8> = seen.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::io::stdout().write_all(&bytes).expect("nobody listens any more");
+        }
+        return;
+    }
     if let [flag, name, order @ ..] = &args[..]
         && flag == "--make"
     {
@@ -135,10 +177,10 @@ fn main() {
     let (mut from, mut to) = (std::io::stdin().lock(), std::io::stdout().lock());
     let mut count = [0; 4];
     while from.read_exact(&mut count).is_ok() {
-        let mut raw = vec![0; u32::from_le_bytes(count) as usize * (1 + MEASURES) * 4];
+        let mut raw = vec![0; u32::from_le_bytes(count) as usize * ORDER * 4];
         from.read_exact(&mut raw).expect("the order is cut short");
         let orders: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-        let all: Vec<&[f32]> = orders.chunks_exact(1 + MEASURES).collect();
+        let all: Vec<&[f32]> = orders.chunks_exact(ORDER).collect();
         let (next, done) = (AtomicUsize::new(0), Mutex::new(vec![vec![]; all.len()]));
         // A garment to a core. Sharing one garment out costs more than it saves at this size.
         std::thread::scope(|s| {
@@ -147,7 +189,8 @@ fn main() {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(o) = all.get(i) else { break };
-                        let work = || pool.install(|| sewn(o, spacing, &bodies));
+                        let hung = || ordered(o).and_then(|(d, own)| sewn(&d, &own, spacing, &bodies));
+                        let work = || pool.install(hung);
                         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok().flatten();
                         let ok = f32::from(u8::from(made.is_some()));
                         let (strain, seen) = made.unwrap_or((0.0, vec![0.0; VIEWS * SIZE * SIZE]));
