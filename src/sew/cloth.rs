@@ -1,12 +1,13 @@
 //! Cut, sew and drape: pattern pieces become one particle system, solved with small-step XPBD.
 
-use super::body::{Body, Figure, Form};
+use super::body::{Body, Figure, Form, Still};
 use crate::mesh::{EDGE_MAX, Material};
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Finish {
@@ -294,6 +295,10 @@ pub struct Cloth {
     still: Vec<bool>,
     /// Particles held in place, and where.
     pub held: HashMap<usize, Vec3>,
+    /// The body, measured beforehand. Only for one that keeps still, and quicker.
+    pub still_body: Option<Arc<Still>>,
+    /// How much of what presses cloth on the body keeps it from sliding, besides the little that always does.
+    pub grip: f32,
     close: Vec<(usize, usize)>,
     steps: usize,
     spacing: f32,
@@ -681,6 +686,8 @@ impl Cloth {
             lift,
             still,
             held: HashMap::new(),
+            still_body: None,
+            grip: 0.0,
             close: vec![],
             steps: 0,
             spacing,
@@ -820,7 +827,11 @@ impl Cloth {
     /// Let the cloth go for `seconds` while the body moves.
     pub fn sway(&mut self, from: &Body, body: &Body, how: Fall, seconds: f32) {
         // A coarse net is for working with: it can take longer steps.
-        let dt = if self.spacing > 1.5 { 1.0 / 750.0 } else { 1.0 / 1500.0 };
+        let dt = match self.spacing {
+            s if s > 3.5 => 1.0 / 400.0,
+            s if s > 1.5 => 1.0 / 750.0,
+            _ => 1.0 / 1500.0,
+        };
         let n = self.pos.len();
         let weight: Vec<f32> =
             (0..n).map(|i| if self.still[i] || self.held.contains_key(&i) { 0.0 } else { 1.0 }).collect();
@@ -941,6 +952,7 @@ impl Cloth {
             // What something else is worn over is held close while that is put on, however wide it is.
             let tucked = !how.touches && body.form == Form::Person;
             let (lift, layer, top) = (&self.lift, &self.layer, self.layer.iter().max().copied().unwrap_or(0));
+            let (measured, grip) = (self.still_body.as_ref().filter(|_| !moves), self.grip);
             let all = self.pos.par_iter_mut().zip(self.press.par_iter_mut()).enumerate().with_min_len(256);
             all.for_each(|(i, (p, press))| {
                 *press *= 1.0 - dt * 8.0;
@@ -954,7 +966,8 @@ impl Cloth {
                 {
                     *p -= normal * ((d - lift[i] - 1.0) * 0.05).min(90.0 * dt);
                 }
-                let Some((d, normal)) = figure.sample(*p, lift[i]) else { return };
+                let near = measured.map_or_else(|| figure.sample(*p, lift[i]), |m| m.sample(*p, lift[i]));
+                let Some((d, normal)) = near else { return };
                 let depth = lift[i] - d;
                 if depth > 0.0 {
                     *p += normal * depth;
@@ -962,7 +975,8 @@ impl Cloth {
                     // Friction: give back part of the sideways slip.
                     let slip = *p - next.as_ref().map_or(prev[i], |now| was.carry(now, prev[i]));
                     let side = slip - normal * slip.dot(normal);
-                    *p -= side * 0.35;
+                    // The harder it is pressed on, the better it holds.
+                    *p -= side * (grip * depth / side.length().max(1e-6)).clamp(0.35, 1.0);
                 }
             });
             let top = 400.0; // cm/s, so a badly placed piece cannot explode
@@ -986,24 +1000,43 @@ impl Cloth {
     fn contacts(&self) -> Vec<(usize, usize)> {
         let cell = self.spacing * 1.2;
         let at = |p: Vec3| (p / cell).floor().as_ivec3();
-        let mut grid: HashMap<glam::IVec3, Vec<usize>> = HashMap::new();
-        for (i, &p) in self.pos.iter().enumerate() {
-            grid.entry(at(p)).or_default().push(i);
+        // Cells share the slots of a flat table, which is filled by counting. A slot may hold far cells too: the
+        // distance tells.
+        let slots = (self.pos.len() * 2).next_power_of_two();
+        let slot = |c: glam::IVec3| {
+            let h = c.x.wrapping_mul(73_856_093) ^ c.y.wrapping_mul(19_349_663) ^ c.z.wrapping_mul(83_492_791);
+            h as usize & (slots - 1)
+        };
+        let mine: Vec<usize> = self.pos.iter().map(|p| slot(at(*p))).collect();
+        let mut start = vec![0_u32; slots + 1];
+        mine.iter().for_each(|s| start[*s] += 1);
+        let mut sum = 0;
+        for s in &mut start {
+            sum += *s;
+            *s = sum;
+        }
+        let mut items = vec![0_u32; self.pos.len()];
+        for (i, s) in mine.iter().enumerate() {
+            start[*s] -= 1;
+            items[start[*s] as usize] = i as u32;
         }
         let mut pairs: Vec<(usize, usize)> = (0..self.pos.len())
             .into_par_iter()
+            .with_min_len(256)
             .flat_map_iter(|i| {
                 let c = at(self.pos[i]);
                 let mut found = vec![];
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            for &j in grid.get(&(c + glam::IVec3::new(dx, dy, dz))).into_iter().flatten() {
-                                if j > i && self.pos[i].distance(self.pos[j]) < cell && !self.neighbours[i].contains(&j)
-                                {
-                                    found.push((i, j));
-                                }
-                            }
+                let mut been = [usize::MAX; 27];
+                for (k, seen) in (0..27).zip(0..) {
+                    let s = slot(c + glam::IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1));
+                    if been[..seen].contains(&s) {
+                        continue;
+                    }
+                    been[seen] = s;
+                    for &j in &items[start[s] as usize..start[s + 1] as usize] {
+                        let j = j as usize;
+                        if j > i && self.pos[i].distance(self.pos[j]) < cell && !self.neighbours[i].contains(&j) {
+                            found.push((i, j));
                         }
                     }
                 }
@@ -1082,6 +1115,24 @@ impl Cloth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everything_that_touches_is_found() {
+        let mut c = Cloth::sew(&mut super::super::blocks::start("T-shirt").unwrap().cut(), 4.0).unwrap();
+        let r = |i: usize, k: f32| (i as f32 * k).fract() * 40.0 - 20.0;
+        c.pos = (0..c.pos.len()).map(|i| Vec3::new(r(i, 0.754_877_7), r(i, 0.569_840_3), r(i, 0.438_579))).collect();
+        let cell = c.spacing * 1.2;
+        let mut all = vec![];
+        for i in 0..c.pos.len() {
+            for j in i + 1..c.pos.len() {
+                if c.pos[i].distance(c.pos[j]) < cell && !c.neighbours[i].contains(&j) {
+                    all.push((i, j));
+                }
+            }
+        }
+        assert!(all.len() > 20, "{}", all.len());
+        assert_eq!(c.contacts(), all);
+    }
 
     #[test]
     fn a_hinge_knows_its_angle_and_which_way_it_opens() {
