@@ -17,8 +17,8 @@ your own.
   patterns and sewn in a cloth simulation, so a print wrinkles with the fabric and 30 cm on screen is 30 cm of
   cloth. There is also a cap, a mug, a framed poster and a die-cut sticker.
 - **Sews your own garments.** Change the pattern of a hoodie, or draw one from nothing, and watch the cloth fall on a body as
-  you go. See where it is tight, grade it into sizes, and export the pattern: DXF for a cutting machine, pages to print at home,
-  cutting layouts and a 3D model. [What it can and cannot do](docs/garments.md).
+  you go. Add darts, pleats, zips and buttons, wear one garment over another, and let it walk. See where it is tight, grade it into
+  sizes, and export the pattern: DXF for a cutting machine, pages to print at home, cutting layouts and a 3D model. [What it can and cannot do](docs/garments.md).
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
   No model? Describe the product to an AI chat you already use, and paste its answer.

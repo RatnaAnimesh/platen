@@ -1108,9 +1108,7 @@ mod tests {
     /// A square 20 across with its middle at the middle, as the only piece.
     fn square() -> Design {
         let corners = [vec2(-10.0, -10.0), vec2(10.0, -10.0), vec2(10.0, 10.0), vec2(-10.0, 10.0)];
-        let mut d = Design::default();
-        d.pieces = vec![Piece::new(1, "square", corners.map(Point::new).to_vec())];
-        d
+        Design { pieces: vec![Piece::new(1, "square", corners.map(Point::new).to_vec())], ..Design::default() }
     }
 
     fn size(d: &Design) -> f32 {

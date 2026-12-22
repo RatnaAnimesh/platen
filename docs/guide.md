@@ -115,7 +115,7 @@ Platen needs to read their formats.
 
 ## Sewing a garment
 
-Press **Add your own…** under the list of products and choose what to start from: one of nine patterns, an empty table, or a pattern
+Press **Add your own…** under the list of products and choose what to start from: one of twelve patterns, an empty table, or a pattern
 file. Or open a T-shirt, long sleeve, sweatshirt, hoodie or tote and press **Change its pattern…** in the tag.
 
 The **Pattern** tab has the cutting table on the left, the garment on a body in the middle, and the settings on the right. Whatever
@@ -127,7 +127,10 @@ you change on the table, the cloth follows within moments.
 | Add a point, round one | Double-click an edge, double-click a point |
 | Level something | Hold Shift while you drag. Alt lets go of what it snaps to, and bends a handle by itself |
 | New piece, or a line on one | **Draw**: click for corners, drag for curves, and click the first point to close it |
-| Sew | **Sew**: press an edge, then the edge it is sewn to. With Shift, only as far as the shorter one goes |
+| Sew | **Sew**: press an edge, then the edge it is sewn to. With Shift, only as far as the shorter one goes. Edges can be pressed on the garment too |
+| Sew several edges to one, or to several | Hold Cmd (Ctrl on Windows and Linux) while you press all but the last of one side, then do the same with the other |
+| Button | **Buttons**: press where the hole goes, then where the button is sewn on |
+| Measure | **Measure**: drag from one spot to another. It holds on to points |
 | Take something away | Choose it and press Delete |
 | Move around | Drag the empty table, scroll to zoom. **Fit** shows everything |
 
@@ -137,20 +140,37 @@ draw where it is sewn, and the thin line outside is where it is cut.
 | On the body | |
 | --- | --- |
 | **Turn**, **Pull**, **Pin** | What a drag on the garment does: turn it, tug at the cloth, or hold a spot in place |
-| **Put on again** | Sews it afresh from flat pieces, if the cloth got caught somewhere |
-| **Stretch** | How much longer the cloth is than it was cut, up to 20% |
-| **Tightness** | The same, against what this cloth can take |
-| **Room** | How far it is from the body, up to 8 cm |
+| **Tape** | Drag from one spot to another to see how far apart they are |
+| **Show: Stretch** | How much longer the cloth is than it was cut, up to 20% |
+| **Show: Tightness** | The same, against what this cloth can take |
+| **Show: Room** | How far it is from the body, up to 8 cm |
+
+| **Show: Pressure** | How hard it is held against the body |
+| **Walk**, **Wind** | Sets the wearer walking, and blows at them from the front |
+| **Cut open** | Takes away the cloth in front of a line that you move back through the body |
 
 With nothing chosen, the tag has what concerns the whole garment:
 
 - **Cloth**: eleven to start from, each with its weight, thickness, stretch both ways, firmness and stiffness. A garment can use several, each with
   a colour of its own. The numbers are typical ones. For a cloth you have, set its weight and stretch from the supplier’s sheet.
-- **Worn by**: ten bodies, or measurements of your own.
+- **Sewing**: **Sew up what fits together** finds the seams of a pattern that came without them. Look them over: it goes by how long edges are and how close
+  they lie on the body. **Put on again** sews the garment afresh from flat pieces, if the cloth got caught somewhere.
+  **Wear another garment over it…** puts a second one on top.
+- **Worn by**: ten bodies, or measurements of your own, in one of several poses or your own. Below that is how far it is round the garment,
+  and how much more than the body.
 - **Sizes**: add them, name them, and choose one to see it worn. How a point moves from one size to the next is set on the point.
 - **Before you cut** lists what is not sewn and where two sides of a seam differ in length, and how much cloth it takes.
 
-Choose a piece for where it is worn, its cloth, grain and print areas. Choose an edge for elastic and hems.
+Choose a part and the tag has what can be done with it:
+
+- **A piece**: where it is worn, which layer it is in, its cloth, grain and print areas. It can be filled like a quilted jacket, made stiffer, turned,
+  widened, given a lining, left out for a while, or held as it hangs while you change the rest.
+- **An edge**: its length, elastic, tape and hem; thread, binding or cord along it; darts, pleats, and more cloth let in where you pressed it.
+- **A line on a piece**: a fold, or a place to cut the piece in two. A closed line can be cut out, or become a patch or a pocket.
+- **A seam**: turn it, fold it, make a zip of it, leave it open for now, or make one piece of the two.
+- **A button**: its size and colour, or a snap instead.
+
+To draw after a photo or a scan, press **Draw** and then **Put a picture underneath…** in the tag.
 
 **Print on it** goes back to the artwork: the garment is a product like any other, in every view and every export. Platen then
 sews it once more, finely, which takes a few seconds.
@@ -162,7 +182,9 @@ sews it once more, finely, which takes a few seconds.
 - a **DXF** with all sizes, in the AAMA way that cutting machines and pattern programs read,
 - a **PDF** to print at home in the size you are looking at. Print it at 100%, measure the square on the first page, and glue the sheets,
 - a cutting layout for every cloth, 150 cm wide, as an **SVG** at true size,
-- the garment as a 3D model, **GLB**, in metres.
+- the garment as a 3D model in metres, as **GLB**, **USD** and **OBJ**, for Blender and other 3D programs.
+
+**Export it walking** writes a GLB in which the garment moves through one round of steps, over and over.
 
 Platen also opens DXF patterns: press **Open a pattern file…**, or drop one on the window. Pieces come in with their names, grain, inner
 lines and seam allowance. Of a file with many sizes it takes the middle one, and the seams are yours to sew, since DXF has no place for

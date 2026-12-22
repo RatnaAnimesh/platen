@@ -148,6 +148,9 @@ impl App {
                 None,
             );
         }
+        if ui.button("Put on again").on_hover_text("Sew it from flat pieces, as at first").clicked() {
+            self.table.tell(platen::sew::live::Order::Again);
+        }
         ui.horizontal(|ui| {
             let mut own = d.thread.is_some();
             if tick(ui, &look, &mut own, "Thread in its own colour").changed() {

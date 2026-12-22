@@ -989,6 +989,34 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     d.press("Hold it as it hangs now");
     assert_eq!(d.ui.state().table.frozen, [1]);
 
+    // Everything in the bar under the body has room, in the smallest window too.
+    d.ui.set_size(egui::vec2(1040.0, 660.0));
+    d.ui.run_steps(5);
+    d.press("Show");
+    d.press("Stretch");
+    d.until("the colours have changed", |a| a.table.map == platen::sew::live::Map::Stretch);
+    // The bar ends 348 from the right, where the tag begins.
+    let mut bar: Vec<_> = ["Body", "Show", "Walk", "Wind", "Cut open"].map(|n| (n, d.button(n).rect())).to_vec();
+    bar.push(("the scale", d.ui.get_by_label("+20%").rect()));
+    for (name, r) in bar {
+        assert!(r.right() < 1040.0 - 348.0 && r.bottom() < 660.0, "{name} is cut off: {r:?}");
+    }
+    d.ui.set_size(egui::vec2(1360.0, 860.0));
+    d.ui.run_steps(5);
+
+    // Cut open halfway, the front is gone but for the shoulders, and the back is not. Then it all comes back.
+    let cloth = |a: &App, name: &str| {
+        let mesh = &a.table.look.as_ref().unwrap().mesh;
+        mesh.panels.iter().find(|p| p.name == name).map_or(0, |p| p.indices.len())
+    };
+    let whole = ["front", "back"].map(|n| cloth(d.ui.state(), n));
+    let bar = d.button("Cut open").rect();
+    d.click(bar.center());
+    d.until("it is cut open", |a| cloth(a, "front") * 4 < whole[0]);
+    assert!(cloth(d.ui.state(), "back") * 10 > whole[1] * 8, "the back is still there");
+    d.drag(bar.center(), bar.left_center() - egui::vec2(20.0, 0.0));
+    d.until("it is whole", |a| cloth(a, "front") == whole[0]);
+
     d.press("Walk");
     d.until("it moves", |a| a.table.look.as_ref().unwrap().moving);
     d.press("3D");
@@ -1149,8 +1177,7 @@ fn shot() {
                 std::thread::sleep(Duration::from_millis(8));
             }
         } else if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
-            d.ui.drag_at(egui::pos2(x, y));
-            d.ui.drop_at(egui::pos2(x, y));
+            d.click(egui::pos2(x, y));
         } else {
             d.button(what).click();
         }

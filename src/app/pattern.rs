@@ -161,7 +161,7 @@ pub struct Table {
     /// The pattern and size last looked at, and what the tailor was told because of it.
     seen: Option<(Arc<Design>, usize)>,
     pub told: Option<(u64, Vec<Option<[u8; 3]>>)>,
-    map: Map,
+    pub map: Map,
     alone: bool,
     hand: Hand,
     /// The piece and the place on it being pulled, and where that was, in the wearer's space.
@@ -233,7 +233,7 @@ impl Table {
         self.tell(Order::Freeze(self.frozen.clone()));
     }
 
-    fn tell(&self, order: Order) {
+    pub fn tell(&self, order: Order) {
         if let Some(t) = &self.tailor {
             t.tell(order);
         }
@@ -1562,10 +1562,6 @@ impl App {
             ui.horizontal(|ui| {
                 let hands = [(Hand::Turn, "Turn"), (Hand::Pull, "Pull"), (Hand::Pin, "Pin"), (Hand::Tape, "Tape")];
                 choose(ui, &look, &mut self.table.hand, &hands);
-                let r = word(ui, &look, "Put on again", FontId::proportional(14.0), false);
-                if r.on_hover_text("Sew it from flat pieces, as at first").clicked() {
-                    self.table.tell(Order::Again);
-                }
                 let mut body = !self.table.alone;
                 if tick(ui, &look, &mut body, "Body").changed() {
                     self.table.alone = !body;
@@ -1573,7 +1569,16 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if choose(ui, &look, &mut self.table.map, &Map::ALL) {
+                let name = ui.label(small(&look, "Show")).id;
+                let shown = Map::ALL.iter().find(|m| m.0 == self.table.map).map_or("", |m| m.1);
+                let was = self.table.map;
+                let list = egui::ComboBox::from_id_salt("map").selected_text(shown).width(96.0).show_ui(ui, |ui| {
+                    for (m, text) in Map::ALL {
+                        ui.selectable_value(&mut self.table.map, m, text);
+                    }
+                });
+                list.response.labelled_by(name);
+                if self.table.map != was {
                     self.table.tell(Order::Map(self.table.map));
                 }
                 let (a, b) = self.table.map.ends();
@@ -1599,7 +1604,7 @@ impl App {
                 ui.label(small(&look, b));
             });
             ui.horizontal(|ui| {
-                ui.spacing_mut().slider_width = 64.0;
+                ui.spacing_mut().slider_width = 48.0;
                 let person = self.design().is_some_and(|d| d.body.form == Form::Person);
                 if person && tick(ui, &look, &mut self.table.walks, "Walk").changed() {
                     self.table.tell(Order::Walk(self.table.walks));

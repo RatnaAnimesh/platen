@@ -271,11 +271,15 @@ mod tests {
                         boxes.push((lo, hi));
                         cloth += (hi - lo).element_product();
                     }
-                    // Wasteful it must not be either. One garment alone may leave a strip.
+                    // Wasteful it must not be either. One garment alone may leave a strip, and what is wider than half
+                    // of the cloth can only lie in rows of its own.
+                    let rows = boxes.iter().all(|b| (b.1.x - b.0.x) * 2.0 > c.width);
+                    let tight = boxes.iter().map(|b| b.1.y - b.0.y + GAP).sum::<f32>() + GAP;
+                    let used = cloth / (c.width * c.length);
                     assert!(
-                        which.len() == 1 || cloth / (c.width * c.length) > 0.5,
-                        "{name}: {}",
-                        cloth / (c.width * c.length)
+                        which.len() == 1 || if rows { c.length <= tight + 0.01 } else { used > 0.5 },
+                        "{name}: {used}, {} long",
+                        c.length
                     );
                 }
             }

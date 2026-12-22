@@ -948,10 +948,11 @@ impl Cloth {
                     return;
                 }
                 p.y = p.y.max(ground);
-                if tucked && layer[i] < top {
-                    if let Some((d, normal)) = figure.sample(*p, 30.0).filter(|s| s.0 > lift[i] + 1.0) {
-                        *p -= normal * ((d - lift[i] - 1.0) * 0.05).min(90.0 * dt);
-                    }
+                if tucked
+                    && layer[i] < top
+                    && let Some((d, normal)) = figure.sample(*p, 30.0).filter(|s| s.0 > lift[i] + 1.0)
+                {
+                    *p -= normal * ((d - lift[i] - 1.0) * 0.05).min(90.0 * dt);
                 }
                 let Some((d, normal)) = figure.sample(*p, lift[i]) else { return };
                 let depth = lift[i] - d;

@@ -46,7 +46,7 @@ impl Map {
     pub fn ends(self) -> (&'static str, &'static str) {
         match self {
             Map::Cloth => ("", ""),
-            Map::Stretch => ("as cut", "20% longer"),
+            Map::Stretch => ("as cut", "+20%"),
             Map::Fit => ("loose", "too tight"),
             Map::Room => ("8 cm off", "touching"),
             Map::Press => ("none", "it digs in"),

@@ -1,7 +1,7 @@
 //! Patterns to start from, drafted from measurements. They are drafted twice, a size apart, and the
 //! difference tells every point how far to move from one size to the next.
 
-use super::body::{Body, Form, WAIST};
+use super::body::{Body, Form, PEOPLE, WAIST};
 use super::cloth::length;
 use super::design::{Design, Fabric, Line, Piece, Point, Print, Run, Seam, fabric};
 use super::place::Spot;
@@ -490,10 +490,11 @@ fn zip_hoodie(t: &Top) -> Design {
     let corners = [(inner, y0), (low, y0), (low, 6.0), (top, y1), (inner, y1)].map(|(x, y)| vec2(x, y));
     let shape: Vec<Curve> = (0..5).map(|i| straight(corners[i], corners[(i + 1) % 5])).collect();
     d.0.alter(FRONT, |p| p.lines.push(Line { points: points(&shape), closed: true, hole: false }));
-    for (side, name) in [(FRONT, "left pocket"), (right, "right pocket")] {
+    for (side, name, x) in [(FRONT, "left pocket", -16.0), (right, "right pocket", -50.0)] {
         // A hand goes in from the side.
         let id = d.0.patch(side, 0, Some(2)).expect("the line is closed");
-        d.0.piece_mut(id).expect("it was just added").name = name.into();
+        let p = d.0.piece_mut(id).expect("it was just added");
+        (p.name, p.at) = (name.into(), vec2(x, -t.band - 24.0)); // clear of the waistband on the table
     }
     // From the zip round the back to the zip again.
     let long = t.chest * 0.84 * 2.0;
@@ -520,7 +521,9 @@ struct Skirt {
 fn skirt(t: &Skirt) -> Design {
     let band = Fabric { name: "Band, cotton twill 250".into(), ..fabric("Cotton twill 250") };
     let fabrics = vec![fabric("Cotton twill 250"), band];
-    let mut d = Draft(Design { fabrics, body: Body { arms: 45.0, ..Body::default() }, ..Design::default() });
+    // Woven cloth does not give, so it is worn by somebody it is cut for.
+    let wearer = PEOPLE.iter().find(|p| p.0 == "Woman L").map_or(Body::default(), |p| p.1);
+    let mut d = Draft(Design { fabrics, body: Body { arms: 45.0, ..wearer }, ..Design::default() });
     let band = 4.0;
     let mut tops = vec![];
     for (name, spot, side, dart, deep) in

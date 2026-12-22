@@ -28,28 +28,34 @@ in Platen, in whatever way.
 
 | Section | Covered | Topics | |
 | --- | --- | --- | --- |
-| Edit 2D pattern | 16 | 51 | Points, edges, curves, copies, mirrored and linked pieces, holes. Not: cutting a piece in two, merging, offsets, steam |
-| 2D pattern shape | 5 | 17 | Polygons, curves, rectangles, circles, inner lines. Not: darts, pleats, tracing |
-| Sewing | 6 | 26 | Edge to edge, several to one, turning, unpicking, checking lengths. Not: sewing in 3D, automatic sewing, fold angles |
-| 3D window | 5 | 28 | Camera, stretch and tightness. Not: wind, cross sections, pinching |
-| Import and export | 1 | 22 | GLB, besides DXF, PDF and SVG. Not: FBX, OBJ, Alembic, USD, animation |
-| Edit 3D garment | 2 | 24 | Simulation, pulling. Not: freezing, pressing, sculpting, lacing |
-| Garment properties | 1 | 9 | Elastic. Not: layers, bonding, air pressure |
-| Arrangement | 3 | 19 | Places on the body with an offset, starting again. Not: placing by hand in 3D |
-| Avatar | 2 | 31 | Measurements, hiding it. Not: poses other than the arms, faces, walking, avatars of your own |
-| Measure | 0 | 16 | |
+| Edit 2D pattern | 27 | 51 | Points, edges, curves, holes, copies, mirrored and linked pieces, cutting in two, joining, opening up, widening, folds. Not: steam, aligning rows of pieces, trimming lines to each other |
+| 2D pattern shape | 12 | 17 | Polygons, curves, rectangles, circles, inner lines, darts, pleats, slash and spread, patches from a shape. Not: spirals, many copies at set distances |
+| Sewing | 18 | 26 | Edge to edge, many to many, part of an edge, on the garment itself, all at once by what fits, turning, folding, leaving open. Not: hiding seams, choosing everything that is sewn together |
+| 3D window | 9 | 28 | Camera, stretch, tightness, room and pressure, wind, a cut through the garment, a picture under the table. Not: pinching, skiving, showing the net |
+| Import and export | 4 | 22 | GLB, OBJ and USD, out only, besides DXF, PDF and SVG, and a walk as GLB. Not: FBX, Alembic, Collada, LXO, VRM |
+| Edit 3D garment | 4 | 24 | Simulation, pulling, leaving a piece out, holding one still. Not: pressing, sculpting, lacing, knots, fraying |
+| Garment properties | 7 | 9 | Elastic, tape, layers, shrinking, air pressure, interfacing, folds |
+| Arrangement | 3 | 19 | Places on the body with an offset, starting again. Not: placing by hand in 3D, places of your own |
+| Avatar | 4 | 31 | Measurements, hiding it, poses, a walk. Not: faces, hair, shoes, motions from a file, avatars of your own |
+| Measure | 3 | 16 | The body and the garment round chest, waist and hips, and a tape between any two spots. Not: tapes that stay |
 | Graphic | 4 | 11 | Artwork is what the rest of Platen is for |
 | Select mesh, pin | 3 | 8 | Pins |
-| **Together** | **48** | **262** | **About a fifth** |
+| **Together** | **98** | **262** | **A bit more than a third** |
 
-Nothing is there yet from the sections on topstitching, puckering, buttons, zips, piping, tacks, retopology, UV editing, animation, scripts,
-modular garments and AI.
+Of the other sections there is something from five: rows of thread in a colour of their own, buttons and snaps, zips that open, binding and cord along
+an edge, and spots tacked together. There is nothing from those on puckering, retopology, UV editing, scripts, modular garments and AI, and of
+animation only the walk.
 
 ## What to know before you rely on it
 
 - The cloth is a good likeness, not a measurement. Its numbers are typical for the kind of cloth, nobody has put a swatch on a testing machine for them.
   “Tightness” compares with the stretch you set, not with a person’s comfort.
-- Layers work for what is sewn on, such as a pocket. There is one garment at a time: no shirt under a jacket.
+- Under a heavy garment, woven cloth gives more than it would in reality. The band of the pleated skirt ends up 9% longer than it was cut.
+- One garment can be worn over another. The cloth is kept apart point by point, so where a wide garment is pressed into folds under a narrow
+  one, a corner of it can still show through.
+- The walk is drawn from the lengths of the legs, not recorded from a person. Walking and wind show how a cloth moves, not how fast.
+- Buttons, zips, thread and cord are drawn on the finished cloth. They hold it together and do not weigh it down.
+- The OBJ and USD files have been opened in Blender and with Apple’s USD tools, and the walk in Blender. Other programs have not been tried.
 - The DXF files follow the published layers and come back into Platen unchanged. They have not been tried in CLO, Optitex, Gerber, Lectra or on a cutting
   machine. If one of them objects, please [tell us](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml) and attach the file.
 - Of a DXF with many sizes only the middle one is read.
