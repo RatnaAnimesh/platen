@@ -89,3 +89,14 @@ def picture(path):
     page = Image.new("RGBA", (max(img.size),) * 2, "white")
     page.alpha_composite(img, tuple((page.width - s) // 2 for s in img.size))
     return np.asarray(page.convert("RGB").resize((SIDE, SIDE), Image.BICUBIC))
+
+
+if __name__ == "__main__":  # python taste.py FOLDER_OF_THE_MODEL: a quick check that it can see and read
+    import sys
+
+    eye = Eye(sys.argv[1])
+    red, blue = np.zeros((2, SIDE, SIDE, 3), "u1") + 255
+    red[60:160, 60:160], blue[60:160, 60:160] = (200, 20, 30), (20, 40, 200)
+    alike = eye.see(np.stack([red, blue])) @ eye.read(["a red square", "a blue square"]).T
+    assert (alike.argmax(1).cpu() == torch.tensor([0, 1])).all(), alike
+    print("fine")

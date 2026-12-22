@@ -117,6 +117,7 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 - [User guide](docs/guide.md)
 - [How it works](docs/how-it-works.md), including how to add a garment
 - [Sewing garments](docs/garments.md): what is covered, what is not, and where it comes from
+- [A tailor that learns by sewing](docs/tailor.md): an experiment, not in the app yet
 - [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
 - [Take part](CONTRIBUTING.md)
 
