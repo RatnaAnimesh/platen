@@ -3,7 +3,7 @@
 
 use super::body::{Body, Form, WAIST};
 use super::cloth::length;
-use super::design::{Design, Line, Piece, Point, Print, Run, Seam, fabric};
+use super::design::{Design, Fabric, Line, Piece, Point, Print, Run, Seam, fabric};
 use super::place::Spot;
 use super::tools::Pleat;
 use crate::products::INCH;
@@ -517,7 +517,8 @@ struct Skirt {
 }
 
 fn skirt(t: &Skirt) -> Design {
-    let fabrics = vec![fabric("Cotton twill 250"), fabric("Cotton twill 250")];
+    let band = Fabric { name: "Band, cotton twill 250".into(), ..fabric("Cotton twill 250") };
+    let fabrics = vec![fabric("Cotton twill 250"), band];
     let mut d = Draft(Design { fabrics, body: Body { arms: 45.0, ..Body::default() }, ..Design::default() });
     let band = 4.0;
     let mut tops = vec![];

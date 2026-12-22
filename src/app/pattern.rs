@@ -6,15 +6,16 @@ use super::stage::within;
 use super::{App, Drag, Msg, View, wheel};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Modifiers, Pos2, Rect, Response, Sense, Shape,
-    Stroke, Ui, UiBuilder, pos2, vec2,
+    Slider, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use egui::accesskit::Role;
 use glam::{Vec2, Vec3};
 use platen::own::{self, Own};
 use platen::project::Item;
 use platen::render::{Hit, Scene};
-use platen::sew::cloth::inside;
-use platen::sew::design::{Design, Line, Piece, Pin, Point, Run, nearest, slice};
+use platen::sew::body::Form;
+use platen::sew::cloth::{inside, resample};
+use platen::sew::design::{Button, Design, Line, Piece, Pin, Point, Run, Stitch, Tack, Trim, nearest, slice};
 use platen::sew::live::{Look as Worn, Map, Order, Pull, SKIN, Tailor};
 use platen::study::Level;
 use std::path::PathBuf;
@@ -22,6 +23,9 @@ use std::sync::Arc;
 
 /// Points of the screen around something that still count as it.
 const NEAR: f32 = 8.0;
+/// How high the bar under the garment is.
+const FITTING: f32 = 108.0;
+pub const BUTTON: Button = Button { size: 1.8, rgb: [58, 44, 36], snap: false };
 /// The largest one can zoom in and out, points for a centimetre.
 const ZOOM: (f32, f32) = (0.5, 120.0);
 
@@ -31,7 +35,20 @@ pub enum Tool {
     Edit,
     Draw,
     Sew,
+    Button,
+    Measure,
 }
+
+const TOOLS: [(Tool, &str); 5] = [
+    (Tool::Edit, "Edit"),
+    (Tool::Draw, "Draw"),
+    (Tool::Sew, "Sew"),
+    (Tool::Button, "Buttons"),
+    (Tool::Measure, "Measure"),
+];
+
+/// A place on an edge: the piece, the edge, and how far along it.
+type Place = (u32, usize, f32);
 
 /// What a drag on the garment does.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -40,6 +57,7 @@ enum Hand {
     Turn,
     Pull,
     Pin,
+    Tape,
 }
 
 /// What is chosen. A point says which line it is on; none is the outline.
@@ -52,13 +70,14 @@ pub enum Pick {
     Point(u32, Option<usize>, usize),
     Print(u32, usize),
     Seam(usize),
+    Tack(usize),
 }
 
 impl Pick {
     pub fn piece(self) -> Option<u32> {
         match self {
             Pick::Piece(id) | Pick::Edge(id, _) | Pick::Point(id, ..) | Pick::Print(id, _) => Some(id),
-            Pick::None | Pick::Seam(_) => None,
+            Pick::None | Pick::Seam(_) | Pick::Tack(_) => None,
         }
     }
 
@@ -67,6 +86,7 @@ impl Pick {
         match self {
             Pick::None => true,
             Pick::Seam(n) => n < d.seams.len(),
+            Pick::Tack(n) => n < d.tacks.len(),
             Pick::Piece(id) => d.piece(id).is_some(),
             Pick::Edge(id, e) => d.piece(id).is_some_and(|p| e < p.edges()),
             Pick::Print(id, n) => d.piece(id).is_some_and(|p| n < p.prints.len()),
@@ -113,6 +133,7 @@ enum Held {
         n: usize,
     },
     Pen,
+    Tape,
 }
 
 /// What lies under the pointer.
@@ -145,6 +166,13 @@ pub struct Table {
     hand: Hand,
     /// The piece and the place on it being pulled, and where that was, in the wearer's space.
     pull: Option<(u32, Vec2, Vec3)>,
+    /// A tape held against the garment or the body: both ends, in the wearer's space.
+    pub tape: Option<[Vec3; 2]>,
+    /// The wearer walks; the wind, m/s; how much is cut away to look inside; and the pieces that are held.
+    pub walks: bool,
+    wind: f32,
+    open: f32,
+    pub frozen: Vec<u32>,
 
     pub tool: Tool,
     pub pick: Pick,
@@ -154,8 +182,18 @@ pub struct Table {
     pen: Vec<Point>,
     /// The piece the pen draws on, if not a new one.
     on_piece: Option<u32>,
-    /// Where a seam starts that is still being made.
-    thread: Option<(u32, usize, f32)>,
+    /// Where the chosen edge was pressed, as a share of it.
+    pub along: f32,
+    /// The edges of a seam that is still being made: those on one side, and on the other.
+    rows: [Vec<Place>; 2],
+    side: usize,
+    /// Where a button goes through, until it is said where it is sewn on.
+    place: Option<(u32, Vec2)>,
+    /// A tape laid on the table.
+    pub ruler: Option<[Vec2; 2]>,
+    /// A picture under the pieces to draw after, its middle and its width in cm.
+    // shortcut: it is not saved with the project; do so when people come back to half a traced pattern.
+    pub under: Option<(egui::TextureHandle, Vec2, f32)>,
     pub every_size: bool,
 
     /// A garment is being sewn for good, and the one that came back, with what it was called.
@@ -171,6 +209,7 @@ impl Table {
     /// On to another garment.
     pub fn clear(&mut self) {
         *self = Self {
+            along: 0.5,
             serial: self.serial + 1,
             map: self.map,
             alone: self.alone,
@@ -179,6 +218,19 @@ impl Table {
             export: self.export,
             ..Self::default()
         };
+    }
+
+    /// Show all of the table again.
+    pub fn fit(&mut self) {
+        self.view = None;
+    }
+
+    pub fn hold_still(&mut self, id: u32, held: bool) {
+        self.frozen.retain(|i| *i != id);
+        if held {
+            self.frozen.push(id);
+        }
+        self.tell(Order::Freeze(self.frozen.clone()));
     }
 
     fn tell(&self, order: Order) {
@@ -217,7 +269,7 @@ pub fn halves(full: Rect) -> (Rect, Rect) {
     let x = all.min.x + (all.width() * 0.54).round();
     (
         Rect::from_min_max(all.min, pos2(x, all.max.y)),
-        Rect::from_min_max(pos2(x + 10.0, all.min.y), pos2(all.max.x, all.max.y - 76.0)),
+        Rect::from_min_max(pos2(x + 10.0, all.min.y), pos2(all.max.x, all.max.y - FITTING)),
     )
 }
 
@@ -316,7 +368,7 @@ fn edge_at(p: &Piece, at: Vec2, near: f32) -> Option<(usize, f32)> {
 }
 
 /// The nearest edge of any piece: which, and how far along it.
-fn any_edge(d: &Design, at: Vec2, near: f32) -> Option<(u32, usize, f32)> {
+fn any_edge(d: &Design, at: Vec2, near: f32) -> Option<Place> {
     let all = d.pieces.iter().flat_map(|p| (0..p.edges()).map(move |e| (p.id, e, nearest(&p.line(e), at - p.at))));
     all.min_by(|a, b| a.2.1.total_cmp(&b.2.1)).filter(|e| e.2.1 < near).map(|(p, e, (t, _))| (p, e, t))
 }
@@ -334,6 +386,21 @@ impl App {
     /// Change the pattern. The product and the garment follow.
     pub fn change(&mut self, f: impl FnOnce(&mut Design)) {
         self.project.item_mut().redesign(f);
+    }
+
+    /// Do something to the pattern that may not be possible. Then it stays as it is, and one is told why.
+    pub fn attempt<T>(&mut self, f: impl FnOnce(&mut Design) -> Result<T, String>) -> Option<T> {
+        let mut d = Design::clone(self.design()?);
+        match f(&mut d) {
+            Ok(done) => {
+                self.change(|old| *old = d);
+                Some(done)
+            }
+            Err(e) => {
+                self.fail(e);
+                None
+            }
+        }
     }
 
     pub fn open_pattern(&mut self) {
@@ -388,6 +455,12 @@ impl App {
     /// Have garments whose pattern changed sewn for good, once nobody is at the table. After changes are noted for undo:
     /// this is not one.
     pub fn finish(&mut self) {
+        if self.view != View::Pattern && (self.table.walks || self.table.wind > 0.0) {
+            // Nobody is looking.
+            (self.table.walks, self.table.wind) = (false, 0.0);
+            self.table.tell(Order::Walk(false));
+            self.table.tell(Order::Wind(Vec3::ZERO));
+        }
         if let Some((old, done)) = self.table.done.take() {
             self.table.finishing = false;
             let at = self.project.items.iter().position(|i| i.product == old);
@@ -503,6 +576,8 @@ impl App {
             Tool::Edit => self.edit_table(ui, &r, sheet),
             Tool::Draw => self.draw_table(ui, &r, sheet),
             Tool::Sew => self.sew_table(&r, sheet),
+            Tool::Button => self.button_table(&r, sheet),
+            Tool::Measure => self.measure_table(ui, &r, sheet),
         }
         // What the pointer did may have moved something or changed the view.
         let sheet = self.sheet(rect);
@@ -511,7 +586,7 @@ impl App {
         let at = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 34.0));
         ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut tool = self.table.tool;
-            if choose(ui, &look, &mut tool, &[(Tool::Edit, "Edit"), (Tool::Draw, "Draw"), (Tool::Sew, "Sew")]) {
+            if choose(ui, &look, &mut tool, &TOOLS) {
                 self.take_tool(tool);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -520,14 +595,23 @@ impl App {
                 }
             });
         });
-        let hint = match (self.table.tool, self.table.thread, self.table.pen.len(), self.table.on_piece) {
+        let hint = match (self.table.tool, self.table.side, self.table.pen.len(), self.table.on_piece) {
             (Tool::Edit, ..) if self.table.pick == Pick::None => "Press a piece to change it. Scroll to zoom.",
             (Tool::Edit, ..) => "Drag points and edges. Double-click an edge to add a point.",
             (Tool::Draw, _, 0, _) => "Click for corners, drag for curves. On a piece, this draws a line on it.",
             (Tool::Draw, _, _, None) => "Click the first point to close the piece. Esc gives up.",
             (Tool::Draw, ..) => "Click the first point to close it, or press Enter to leave it open.",
-            (Tool::Sew, None, ..) => "Press an edge, then the edge it is sewn to.",
+            (Tool::Sew, 0, ..) if self.table.rows[0].is_empty() && cfg!(target_os = "macos") => {
+                "Press an edge, then the edge it is sewn to, here or on the body. For several in a row, hold Cmd."
+            }
+            (Tool::Sew, 0, ..) if self.table.rows[0].is_empty() => {
+                "Press an edge, then the edge it is sewn to, here or on the body. For several in a row, hold Ctrl."
+            }
+            (Tool::Sew, 0, ..) => "Press the next edge, and the last one of this side without the key.",
             (Tool::Sew, ..) => "Now press the other edge. With Shift, only as far as the shorter one goes.",
+            (Tool::Button, ..) if self.table.place.is_some() => "Now press the place it is sewn on.",
+            (Tool::Button, ..) => "Press where the button goes through the cloth, or one that is there.",
+            (Tool::Measure, ..) => "Drag from one place to another. It holds on to points.",
         };
         let at = pos2(rect.min.x + 16.0, rect.max.y - 12.0);
         let hint = ui.painter().layout(hint.into(), FontId::proportional(13.0), look.soft, rect.width() - 32.0);
@@ -539,7 +623,8 @@ impl App {
 
     pub fn take_tool(&mut self, tool: Tool) {
         let t = &mut self.table;
-        (t.tool, t.thread, t.on_piece, t.held) = (tool, None, None, Held::Nothing);
+        (t.tool, t.on_piece, t.held) = (tool, None, Held::Nothing);
+        (t.rows, t.side, t.place, t.ruler) = Default::default();
         t.pen.clear();
         if tool != Tool::Edit {
             t.pick = Pick::None;
@@ -589,6 +674,10 @@ impl App {
                     _ => {}
                 }
             }
+            if let Under::Edge(_, _, t) = hit {
+                // The middle is where most things go.
+                self.table.along = if (t - 0.5).abs() < 0.04 { 0.5 } else { t.clamp(0.01, 0.99) };
+            }
             self.table.pick = match hit {
                 Under::Nothing => Pick::None,
                 Under::Handle(id, l, n, _) | Under::Point(id, l, n) => Pick::Point(id, l, n),
@@ -633,7 +722,7 @@ impl App {
             if straight { along } else { v }
         };
         match self.table.held {
-            Held::Nothing | Held::Pen => {}
+            Held::Nothing | Held::Pen | Held::Tape => {}
             Held::Table => {
                 self.table.view = Some((sheet.mid + Vec2::new(-moved.x, moved.y) / sheet.zoom, sheet.zoom));
             }
@@ -772,24 +861,98 @@ impl App {
         }
         let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) else { return };
         let hit = any_edge(&d, sheet.back(p), NEAR * 1.6 / sheet.zoom);
-        let Some(here) = hit else {
-            (self.table.thread, self.table.pick) = (None, Pick::None);
+        self.sew_press(&d, hit, r.ctx.input(|i| i.modifiers));
+    }
+
+    /// An edge was pressed, here or on the body. With the command key held more of that side follow.
+    fn sew_press(&mut self, d: &Design, hit: Option<Place>, keys: Modifiers) {
+        let t = &mut self.table;
+        t.pick = Pick::None;
+        let known = |h: &Place| t.rows.iter().flatten().any(|r| (r.0, r.1) == (h.0, h.1));
+        let Some(here) = hit.filter(|h| !known(h)) else {
+            (t.rows, t.side) = Default::default();
             return;
         };
-        match self.table.thread.take() {
-            None => match d.seams_at(here.0, here.1, here.2).next() {
-                Some(n) => self.table.pick = Pick::Seam(n),
-                None => (self.table.thread, self.table.pick) = (Some(here), Pick::None),
-            },
-            Some(a) if (a.0, a.1) == (here.0, here.1) => {}
-            Some(a) => {
-                let same = r.ctx.input(|i| i.modifiers.shift);
-                let n = d.seams.len();
-                self.change(|d| sew_both(d, a, here, same));
-                if self.design().is_some_and(|d| d.seams.len() > n) {
-                    self.table.pick = Pick::Seam(n);
-                }
+        if t.rows[0].is_empty()
+            && let Some(n) = d.seams_at(here.0, here.1, here.2).next()
+        {
+            t.pick = Pick::Seam(n);
+            return;
+        }
+        t.rows[t.side].push(here);
+        t.side += usize::from(!keys.command);
+        if t.side < 2 {
+            return;
+        }
+        t.side = 0;
+        let [a, b] = std::mem::take(&mut t.rows);
+        let n = d.seams.len();
+        self.change(|d| match (&a[..], &b[..]) {
+            ([a], [b]) => sew_both(d, *a, *b, keys.shift),
+            _ => sew_rows(d, &a, &b),
+        });
+        if self.design().is_some_and(|d| d.seams.len() > n) {
+            self.table.pick = Pick::Seam(n);
+        }
+    }
+
+    // --- Buttons and the tape ------------------------------------------------------------------
+
+    fn button_table(&mut self, r: &Response, sheet: Sheet) {
+        let Some(d) = self.design().cloned() else { return };
+        if r.dragged() {
+            self.drag_table_only(r, sheet);
+        }
+        let Some(at) = r.interact_pointer_pos().filter(|_| r.clicked()).map(|p| sheet.back(p)) else { return };
+        let near = NEAR * 1.6 / sheet.zoom;
+        let lies = |(id, q): (u32, Vec2)| d.piece(id).is_some_and(|p| (p.at + q).distance(at) < near);
+        let there = d.tacks.iter().position(|t| lies(t.a) || lies(t.b));
+        let on = d.pieces.iter().rev().find(|p| inside(&p.outline(), at - p.at)).map(|p| (p.id, at - p.at));
+        self.table.pick = match (self.table.place.take(), there, on) {
+            (None, Some(n), _) => Pick::Tack(n),
+            (None, None, on) => {
+                self.table.place = on;
+                Pick::None
             }
+            (Some(a), _, Some(b)) => {
+                // The next one is like the last.
+                let button = d.tacks.last().map_or(Some(BUTTON), |t| t.button);
+                self.change(|d| d.tacks.push(Tack { a, b, button, open: false }));
+                Pick::Tack(d.tacks.len())
+            }
+            (Some(_), _, None) => Pick::None,
+        };
+    }
+
+    fn measure_table(&mut self, ui: &Ui, r: &Response, sheet: Sheet) {
+        let Some(d) = self.design().cloned() else { return };
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        let hold = |at: Vec2| {
+            let all = d.pieces.iter().flat_map(|p| lists(p).flat_map(|l| p.list(l)).map(|q| p.at + q.at));
+            let near = all.min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
+            near.filter(|q| q.distance(at) < NEAR / sheet.zoom).unwrap_or(at)
+        };
+        let press = ui.input(|i| i.pointer.press_origin()).filter(|_| r.drag_started());
+        if let Some(p) = press {
+            let table = ui.input(|i| i.pointer.secondary_down() || i.pointer.middle_down());
+            self.table.held = if table { Held::Table } else { Held::Tape };
+            if !table {
+                self.table.ruler = Some([hold(sheet.back(p)); 2]);
+            }
+        }
+        if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) {
+            match (self.table.held, &mut self.table.ruler) {
+                (Held::Tape, Some(t)) => t[1] = hold(sheet.back(p)),
+                _ => self.drag_table_only(r, sheet),
+            }
+        }
+        if r.drag_stopped() {
+            self.table.held = Held::Nothing;
+        }
+        if r.clicked() {
+            self.table.ruler = None;
         }
     }
 
@@ -799,8 +962,8 @@ impl App {
     }
 
     /// The next edge that is pressed is sewn to this one.
-    pub fn start_seam(&mut self, at: (u32, usize, f32)) {
-        self.table.thread = Some(at);
+    pub fn start_seam(&mut self, at: Place) {
+        (self.table.rows, self.table.side) = ([vec![at], vec![]], 1);
     }
 
     /// Take away whatever is chosen.
@@ -808,7 +971,7 @@ impl App {
         let pick = self.table.pick;
         self.table.pick = match pick {
             Pick::None => return,
-            Pick::Piece(_) | Pick::Seam(_) => Pick::None,
+            Pick::Piece(_) | Pick::Seam(_) | Pick::Tack(_) => Pick::None,
             Pick::Edge(id, _) | Pick::Point(id, ..) | Pick::Print(id, _) => Pick::Piece(id),
         };
         let last = self.design().is_some_and(|d| d.pieces.len() == 1);
@@ -817,6 +980,7 @@ impl App {
             Pick::Piece(id) if !last => d.remove_piece(id),
             Pick::Piece(_) => {}
             Pick::Seam(n) => _ = d.seams.remove(n),
+            Pick::Tack(n) => _ = d.tacks.remove(n),
             Pick::Point(id, l, n) => d.remove_point(id, l, n),
             Pick::Print(id, n) => _ = d.piece_mut(id).map(|p| p.prints.remove(n)),
             // Of the outline an edge cannot go; a line on the piece can.
@@ -832,8 +996,9 @@ impl App {
         let hit = |m, k| ui.input_mut(|i| i.consume_key(m, k));
         let none = Modifiers::NONE;
         if hit(none, Key::Escape) {
-            let tool =
-                if self.table.pen.is_empty() && self.table.thread.is_none() { Tool::Edit } else { self.table.tool };
+            let t = &self.table;
+            let idle = t.pen.is_empty() && t.rows[0].is_empty() && t.place.is_none() && t.ruler.is_none();
+            let tool = if idle { Tool::Edit } else { t.tool };
             self.take_tool(tool);
             self.table.pick = Pick::None;
         } else if hit(none, Key::Enter) && self.table.on_piece.is_some() {
@@ -871,6 +1036,10 @@ impl App {
                 d.move_point(id, l, a, from + by);
                 d.move_point(id, l, b, to + by);
             }
+            Pick::Tack(n) => {
+                let t = &mut d.tacks[n];
+                (t.a.1, t.b.1) = (t.a.1 + by, t.b.1 + by);
+            }
             Pick::None | Pick::Seam(_) => {}
         });
     }
@@ -882,10 +1051,17 @@ impl App {
         let look = self.look.on_tag();
         ui.painter().rect_filled(sheet.rect, 8.0, look.paper);
         let p = ui.painter().with_clip_rect(sheet.rect.shrink(1.0));
+        if let Some((picture, mid, wide)) = &self.table.under {
+            let size = picture.resolution_vec2();
+            let half = Vec2::new(*wide, -wide * size.y / size.x) / 2.0;
+            let on = Rect::from_two_pos(sheet.at(*mid - half), sheet.at(*mid + half));
+            p.image(picture.id(), on, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        }
         self.grid_lines(&p, &look, sheet);
         for piece in &d.pieces {
             self.paint_piece(&p, &look, d, piece, sheet);
         }
+        self.paint_sewn(&p, d, sheet);
         let unit = self.settings.length();
         let tag = |at: Pos2, text: String| {
             let g = p.layout_no_wrap(text, strong(13.0), look.tag);
@@ -912,6 +1088,18 @@ impl App {
         }
         if self.table.tool == Tool::Sew {
             self.paint_seams(&p, &look, d, r, sheet, tag);
+        }
+        if let Some([a, b]) = self.table.ruler.filter(|_| self.table.tool == Tool::Measure) {
+            let ends = [sheet.at(a), sheet.at(b)];
+            p.line_segment(ends, Stroke::new(2.0, rgb(ACCENT)));
+            ends.iter().for_each(|e| _ = p.circle_filled(*e, 4.0, rgb(ACCENT)));
+            let by = (b - a).abs();
+            let more = if by.min_element() > 0.05 {
+                format!(" ({} × {})", unit.number(by.x), unit.number(by.y))
+            } else {
+                String::new()
+            };
+            tag(ends[0].lerp(ends[1], 0.5) - vec2(0.0, 16.0), unit.text(a.distance(b)) + &more);
         }
         if !self.table.pen.is_empty() {
             let stroke = Stroke::new(2.0, rgb(ACCENT));
@@ -979,12 +1167,18 @@ impl App {
                 }
             }
         }
-        p.add(fill(&std::iter::once(outline.clone()).chain(holes).collect::<Vec<_>>(), rgb(cloth)));
+        // What is left out only shows where it would be.
+        let tone = if piece.off { rgb(cloth).gamma_multiply(0.25) } else { rgb(cloth) };
+        let pen = if piece.off { look.soft } else { pen };
+        // Of a picture to draw after nothing may be hidden.
+        let tone = if self.table.under.is_some() { tone.gamma_multiply(0.45) } else { tone };
+        p.add(fill(&std::iter::once(outline.clone()).chain(holes).collect::<Vec<_>>(), tone));
         self.paint_prints(p, piece, sheet, pen);
         let stroke = if mine { Stroke::new(2.0, rgb(ACCENT)) } else { Stroke::new(1.3, look.ink) };
         p.add(Shape::closed_line(outline, stroke));
         for e in piece.points.len()..piece.edges() {
-            if let Some(b) = piece.bezier(e) {
+            let folded = piece.ends(e).is_some_and(|(l, i, _)| piece.list(l)[i].fold != 0.0);
+            if let Some(b) = piece.bezier(e).filter(|_| !folded) {
                 p.add(bezier(sheet, piece.at, b, Stroke::new(1.2, pen)));
             }
         }
@@ -995,12 +1189,18 @@ impl App {
             p.add(Shape::dashed_line(&line, Stroke::new(4.0, rgb(ACCENT).gamma_multiply(0.55)), 3.0, 4.0));
         }
         let (lo, hi) = piece.bounds();
-        let mut name = p.layout_no_wrap(piece.name.clone(), FontId::proportional(13.0), pen);
+        let state = match (piece.off, self.table.frozen.contains(&piece.id)) {
+            (true, _) => " (left out)",
+            (_, true) => " (held)",
+            _ => "",
+        };
+        let title = format!("{}{state}", piece.name);
+        let mut name = p.layout_no_wrap(title.clone(), FontId::proportional(13.0), pen);
         let room = (hi - lo) * sheet.zoom;
         let mut at = on(middle(piece));
         if name.size().x > room.x * 0.95 || name.size().y > room.y || piece.prints.len() == 1 && room.y < 120.0 {
             // Beside it on the table, away from the other pieces.
-            name = p.layout_no_wrap(piece.name.clone(), FontId::proportional(13.0), look.soft);
+            name = p.layout_no_wrap(title, FontId::proportional(13.0), look.soft);
             let off = 12.0 + piece.margin * sheet.zoom;
             let high = piece.at.y > d.pieces.iter().map(|q| q.at.y).sum::<f32>() / d.pieces.len() as f32;
             at.y = if high { on(hi).y - off } else { on(lo).y + off };
@@ -1019,6 +1219,8 @@ impl App {
             && let Some(b) = piece.bezier(e)
         {
             p.add(bezier(sheet, piece.at, b, Stroke::new(4.0, rgb(ACCENT))));
+            let at = slice(&piece.line(e), 0.0, self.table.along).last().copied().unwrap_or(b[0]);
+            p.circle(on(at), 6.0, Color32::WHITE, Stroke::new(2.5, rgb(ACCENT)));
         }
         for l in lists(piece) {
             for (n, q) in piece.list(l).iter().enumerate() {
@@ -1079,6 +1281,71 @@ impl App {
         }
     }
 
+    /// Folds, tape, thread, binding, zips and buttons.
+    fn paint_sewn(&self, p: &egui::Painter, d: &Design, sheet: Sheet) {
+        let thread = |cloth: [u8; 3]| d.thread.map_or(over(cloth), rgb);
+        let sewn = |piece: &Piece, line: &[Vec2], stitch: Stitch, trim: Option<Trim>, zip: bool| {
+            let on = |l: Vec<Vec2>| -> Vec<Pos2> { l.into_iter().map(|q| sheet.at(piece.at + q)).collect() };
+            if let Some(t) = trim {
+                let wide = (t.width * sheet.zoom).clamp(2.0, 14.0);
+                p.add(Shape::line(on(line.to_vec()), Stroke::new(wide, rgb(t.rgb))));
+            }
+            if zip {
+                p.add(Shape::dashed_line(&on(line.to_vec()), Stroke::new(5.0, Color32::from_gray(120)), 1.5, 1.5));
+            }
+            let rows: &[f32] = match stitch {
+                Stitch::None => &[],
+                Stitch::Single | Stitch::Zigzag => &[0.5],
+                Stitch::Double => &[0.3, 0.9],
+            };
+            let cloth = d.fabrics[piece.fabric].rgb.unwrap_or(self.item().color.rgb);
+            for by in rows {
+                let stroke = Stroke::new(if stitch == Stitch::Zigzag { 2.5 } else { 1.2 }, thread(cloth));
+                p.add(Shape::dashed_line(&on(beside(line, by.max(3.0 / sheet.zoom))), stroke, 4.0, 2.5));
+            }
+        };
+        for piece in d.pieces.iter().filter(|p| !p.off) {
+            for e in 0..piece.edges() {
+                let Some((l, i, _)) = piece.ends(e) else { continue };
+                let q = &piece.list(l)[i];
+                let line = piece.line(e);
+                sewn(piece, &line, q.stitch, q.trim, false);
+                let on: Vec<Pos2> = line.iter().map(|v| sheet.at(piece.at + *v)).collect();
+                if q.tape {
+                    p.add(Shape::line(on.clone(), Stroke::new(4.0, Color32::from_gray(200).gamma_multiply(0.8))));
+                }
+                if q.fold != 0.0 {
+                    // Long dashes, as on a paper pattern. How far it is folded is on its tag.
+                    let cloth = d.fabrics[piece.fabric].rgb.unwrap_or(self.item().color.rgb);
+                    p.add(Shape::dashed_line(&on, Stroke::new(2.0, over(cloth)), 10.0, 5.0));
+                }
+            }
+        }
+        for s in &d.seams {
+            for r in [&s.a, &s.b] {
+                if let Some(piece) = d.piece(r.piece) {
+                    let line = slice(&piece.line(r.edge), r.from.min(r.to), r.from.max(r.to));
+                    sewn(piece, &line, s.stitch, s.trim, s.zip.is_some());
+                }
+            }
+        }
+        let place = |(id, q): (u32, Vec2)| d.piece(id).map(|p| sheet.at(p.at + q));
+        for (n, t) in d.tacks.iter().enumerate() {
+            let (Some(a), Some(b)) = (place(t.a), place(t.b)) else { continue };
+            let chosen = self.table.pick == Pick::Tack(n);
+            let stroke = Stroke::new(if chosen { 2.5 } else { 1.2 }, if chosen { rgb(ACCENT) } else { Color32::WHITE });
+            if a.distance(b) > 3.0 {
+                p.extend(Shape::dashed_line(&[a, b], Stroke::new(1.2, rgb(ACCENT)), 4.0, 4.0));
+            }
+            let (size, tone) = t.button.map_or((0.8, thread([255; 3])), |b| (b.size, rgb(b.rgb)));
+            p.circle_filled(b, 3.0, tone);
+            p.circle(a, (size / 2.0 * sheet.zoom).max(4.0), tone, stroke);
+        }
+        if let Some(at) = self.table.place.and_then(place) {
+            p.circle(at, 6.0, Color32::WHITE, Stroke::new(2.5, rgb(ACCENT)));
+        }
+    }
+
     fn paint_seams(
         &self,
         p: &egui::Painter,
@@ -1099,7 +1366,8 @@ impl App {
         };
         let half = |l: &[Pos2]| l.get(l.len() / 2).copied().unwrap_or_default();
         let here = r.hover_pos().and_then(|p| any_edge(d, sheet.back(p), NEAR * 1.6 / sheet.zoom));
-        let over = here.and_then(|(q, e, t)| d.seams_at(q, e, t).next()).filter(|_| self.table.thread.is_none());
+        let rows = &self.table.rows;
+        let over = here.and_then(|(q, e, t)| d.seams_at(q, e, t).next()).filter(|_| rows[0].is_empty());
         for (n, s) in d.seams.iter().enumerate() {
             let chosen = self.table.pick == Pick::Seam(n) || over == Some(n);
             let (a, b) = (run(&s.a), run(&s.b));
@@ -1116,7 +1384,7 @@ impl App {
                 }
             }
         }
-        let show = |(q, e, t): (u32, usize, f32), thick: f32| {
+        let show = |(q, e, t): Place, thick: f32| {
             let mut free = d.free_run(q, e, t);
             if t > (free.from + free.to) / 2.0 {
                 free = free.turned();
@@ -1127,8 +1395,9 @@ impl App {
             tag(half(&l) + vec2(0.0, -16.0), unit.text(d.run_length(&free)));
             l[0]
         };
-        let start = self.table.thread.map(|t| show(t, 5.0));
-        let end = here.filter(|h| over.is_none() && self.table.thread.is_none_or(|t| (t.0, t.1) != (h.0, h.1)));
+        let [start, _] = [&rows[0], &rows[1]].map(|r| r.iter().map(|t| show(*t, 5.0)).collect::<Vec<_>>());
+        let start = start.first().copied().filter(|_| self.table.side == 1);
+        let end = here.filter(|h| over.is_none() && rows.iter().flatten().all(|t| (t.0, t.1) != (h.0, h.1)));
         let end = end.map(|h| show(h, 4.0)).or(r.hover_pos());
         if let (Some(a), Some(b)) = (start, end) {
             p.line_segment([a, b], Stroke::new(1.5, look.ink));
@@ -1166,6 +1435,29 @@ impl App {
                 }
             }
         }
+        // A seam in the making, and the tape.
+        let edges = self.table.rows.iter().flatten().map(|t| (t.0, t.1));
+        for (id, e) in edges {
+            let Some(piece) = self.design().and_then(|d| d.piece(id)) else { continue };
+            let spots = resample(&piece.line(e), 14).into_iter();
+            for q in spots.filter_map(|q| self.r.locate(&s, full.aspect_ratio(), &piece.name, q)) {
+                ui.painter().circle_filled(full.min + vec2(q.x, q.y) * full.size(), 3.0, rgb(ACCENT));
+            }
+        }
+        if let Some(ends) = self.table.tape.filter(|_| self.table.hand == Hand::Tape) {
+            let [a, b] = ends.map(|p| {
+                let q = self.r.project(&s, full.aspect_ratio(), p - look.middle);
+                full.min + vec2(q.x, q.y) * full.size()
+            });
+            ui.painter().line_segment([a, b], Stroke::new(2.0, rgb(ACCENT)));
+            [a, b].iter().for_each(|e| _ = ui.painter().circle_filled(*e, 4.0, rgb(ACCENT)));
+            let on = self.look.on_tag();
+            let long = self.settings.length().text(ends[0].distance(ends[1]));
+            let g = ui.painter().layout_no_wrap(long, strong(13.0), on.tag);
+            let box_ = Rect::from_center_size(a.lerp(b, 0.5) - vec2(0.0, 16.0), g.size() + vec2(10.0, 5.0));
+            ui.painter().rect_filled(box_, 4.0, on.ink);
+            ui.painter().galley(box_.min + vec2(5.0, 2.5), g, on.tag);
+        }
         self.fitting(ui, at, &look);
     }
 
@@ -1184,6 +1476,12 @@ impl App {
         {
             let other = ui.input(|i| i.pointer.secondary_down() || i.pointer.middle_down() || i.modifiers.shift);
             (self.drag, self.goal) = (if other { Drag::Pan } else { Drag::Turn }, None);
+            // The tape may lie on the body as well as on the cloth.
+            let start = self.r.pick(s, aspect, within(full, p)).filter(|_| self.table.hand == Hand::Tape && !other);
+            if let Some(h) = start {
+                (self.drag, self.table.tape) = (Drag::None, Some([h.pos + look.middle; 2]));
+                self.table.held = Held::Tape;
+            }
             if let Some(h) = hit(self, p).filter(|_| self.table.hand == Hand::Pull && !other)
                 && let Some(id) = piece(self, &h)
             {
@@ -1196,11 +1494,16 @@ impl App {
                     let to = self.r.pull(s, aspect, from - look.middle, within(full, p));
                     self.table.tell(Order::Grab(Pull { piece, at, to }));
                 }
+                None if self.table.held == Held::Tape => {
+                    if let (Some(h), Some(t)) = (self.r.pick(s, aspect, within(full, p)), &mut self.table.tape) {
+                        t[1] = h.pos + look.middle;
+                    }
+                }
                 None => self.dragging(ui, full, r, s, p),
             }
         }
         if r.drag_stopped() {
-            self.drag = Drag::None;
+            (self.drag, self.table.held) = (Drag::None, Held::Nothing);
             if self.table.pull.take().is_some() {
                 self.table.tell(Order::Let);
             }
@@ -1221,6 +1524,15 @@ impl App {
                     }
                 });
             }
+            (Hand::Tape, ..) => self.table.tape = None,
+            (_, h, on) if self.table.tool == Tool::Sew => {
+                let Some(d) = self.design().cloned() else { return };
+                let on = h.zip(on).and_then(|(h, id)| {
+                    let (e, t) = edge_at(d.piece(id)?, h.at, 3.0)?;
+                    Some((id, e, t))
+                });
+                self.sew_press(&d, on, ui.input(|i| i.modifiers));
+            }
             _ if self.table.tool == Tool::Edit => self.table.pick = on.map_or(Pick::None, Pick::Piece),
             _ => {}
         }
@@ -1240,7 +1552,7 @@ impl App {
                 });
             });
         }
-        let low = Rect::from_min_max(pos2(at.min.x, at.max.y - 6.0), pos2(at.max.x, at.max.y + 76.0));
+        let low = Rect::from_min_max(pos2(at.min.x, at.max.y - 6.0), pos2(at.max.x, at.max.y + FITTING));
         ui.painter().rect_filled(low, 8.0, look.paper);
         // The garment must not turn when something here is missed.
         ui.interact(low, ui.scope_id().with("fitting"), Sense::click_and_drag());
@@ -1248,7 +1560,7 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(low), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             ui.horizontal(|ui| {
-                let hands = [(Hand::Turn, "Turn"), (Hand::Pull, "Pull"), (Hand::Pin, "Pin")];
+                let hands = [(Hand::Turn, "Turn"), (Hand::Pull, "Pull"), (Hand::Pin, "Pin"), (Hand::Tape, "Tape")];
                 choose(ui, &look, &mut self.table.hand, &hands);
                 let r = word(ui, &look, "Put on again", FontId::proportional(14.0), false);
                 if r.on_hover_text("Sew it from flat pieces, as at first").clicked() {
@@ -1286,20 +1598,84 @@ impl App {
                 ui.painter().add(Shape::mesh(m));
                 ui.label(small(&look, b));
             });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = 64.0;
+                let person = self.design().is_some_and(|d| d.body.form == Form::Person);
+                if person && tick(ui, &look, &mut self.table.walks, "Walk").changed() {
+                    self.table.tell(Order::Walk(self.table.walks));
+                }
+                let name = ui.label(small(&look, "Wind")).id;
+                let wind = Slider::new(&mut self.table.wind, 0.0..=12.0).show_value(false);
+                if ui.add(wind).labelled_by(name).changed() {
+                    // From the front, and a little from the side.
+                    self.table.tell(Order::Wind(Vec3::new(0.35, 0.0, -0.94) * self.table.wind * 100.0));
+                }
+                let name = ui.label(small(&look, "Cut open")).id;
+                let open = Slider::new(&mut self.table.open, 0.0..=1.0).show_value(false);
+                if ui.add(open).labelled_by(name).changed() {
+                    let (back, front) = (worn.frame.0.z + worn.middle.z, worn.frame.1.z + worn.middle.z);
+                    let at = (self.table.open > 0.01).then_some(front + (back - front) * self.table.open);
+                    self.table.tell(Order::Slice(at));
+                }
+            });
         });
     }
 }
 
 /// A seam, and the same one on the other side of the body.
-fn sew_both(d: &mut Design, a: (u32, usize, f32), b: (u32, usize, f32), same: bool) {
+fn sew_both(d: &mut Design, a: Place, b: Place, same: bool) {
     let (x, y) = (d.across(a), d.across(b));
     d.sew(a, b, same);
     if let (Some(x), Some(y)) = (x, y) {
-        let free = |d: &Design, p: (u32, usize, f32)| d.seams_at(p.0, p.1, p.2).next().is_none();
+        let free = |d: &Design, p: Place| d.seams_at(p.0, p.1, p.2).next().is_none();
         if free(d, x) && free(d, y) {
             d.sew(x, y, same);
         }
     }
+}
+
+/// The same with several edges in a row on either side. Each row begins at the end of its first edge that was pressed.
+fn sew_rows(d: &mut Design, a: &[Place], b: &[Place]) {
+    let row = |d: &Design, places: &[Place]| {
+        let mut out: Vec<Run> = vec![];
+        for (id, e, t) in places {
+            let free = d.free_run(*id, *e, *t);
+            let end = |r: &Run, t: f32| {
+                let line = d.piece(r.piece).map_or(vec![], |p| p.line(r.edge));
+                slice(&line, 0.0, t).last().copied().unwrap_or_default()
+            };
+            // On the same piece the next one goes on from there. On another it begins where it was pressed.
+            let back = match out.last().filter(|l| l.piece == *id) {
+                Some(l) => {
+                    let from = end(l, l.to);
+                    end(&free, free.to).distance(from) < end(&free, free.from).distance(from)
+                }
+                None => *t > (free.from + free.to) / 2.0,
+            };
+            out.push(if back { free.turned() } else { free });
+        }
+        out
+    };
+    let across = |r: &[Place]| r.iter().map(|p| d.across(*p)).collect::<Option<Vec<Place>>>();
+    let other = across(a).zip(across(b));
+    let (x, y) = (row(d, a), row(d, b));
+    d.sew_many(&x, &y);
+    if let Some((a, b)) = other
+        && a.iter().chain(&b).all(|p| d.seams_at(p.0, p.1, p.2).next().is_none())
+    {
+        let (x, y) = (row(d, &a), row(d, &b));
+        d.sew_many(&x, &y);
+    }
+}
+
+/// A line moved to its left, which on an outline is inward.
+fn beside(line: &[Vec2], by: f32) -> Vec<Vec2> {
+    (0..line.len())
+        .map(|i| {
+            let way = line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)];
+            line[i] + way.normalize_or_zero().perp() * by
+        })
+        .collect()
 }
 
 fn middle(p: &Piece) -> Vec2 {

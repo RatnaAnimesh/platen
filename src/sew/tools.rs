@@ -1,7 +1,7 @@
 //! What a pattern cutter does: cut a piece in two or join two, take cloth away in a dart, add some in a pleat, line a
 //! piece, and sew up what obviously belongs together.
 
-use super::cloth::{inside, length, resample};
+use super::cloth::{inside, resample};
 use super::design::{Design, Line, Piece, Point, Run, Seam, nearest, slice};
 use super::place::Spot;
 use glam::{Vec2, Vec3, vec2};
@@ -1097,11 +1097,6 @@ impl Point {
     fn like_edge(self, edge: &Point) -> Self {
         Self { fold: 0.0, ..self.like(edge) }
     }
-}
-
-/// How long a polyline is between two of its points, for callers that have only those.
-pub fn between(line: &[Vec2], a: Vec2, b: Vec2) -> f32 {
-    (nearest(line, a).0 - nearest(line, b).0).abs() * length(line)
 }
 
 #[cfg(test)]

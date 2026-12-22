@@ -149,6 +149,8 @@ enum Msg {
         paths: Vec<PathBuf>,
         spot: Spot,
     },
+    /// A picture to draw a pattern after.
+    Under(egui::ColorImage),
     /// A 3D model, made into a product and already in the project's folder.
     Brought {
         own: Result<platen::own::Own, String>,
@@ -993,6 +995,7 @@ impl App {
                     }
                 }
                 Msg::Picked { paths, spot } => self.add(paths, spot),
+                Msg::Under(picture) => self.put_under(picture),
                 Msg::Brought { own, project } => self.brought(own, &project),
                 Msg::Built { own, project, old } => self.built(own, &project, old),
                 Msg::GotSculta(done) => self.got_sculta(done),

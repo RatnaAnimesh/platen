@@ -799,6 +799,15 @@ impl Renderer {
         view.model.inverse().transform_point3(origin + dir * far)
     }
 
+    /// Where a point of the product's own space appears in the picture, hidden or not.
+    pub fn project(&self, scene: &Scene, aspect: f32, pos: Vec3) -> Vec2 {
+        let mesh = scene.mesh();
+        let view = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
+        let scale = scene.scale();
+        let ndc = (view.view_proj * view.model).project_point3(pos * vec3(scale.x, scale.y, scale.x));
+        vec2((ndc.x + 1.0) / 2.0, (1.0 - ndc.y) / 2.0)
+    }
+
     /// The reverse of `pick`: where a point of a panel appears in the picture, if it faces us.
     pub fn locate(&self, scene: &Scene, aspect: f32, panel: &str, at: Vec2) -> Option<Vec2> {
         let mesh = scene.mesh();
