@@ -148,7 +148,8 @@ pub fn missing_fonts(path: &Path) -> Vec<String> {
     std::mem::take(&mut *watch.0.lock().unwrap())
 }
 
-fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, String> {
+/// Draw an SVG `width` pixels across. `dir` is where pictures it refers to are looked for.
+pub fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, String> {
     use resvg::tiny_skia;
     let options = usvg::Options { resources_dir: dir.map(Into::into), ..Default::default() };
     let mut resolvers = usvg::Resolvers::default();
