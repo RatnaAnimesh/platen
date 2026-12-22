@@ -105,17 +105,34 @@ def middle(im):
     return im.crop((int(x - k), int(y - k), int(x + k), int(y + k)))
 
 
-class Taste:
-    """How good a hoodie looks to someone who likes what is in a folder of pictures, and wants it quiet.
+def across_a_room(shots):
+    """How far the art is from the colour of its cloth when a hoodie is too far away to see lines, on the side with more of it.
 
-    Four things count: that it is like the pictures, whatever its colours; that it is calm; that there is art on it; and that
-    it looks good. The first is measured from the pictures and the others from what words mean to the eye.
+    n × 2 × 448 × 448 × 3. Asking the eye does not work: it calls a faint drawing striking if it is a drawing.
+    """
+    n = len(shots)
+    x = torch.as_tensor(shots.reshape(-1, 448, 448, 3)).permute(0, 3, 1, 2).float() / 255
+    # The body alone, without arms or what is behind them. Light adds up, and the codes for it do not.
+    x = F.avg_pool2d(x[:, :, 180:356, 168:288] ** 2.2, 8).flatten(2).transpose(1, 2)
+    lms = x @ torch.tensor([[0.4122, 0.5363, 0.0515], [0.2119, 0.6807, 0.1074], [0.0883, 0.2817, 0.6300]]).T
+    lab = lms ** (1 / 3) @ torch.tensor([[0.2105, 0.7936, -0.0041], [1.9780, -2.4286, 0.4506], [0.0259, 0.7828, -0.8087]]).T
+    away = (lab - lab.median(1, keepdim=True).values).norm(dim=-1)
+    # Enough is enough: past this it would only be louder.
+    return away.quantile(0.9, dim=1).view(n, 2).amax(1).clamp(max=0.3)
+
+
+class Taste:
+    """How good a hoodie looks to someone who likes what is in a folder of pictures, and wants it to stand out without shouting.
+
+    Five things count: that it is like the pictures, whatever its colours; that it stands out; that it is not over the top;
+    that there is art on it; and that it looks good. The first is measured from the pictures, the second from the colours, and
+    the others from what words mean to the eye.
     """
 
     WORDS = {
         "calm": [
-            ("an understated, elegant hoodie in muted, solemn colours", "a loud, busy, garish, colourful hoodie"),
-            ("subtle, restrained, tonal artwork", "a cluttered print in bright clashing colours"),
+            ("one strong picture in deep, solemn colours with plain cloth around it", "a loud, busy, garish, colourful hoodie"),
+            ("a restrained, well judged print", "a cluttered, over the top print in bright clashing colours"),
         ],
         "art": [
             ("a beautiful work of art on a hoodie", "a plain blank hoodie"),
@@ -158,7 +175,7 @@ class Taste:
         marks = {"taste": sum((v @ m.T).topk(3, 1).values.mean(1) for v, m in zip(away, self.liked))}
         for k, w in self.words.items():
             marks[k] = sum(F.normalize(v, dim=-1) @ w for v in seen)
-        marks = {k: v.view(n, 2).mean(1).cpu() for k, v in marks.items()}
+        marks = {k: v.view(n, 2).mean(1).cpu() for k, v in marks.items()} | {"bold": across_a_room(shots)}
         if fresh:
             self.scale = {k: (v.mean(), v.std()) for k, v in marks.items()}
         marks = {k: (v - self.scale[k][0]) / self.scale[k][1] for k, v in marks.items()}

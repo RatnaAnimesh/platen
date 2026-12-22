@@ -67,8 +67,8 @@ to change between centimetres and inches.
 ## Have one designed for you
 
 Press **Design one for me…** in the tag, or the **Designer** tab. It works on T-shirts, long sleeves, sweatshirts and hoodies.
-Platen draws six at a time, on the garment you have in front of you. Each is one quiet picture in one ink on muted cloth,
-sometimes with a small sewn-on patch or two.
+Platen draws six at a time, on the garment you have in front of you. Each is one strong picture on plain cloth, in one
+ink and one deep colour, sometimes with a small sewn-on patch or two.
 
 On the right you say what you would like, or leave it open:
 

@@ -104,10 +104,21 @@ fn read_pdf(data: Vec<u8>, width: u32) -> Result<RgbaImage, String> {
         .ok_or_else(|| "too thin to draw".into())
 }
 
+/// The font of the app.
+pub static MEDIUM: &[u8] = include_bytes!("../assets/fonts/Barlow-Medium.ttf");
+pub static SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Barlow-SemiBold.ttf");
+
 /// Every installed font. Finding them is slow, so only ask for art that has live text.
-static INSTALLED: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+pub(crate) static INSTALLED: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut all = fontdb::Database::new();
     all.load_system_fonts();
+    for own in [MEDIUM, SEMIBOLD] {
+        all.load_font_data(own.to_vec()); // so that there is one everywhere
+    }
+    // macOS has one with a box for every letter there is, which would stand in before any that can write it.
+    let boxes: Vec<_> =
+        all.faces().filter(|f| f.post_script_name.trim_matches('.') == "LastResort").map(|f| f.id).collect();
+    boxes.into_iter().for_each(|id| all.remove_face(id));
     Arc::new(all)
 });
 static FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| FontdbResolver::new(|| INSTALLED.clone()));
@@ -148,15 +159,20 @@ pub fn missing_fonts(path: &Path) -> Vec<String> {
     std::mem::take(&mut *watch.0.lock().unwrap())
 }
 
-/// Draw an SVG `width` pixels across. `dir` is where pictures it refers to are looked for.
-pub fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, String> {
-    use resvg::tiny_skia;
+/// An SVG with its text laid out. `dir` is where pictures it refers to are looked for.
+pub(crate) fn tree(data: &[u8], dir: Option<&Path>) -> Result<usvg::Tree, String> {
     let options = usvg::Options { resources_dir: dir.map(Into::into), ..Default::default() };
     let mut resolvers = usvg::Resolvers::default();
     if has_text(data) {
         resolvers.font = &*FONTS;
     }
-    let tree = usvg::Tree::from_data(data, &options, &resolvers).map_err(|e| e.to_string())?;
+    usvg::Tree::from_data(data, &options, &resolvers).map_err(|e| e.to_string())
+}
+
+/// Draw an SVG `width` pixels across.
+pub fn read_svg(data: &[u8], dir: Option<&Path>, width: u32) -> Result<RgbaImage, String> {
+    use resvg::tiny_skia;
+    let tree = tree(data, dir)?;
     let size = tree.size();
     let scale = width as f32 / size.width();
     let height = ((size.height() * scale).round() as u32).clamp(1, 20_000);

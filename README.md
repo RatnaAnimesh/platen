@@ -19,8 +19,8 @@ your own.
 - **Sews your own garments.** Change the pattern of a hoodie, or draw one from nothing, and watch the cloth fall on a body as
   you go. Add darts, pleats, zips and buttons, wear one garment over another, and let it walk. See where it is tight, grade it into
   sizes, and export the pattern: DXF for a cutting machine, pages to print at home, cutting layouts and a 3D model. [What it can and cannot do](docs/garments.md).
-- **Designs one for you.** Say what it should be about, or nothing at all, and Platen draws six quiet pieces on your
-  garment: a moonlit sea, a moth, a map, in one ink on muted cloth, some with a sewn-on patch. It works on your computer, with no
+- **Designs one for you.** Say what it should be about, or nothing at all, and Platen draws six pieces on your
+  garment: cranes on a rust sun, a snowy peak, a peony in gold. One strong picture on plain cloth, some with a sewn-on patch. It works on your computer, with no
   AI service behind it. [How it learned](docs/designer.md).
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.

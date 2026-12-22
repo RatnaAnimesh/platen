@@ -13,15 +13,18 @@ There is no language model in it, and nothing is sent anywhere. It runs on your 
   over the seams: hills, a mountain, the sea, a map, wind and reeds. Seven subjects that stand by themselves: the moon, a
   branch, peonies, koi, a moth, a snake and cranes. All of it is worked out by rule, so nobody else’s picture is in it. It draws lines
   and shapes, so it is sharp at any size and every part can be opened in an editor.
-- **Rules that keep it quiet** ([`src/designer.rs`](../src/designer.rs)). One idea on a garment. One ink, with at most one more colour. Eighteen
-  cloths, all dark, faded or pale. Patches are one or two small scraps, and never on top of the picture.
+- **Rules that make it stand out without shouting** ([`src/designer.rs`](../src/designer.rs)). One idea on a garment, in solid shapes, with plain cloth
+  around it. One ink, bone or coal, whichever shows, and at most one more colour: rust, old gold, blood, verdigris, ink blue or dried
+  rose. Eighteen quiet cloths. Patches are one or two small scraps, and never on top of the picture.
 - **A network** of 26,000 weights, in `assets/designer.bin`. You say what it is about, how light the cloth is, and whether there are patches.
   It decides the rest, one thing after another: the cloth, the ink, front or back, what is behind it, how large, how fine and how
-  faint.
+  heavy.
 - **A judge** ([`training/taste.py`](../training/taste.py)), needed only for practice and not part of the app.
   [Marqo-FashionSigLIP](https://huggingface.co/Marqo/marqo-fashionSigLIP) (Apache 2.0) is a small picture-and-words model trained on fashion, used as
-  published. It gives four marks: how much a hoodie is like a folder of pictures you like, whatever its colours; how calm it is; how much
-  it looks like art and not a blank; and how good it looks.
+  published. It marks how much a hoodie is like a folder of pictures you like, whatever its colours; whether it is over the top; how
+  much it looks like art and not a blank; and how good it looks. A fifth mark is measured without it: how far the art is from the
+  colour of the cloth when the picture is too small to see lines, as from across a room. The model cannot be asked that. It called
+  faint drawings striking.
 
 ## How it practises
 

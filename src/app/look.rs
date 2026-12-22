@@ -5,6 +5,7 @@ use eframe::egui::{
     WidgetInfo, pos2, vec2,
 };
 use egui::accesskit::Role;
+use platen::art;
 
 #[derive(Clone, Copy)]
 pub struct Look {
@@ -150,9 +151,9 @@ pub fn fonts() -> egui::FontDefinitions {
         f.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
         f.families.insert(family, vec![name.into()]);
     };
-    add("medium", include_bytes!("../../assets/fonts/Barlow-Medium.ttf"), FontFamily::Proportional);
-    add("medium", include_bytes!("../../assets/fonts/Barlow-Medium.ttf"), FontFamily::Monospace);
-    add("semibold", include_bytes!("../../assets/fonts/Barlow-SemiBold.ttf"), FontFamily::Name("strong".into()));
+    add("medium", art::MEDIUM, FontFamily::Proportional);
+    add("medium", art::MEDIUM, FontFamily::Monospace);
+    add("semibold", art::SEMIBOLD, FontFamily::Name("strong".into()));
     f
 }
 

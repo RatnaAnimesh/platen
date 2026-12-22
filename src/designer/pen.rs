@@ -10,6 +10,7 @@ const UNIT: f32 = 500.0;
 const NONE: u32 = u32::MAX;
 
 /// Chance that comes out the same every time, on every computer.
+#[derive(Clone)]
 pub struct Rng(u64);
 
 impl Rng {

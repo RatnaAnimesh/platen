@@ -24,3 +24,4 @@ pub mod shade;
 pub mod shelf;
 pub mod study;
 pub mod update;
+pub mod words;
