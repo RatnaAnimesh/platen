@@ -413,7 +413,8 @@ fn legs(t: &Legs) -> Design {
     let parts = [(rf, 3), (lf, 3), (lb, 3), (rb, 3)];
     let lengths = parts.map(|(p, e)| waist(p, e));
     let total: f32 = lengths.iter().sum();
-    let long = total * 0.74;
+    // As tight round the waist as it takes to hold up the rest, however wide that is.
+    let long = d.0.body.waist * 0.88;
     // Starts at the wearer's right side and runs across the front first.
     let b =
         d.band("waistband", long, 5.0, Spot::Waist, vec2(long / 4.0, 4.5), vec2(-long / 2.0, t.inseam + t.rise + 8.0));

@@ -1,6 +1,6 @@
 //! Cut, sew and drape: pattern pieces become one particle system, solved with small-step XPBD.
 
-use super::body::{Body, Figure};
+use super::body::{Body, Figure, Form};
 use crate::mesh::{EDGE_MAX, Material};
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
@@ -903,7 +903,10 @@ impl Cloth {
                     if above != 0.0 {
                         // What is worn over something stays on the outside of it.
                         let (under, over) = if above > 0.0 { (a, b) } else { (b, a) };
-                        let up = self.normal[under];
+                        // What is outermost has the fewest folds, so it knows best which way out is. Of a piece folded
+                        // over, the part that lies flat does.
+                        let up =
+                            self.normal[if folded.is_some() && self.layer[a] == self.layer[b] { under } else { over }];
                         let off = (self.pos[over] - self.pos[under]).dot(up);
                         if off < gap {
                             // Not at once: what starts far on the wrong side would be shot away.
@@ -935,7 +938,9 @@ impl Cloth {
                     o.on.iter().for_each(|k| self.pos[*k] -= push * weight[*k]);
                 }
             }
-            let lift = &self.lift;
+            // What something else is worn over is held close while that is put on, however wide it is.
+            let tucked = !how.touches && body.form == Form::Person;
+            let (lift, layer, top) = (&self.lift, &self.layer, self.layer.iter().max().copied().unwrap_or(0));
             let all = self.pos.par_iter_mut().zip(self.press.par_iter_mut()).enumerate().with_min_len(256);
             all.for_each(|(i, (p, press))| {
                 *press *= 1.0 - dt * 8.0;
@@ -943,6 +948,11 @@ impl Cloth {
                     return;
                 }
                 p.y = p.y.max(ground);
+                if tucked && layer[i] < top {
+                    if let Some((d, normal)) = figure.sample(*p, 30.0).filter(|s| s.0 > lift[i] + 1.0) {
+                        *p -= normal * ((d - lift[i] - 1.0) * 0.05).min(90.0 * dt);
+                    }
+                }
                 let Some((d, normal)) = figure.sample(*p, lift[i]) else { return };
                 let depth = lift[i] - d;
                 if depth > 0.0 {

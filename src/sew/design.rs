@@ -1573,6 +1573,20 @@ mod tests {
             assert!(low > d.body.floor(), "{name} went through the floor");
             let (mean, _) = c.strain();
             assert!(mean < 0.08, "{name} is stretched by {:.0}%", mean * 100.0);
+
+            // What is worn round the waist stays there.
+            if !matches!(*name, "Joggers" | "Shorts" | "Skirt" | "Pleated skirt") {
+                continue;
+            }
+            let n = d.pieces.iter().position(|p| p.name == "waistband").unwrap();
+            let height = |c: &Cloth| {
+                let all = c.tris[c.pieces[n].tris.clone()].as_flattened();
+                all.iter().map(|i| c.pos[c.particle[*i]].y).sum::<f32>() / all.len() as f32
+            };
+            c.fall(&d.body, Fall::SETTLE, 2.1);
+            let before = height(&c);
+            c.fall(&d.body, Fall::SETTLE, 2.0);
+            assert!(before - height(&c) < 1.0, "{name} slides down from {before} to {}", height(&c));
         }
     }
 }

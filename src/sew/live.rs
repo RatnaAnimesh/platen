@@ -5,12 +5,12 @@
 
 use super::bake;
 use super::body::{Body, CHEST, Form, HIPS, Pose, WAIST};
-use super::cloth::{Cloth, Fall, Garment};
+use super::cloth::{Cloth, Fall, Garment, length};
 use super::design::Design;
 use super::place::Spot;
 use super::trim::{self, Trims};
 use crate::mesh::{Material, Mesh, Vertex};
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -209,29 +209,38 @@ impl Work {
 }
 
 impl Work {
-    /// How far round it is at a height, sleeves aside. One layer counts: the outermost with cloth there.
+    /// How long a tape round it is at a height, sleeves aside.
     fn girth(&self, y: f32) -> Option<f32> {
-        let mut round: Vec<(i8, f32)> = vec![];
+        let mut at: Vec<Vec2> = vec![];
         for (p, cut) in self.design.pieces.iter().zip(&self.cloth.pieces) {
             if matches!(p.spot, Spot::LeftArm | Spot::RightArm | Spot::Aside) {
                 continue;
             }
-            let mut long = 0.0;
             for t in &self.cloth.tris[cut.tris.clone()] {
-                let at = t.map(|i| self.cloth.pos[self.cloth.particle[i]]);
-                let cross = |a: Vec3, b: Vec3| ((a.y > y) != (b.y > y)).then(|| a.lerp(b, (y - a.y) / (b.y - a.y)));
-                let ends = [cross(at[0], at[1]), cross(at[1], at[2]), cross(at[2], at[0])];
-                let mut ends = ends.into_iter().flatten();
-                if let (Some(a), Some(b)) = (ends.next(), ends.next()) {
-                    long += a.distance(b);
+                let c = t.map(|i| self.cloth.pos[self.cloth.particle[i]]);
+                for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+                    if (a.y > y) != (b.y > y) {
+                        at.push(a.lerp(b, (y - a.y) / (b.y - a.y)).xz());
+                    }
                 }
             }
-            match round.iter_mut().find(|r| r.0 == p.layer) {
-                Some(r) => r.1 += long,
-                None => round.push((p.layer, long)),
-            }
         }
-        round.into_iter().filter(|r| r.1 > 20.0).max_by_key(|r| r.0).map(|r| r.1)
+        // It lies on what stands out farthest, and spans the rest.
+        at.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let half = |points: &mut dyn Iterator<Item = &Vec2>| {
+            let mut out: Vec<Vec2> = vec![];
+            for p in points {
+                while let [.., a, b] = out[..]
+                    && (b - a).perp_dot(*p - b) <= 0.0
+                {
+                    out.pop();
+                }
+                out.push(*p);
+            }
+            length(&out)
+        };
+        let round = half(&mut at.iter()) + half(&mut at.iter().rev());
+        (round > 20.0).then_some(round)
     }
 }
 
@@ -305,7 +314,8 @@ impl Room {
                 Ok(new) => {
                     self.age = match &self.on {
                         None => 0.0,
-                        // New seams have some way to go.
+                        // New pieces start flat, and new seams have some way to go.
+                        Some(old) if new.design.pieces.iter().any(|p| old.design.piece(p.id).is_none()) => 0.0,
                         Some(old) if old.design.seams.len() != new.design.seams.len() => 0.3,
                         Some(_) => self.age.clamp(0.0, GATHERED),
                     };
@@ -447,6 +457,10 @@ impl Room {
         };
         let frame = self.frame.filter(fits).unwrap_or((lo - 3.0, hi + 3.0));
         self.frame = Some(frame);
+        // The body stays whole, so that one sees how far the cloth is from it.
+        if let Some(z) = self.slice {
+            behind(&mut mesh, z);
+        }
         if self.body && d.body.form == Form::Person {
             let body = self.stand.unwrap_or(d.body.rest());
             let (_, skin, on) = match self.skin.take().filter(|s| s.0 == body) {
@@ -461,9 +475,6 @@ impl Room {
             mesh.indices.extend(on.iter().map(|i| i + base));
             bake::finish_panel(&mut mesh, SKIN, Material::Paper, first, Vec2::ZERO);
             tints.push(Some([0xB9, 0xB4, 0xAE]));
-        }
-        if let Some(z) = self.slice {
-            behind(&mut mesh, z);
         }
         let girths = [CHEST, WAIST, HIPS].map(|y| w.girth(y * d.body.scale()));
         let mid = middle(frame);
@@ -508,14 +519,33 @@ impl Room {
     }
 }
 
-/// Leave out of a mesh what is in front of a plane.
+/// Cut away of a mesh what is in front of a plane.
 fn behind(m: &mut Mesh, z: f32) {
     let old = std::mem::take(&mut m.indices);
     for p in &mut m.panels {
         let first = m.indices.len() as u32;
-        let on = old[p.indices.start as usize..p.indices.end as usize].chunks_exact(3);
-        let stays = |t: &&[u32]| t.iter().map(|i| m.vertices[*i as usize].pos.z).sum::<f32>() < z * 3.0;
-        m.indices.extend(on.filter(stays).flatten());
+        for t in old[p.indices.start as usize..p.indices.end as usize].chunks_exact(3) {
+            // Walk round the triangle and keep what lies behind, with new corners where it crosses.
+            let mut kept: Vec<u32> = vec![];
+            for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let (a, b) = (m.vertices[i as usize], m.vertices[j as usize]);
+                if a.pos.z < z {
+                    kept.push(i);
+                }
+                if (a.pos.z < z) != (b.pos.z < z) {
+                    let k = (z - a.pos.z) / (b.pos.z - a.pos.z);
+                    kept.push(m.vertices.len() as u32);
+                    m.vertices.push(Vertex {
+                        pos: a.pos.lerp(b.pos, k),
+                        normal: a.normal.lerp(b.normal, k),
+                        uv: a.uv.lerp(b.uv, k),
+                        ao: a.ao.lerp(b.ao, k),
+                        ..a
+                    });
+                }
+            }
+            (2..kept.len()).for_each(|n| m.indices.extend([kept[0], kept[n - 1], kept[n]]));
+        }
         p.indices = first..m.indices.len() as u32;
     }
 }
@@ -588,6 +618,43 @@ mod tests {
             }
             assert!(began.elapsed() < Duration::from_secs(120), "that never happened");
         }
+    }
+
+    #[test]
+    fn what_is_worn_over_something_wide_covers_it() {
+        let mut d = blocks::start("Boxy T-shirt").unwrap();
+        d.wear_over(&blocks::start("Crewneck").unwrap());
+        let w = Work::dressed(Arc::new(d), &Body::default(), COARSE).unwrap();
+        let (mesh, mid) = w.baked();
+        let (mut under, mut all) = (0, 0);
+        for (i, side) in (0..40 * 40 * 2).map(|i| (i / 2, if i % 2 == 0 { 1.0 } else { -1.0 })) {
+            // From the front and the back, between the chest and the hips.
+            let at =
+                Vec3::new((i % 40) as f32 * 0.7 - 14.0, CHEST + (HIPS + 6.0 - CHEST) * (i / 40) as f32 / 40.0, 0.0);
+            let from = at - mid + Vec3::Z * 100.0 * side;
+            if let Some((panel, ..)) = mesh.raycast(from, -Vec3::Z * side) {
+                let name = trim::owner(mesh.panels[panel].name);
+                all += 1;
+                under += usize::from(w.design.pieces.iter().any(|p| p.name == name && p.layer == 0));
+            }
+        }
+        assert!(all > 3000 && under * 100 < all, "of {all} places {under} show what is underneath");
+        // A tape goes round the outside of it all.
+        assert!(w.girth(CHEST).unwrap() > 105.0);
+    }
+
+    #[test]
+    fn a_walk_moves_legs_and_cloth_and_ends_where_it_began() {
+        let d = Arc::new(blocks::start("Shorts").unwrap());
+        let w = walk(&d, COARSE * 1.3, 8).unwrap();
+        assert_eq!(w.steps.len(), 8);
+        let far = |n: usize| {
+            let all = w.steps[n].iter().zip(&w.mesh.vertices);
+            all.map(|(to, v)| to.0.distance(v.pos)).fold(0.0, f32::max)
+        };
+        assert!(far(7) < 1e-4, "{}", far(7));
+        // Half a round on, the other leg is in front.
+        assert!((4.0..60.0).contains(&far(3)), "{}", far(3));
     }
 
     #[test]
