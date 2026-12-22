@@ -1,6 +1,7 @@
 mod adobe;
 pub mod art;
 pub mod craft;
+pub mod designer;
 pub mod desk;
 pub mod dxf;
 pub mod export;

@@ -5,8 +5,8 @@
 //! garment: whether it could be sewn (f32), its mean stretch (f32), and [`VIEWS`] pictures of
 //! [`SIZE`]² distances from the camera (f32, m), 0 where there is no cloth. `--styles` lists the styles instead, and
 //! `--make NAME STYLE CM…` writes one garment as `NAME.json`, which Platen's Pattern tab opens, and `NAME.png`.
-//! `--look NAME` writes how one of the app's own patterns hangs in each of its sizes. `--draw` shows garments as the app
-//! does, in colour and with print: see [`draw`].
+//! `--look NAME` writes how one of the app's own patterns hangs in each of its sizes. `--design` shows what
+//! the app's designer thinks of: see [`draw`].
 
 mod draw;
 
@@ -173,15 +173,9 @@ fn main() {
         return;
     }
     if let [flag, rest @ ..] = &args[..]
-        && flag == "--draw"
+        && flag == "--design"
     {
         draw::run(rest).expect("it can be drawn");
-        return;
-    }
-    if let [flag, rest @ ..] = &args[..]
-        && flag == "--keep"
-    {
-        draw::keep(rest).expect("it can be kept");
         return;
     }
     let spacing = args.first().and_then(|a| a.parse().ok()).unwrap_or(4.0);

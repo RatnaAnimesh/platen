@@ -106,22 +106,25 @@ def middle(im):
 
 
 class Taste:
-    """How good a hoodie looks to someone who likes what is in a folder of pictures.
+    """How good a hoodie looks to someone who likes what is in a folder of pictures, and wants it quiet.
 
-    Three things count: that it is like the pictures, whatever its colours; that it looks like a lot of work; and that it
-    looks good. The first is measured from the pictures and the others from what words mean to the eye.
+    Four things count: that it is like the pictures, whatever its colours; that it is calm; that there is art on it; and that
+    it looks good. The first is measured from the pictures and the others from what words mean to the eye.
     """
 
     WORDS = {
-        "effort": [
-            ("an intricate, highly detailed, hand-crafted hoodie", "a plain, simple hoodie"),
-            ("a hoodie covered in elaborate artwork that took weeks to make", "a cheap basic hoodie"),
-            ("richly embroidered, layered and patchworked clothing", "blank clothing"),
+        "calm": [
+            ("an understated, elegant hoodie in muted, solemn colours", "a loud, busy, garish, colourful hoodie"),
+            ("subtle, restrained, tonal artwork", "a cluttered print in bright clashing colours"),
+        ],
+        "art": [
+            ("a beautiful work of art on a hoodie", "a plain blank hoodie"),
+            ("a finely drawn illustration", "a hoodie with nothing on it"),
         ],
         "cool": [
             ("a cool streetwear hoodie by a famous designer", "an ugly hoodie"),
             ("good design", "bad design"),
-            ("a beautiful work of art on a hoodie", "a messy, cluttered, confusing print on a hoodie"),
+            ("a clear, well composed print", "a messy, confusing print"),
         ],
     }
 
