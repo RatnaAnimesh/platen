@@ -66,6 +66,12 @@ again, and every point starts where that spot of the old cloth hung, so the garm
 afresh. At rest it waits and uses nothing. Once you leave the table the garment is sewn again with points 1 cm apart, and that mesh becomes the
 product. A garment in a project is its pattern: without its mesh, it is simply sewn again.
 
+[`tools.rs`](../src/sew/tools.rs) has what a tailor does with scissors: cutting, joining, darts, pleats. Each takes a design and gives a changed one, and carries
+the seams along. [`trim.rs`](../src/sew/trim.rs) lays buttons, zips, thread and cord on the finished cloth.
+
+A pose bends the limbs of the body, and the cloth goes along with the skin it lies on. Something worn over something else is kept outside of
+it; while both are put on, the lower one is held close to the body, so that it is not caught in the seams of the upper one.
+
 [Sewing garments](garments.md) says what this covers, what it does not, and which sources it was written from.
 
 ## Products people add

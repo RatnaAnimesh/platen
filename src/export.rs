@@ -2,6 +2,7 @@
 
 use crate::art;
 use crate::dxf;
+use crate::mesh::Panel;
 use crate::model;
 use crate::paper;
 use crate::pdf::{Page, Pdf};
@@ -10,11 +11,14 @@ use crate::print::{self, hex};
 use crate::products::{Area, INCH, Method, Product};
 use crate::project::{Dye, Item, Layer, Project, scene};
 use crate::render::{Camera, Renderer, Scene};
+use crate::sew::body::Form;
+use crate::sew::live;
 use crate::shelf::{Art, Shelf, id};
 use glam::vec2;
 use image::{RgbImage, RgbaImage};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Want {
@@ -257,24 +261,45 @@ pub fn pattern(item: &Item, out: &Path) -> Result<Vec<PathBuf>, String> {
     let (product, size) = (item.product(), item.product().size_index(&item.size));
     let sizes: Vec<usize> = (0..design.sizes.len()).collect();
     let (name, of) = (product.name, &design.sizes[size.min(sizes.len() - 1)]);
-    let mesh = model::glb(&product.mesh(), |p| product.tint(p.name).unwrap_or(item.color.rgb));
+    let (mesh, tint) = (product.mesh(), |p: &Panel| product.tint(p.name).unwrap_or(item.color.rgb));
+    let (obj, mtl) = model::obj(&mesh, tint, &file_name(name, "mtl"));
     let mut files = vec![
         (name.to_string(), "dxf", dxf::write(design, &sizes, name).into_bytes()),
         (format!("{name} to print at home in {of}"), "pdf", paper::sheets(design, size, name)),
-        (name.to_string(), "glb", mesh),
+        (name.to_string(), "glb", model::glb(&mesh, tint, None)),
+        (name.to_string(), "usda", model::usd(&mesh, tint, name).into_bytes()),
+        (name.to_string(), "obj", obj.into_bytes()),
+        (name.to_string(), "mtl", mtl.into_bytes()),
     ];
     for cut in paper::lay(design, &[size], paper::BOLT) {
         let stem = format!("{name} cut from {} in {of}", design.fabrics[cut.fabric].name);
         files.push((stem, "svg", paper::svg(design, &cut).into_bytes()));
     }
     std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
-    let write = |(stem, ext, data): (String, &str, Vec<u8>)| {
-        let path = out.join(file_name(&stem, ext));
-        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(path)
-    };
-    files.into_iter().map(write).collect()
+    files.into_iter().map(|(stem, ext, data)| write(&out.join(file_name(&stem, ext)), data)).collect()
 }
+
+fn write(path: &Path, data: Vec<u8>) -> Result<PathBuf, String> {
+    std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path.into())
+}
+
+/// The garment on somebody who walks, as a .glb that goes round and round. It has to be sewn and worn for it first.
+pub fn walk(item: &Item, out: &Path) -> Result<PathBuf, String> {
+    let design = item.own.as_ref().and_then(|o| o.design.as_ref()).ok_or("This product has no pattern")?;
+    if design.body.form != Form::Person {
+        return Err("Nobody wears it, so it cannot walk".into());
+    }
+    let product = item.product();
+    let sized = Arc::new(design.sized(product.size_index(&item.size).min(design.sizes.len() - 1)));
+    let walk = live::walk(&sized, STRIDE.0, STRIDE.1)?;
+    let mesh = model::glb(&walk.mesh, |p| product.tint(p.name).unwrap_or(item.color.rgb), Some(&walk));
+    std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
+    write(&out.join(file_name(&format!("{} walking", product.name), "glb")), mesh)
+}
+
+/// How finely a walk is sewn, cm, and how many shapes one round of it takes.
+const STRIDE: (f32, usize) = (1.6, 24);
 
 fn cm(v: f32) -> String {
     format!("{v:.1}")

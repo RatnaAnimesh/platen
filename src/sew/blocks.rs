@@ -1,10 +1,11 @@
 //! Patterns to start from, drafted from measurements. They are drafted twice, a size apart, and the
 //! difference tells every point how far to move from one size to the next.
 
-use super::body::{Body, Form, WAIST};
+use super::body::{Body, Form, PEOPLE, WAIST};
 use super::cloth::length;
-use super::design::{Design, Line, Piece, Point, Print, Run, Seam, fabric};
+use super::design::{Design, Fabric, Line, Piece, Point, Print, Run, Seam, fabric};
 use super::place::Spot;
+use super::tools::Pleat;
 use crate::products::INCH;
 use glam::{Vec2, vec2};
 
@@ -52,7 +53,7 @@ impl Draft {
 
     fn part(&mut self, a: (u32, usize), (from, to): (f32, f32), b: (u32, usize), (start, end): (f32, f32)) {
         let a = Run { piece: a.0, edge: a.1, from, to };
-        self.0.seams.push(Seam { a, b: Run { piece: b.0, edge: b.1, from: start, to: end } });
+        self.0.seams.push(Seam::new(a, Run { piece: b.0, edge: b.1, from: start, to: end }));
     }
 
     /// A straight band sewn into a ring: its edges are the bottom, the right end, the top and the left end.
@@ -412,7 +413,8 @@ fn legs(t: &Legs) -> Design {
     let parts = [(rf, 3), (lf, 3), (lb, 3), (rb, 3)];
     let lengths = parts.map(|(p, e)| waist(p, e));
     let total: f32 = lengths.iter().sum();
-    let long = total * 0.74;
+    // As tight round the waist as it takes to hold up the rest, however wide that is.
+    let long = d.0.body.waist * 0.88;
     // Starts at the wearer's right side and runs across the front first.
     let b =
         d.band("waistband", long, 5.0, Spot::Waist, vec2(long / 4.0, 4.5), vec2(-long / 2.0, t.inseam + t.rise + 8.0));
@@ -440,6 +442,156 @@ fn legs(t: &Legs) -> Design {
         d.part((r, 1), (f, 1.0), (rb, 0), (1.0, 0.0));
         d.0.fabrics[0] = fabric("Fleece 320");
     }
+    d.0
+}
+
+impl Draft {
+    /// A band that is open at both ends, which start and end where it closes. Its top or bottom is sewn to these edges,
+    /// from one end to the other.
+    fn open_band(
+        &mut self,
+        name: &str,
+        long: f32,
+        deep: f32,
+        (spot, slide, at): (Spot, Vec2, Vec2),
+        to: &[Run],
+        up: bool,
+    ) -> u32 {
+        let id = self.band(name, long, deep, spot, slide, at);
+        self.0.seams.pop(); // that made a ring of it
+        let own = Run::whole(id, if up { 2 } else { 0 });
+        self.0.sew_many(&[if up { own.turned() } else { own }], to);
+        id
+    }
+}
+
+/// The hoodie with a zip all the way up the front, a pocket on either side of it.
+fn zip_hoodie(t: &Top) -> Design {
+    let mut d = Draft(top(t));
+    let find = |d: &Design, name: &str| d.pieces.iter().find(|p| p.name == name).map_or(0, |p| p.id);
+    for name in ["pocket", "waistband"] {
+        let id = find(&d.0, name);
+        d.0.remove_piece(id);
+    }
+    let front = d.0.piece_mut(FRONT).expect("there is a front");
+    let line = [vec2(0.0, 0.0), vec2(0.0, t.length - t.neck_front)].map(Point::new).to_vec();
+    front.lines = vec![Line { points: line, closed: false, hole: false }];
+    front.prints = vec![Print {
+        name: "Left chest".into(),
+        top: vec2(t.chest / 4.0 - 1.0, t.length - t.neck_front - 7.0),
+        size: vec2(3.5, 3.5) * INCH,
+        inside: false,
+    }];
+    let right = d.0.cut_along(FRONT, 0, true).expect("it goes from the hem to the neck");
+    if let Some(s) = d.0.seams.last_mut() {
+        s.zip = Some(1.0);
+    }
+    let (inner, top, low, y0, y1) = (1.6, 11.5, 17.5, 1.8, 20.5);
+    let corners = [(inner, y0), (low, y0), (low, 6.0), (top, y1), (inner, y1)].map(|(x, y)| vec2(x, y));
+    let shape: Vec<Curve> = (0..5).map(|i| straight(corners[i], corners[(i + 1) % 5])).collect();
+    d.0.alter(FRONT, |p| p.lines.push(Line { points: points(&shape), closed: true, hole: false }));
+    for (side, name, x) in [(FRONT, "left pocket", -16.0), (right, "right pocket", -50.0)] {
+        // A hand goes in from the side.
+        let id = d.0.patch(side, 0, Some(2)).expect("the line is closed");
+        let p = d.0.piece_mut(id).expect("it was just added");
+        (p.name, p.at) = (name.into(), vec2(x, -t.band - 24.0)); // clear of the waistband on the table
+    }
+    // From the zip round the back to the zip again.
+    let long = t.chest * 0.84 * 2.0;
+    let hem = |d: &Design, id: u32| {
+        let p = d.piece(id).expect("it is there");
+        (0..p.points.len()).find(|e| p.line(*e).iter().all(|q| q.y.abs() < 0.01)).unwrap_or(0)
+    };
+    let edges = [(FRONT, hem(&d.0, FRONT)), (BACK, HEM), (right, hem(&d.0, right))].map(|(p, e)| Run::whole(p, e));
+    let put = (Spot::Waist, vec2(long / 2.0, -t.length - WAIST), vec2(-long / 2.0, -t.band - 4.0));
+    let b = d.open_band("waistband", long, t.band, put, &edges, true);
+    d.0.seams.push(Seam { zip: Some(1.0), ..Seam::new(Run::whole(b, 3).turned(), Run::whole(b, 1)) });
+    d.0
+}
+
+/// Measurements of a skirt, cm.
+struct Skirt {
+    waist: f32,
+    hips: f32,
+    length: f32,
+    /// Pleats on each side of the front and the back, or none, and then darts.
+    pleats: usize,
+}
+
+fn skirt(t: &Skirt) -> Design {
+    let band = Fabric { name: "Band, cotton twill 250".into(), ..fabric("Cotton twill 250") };
+    let fabrics = vec![fabric("Cotton twill 250"), band];
+    // Woven cloth does not give, so it is worn by somebody it is cut for.
+    let wearer = PEOPLE.iter().find(|p| p.0 == "Woman L").map_or(Body::default(), |p| p.1);
+    let mut d = Draft(Design { fabrics, body: Body { arms: 45.0, ..wearer }, ..Design::default() });
+    let band = 4.0;
+    let mut tops = vec![];
+    for (name, spot, side, dart, deep) in
+        [("front", Spot::SkirtFront, -1.0, 1.6, 9.0), ("back", Spot::SkirtBack, 1.0, 2.6, 12.5)]
+    {
+        let darts = if t.pleats > 0 { 0.0 } else { dart };
+        let (w, h) = (t.waist / 4.0 + darts, t.hips / 4.0);
+        let (len, hip) = (t.length, t.length - 20.0);
+        let hem = vec2(h + if t.pleats > 0 { 5.0 } else { 3.0 }, 0.0);
+        let (at, top) = (vec2(h, hip), vec2(w, len));
+        let low = straight(hem, at);
+        let high = [at, at + (at - hem).normalize() * 7.0, top + vec2(0.4, -6.0), top];
+        let across = [straight(-hem * Vec2::X, hem), low, high, straight(top, vec2(-w, len)), flip(high), flip(low)];
+        let p = d.add(name, &across, spot, vec2(side * (h * 2.0 + 6.0), 0.0));
+        p.even = true;
+        let title = if side < 0.0 { "Front" } else { "Back" };
+        p.prints.push(Print { name: title.into(), top: vec2(0.0, 28.0), size: vec2(8.0, 8.0) * INCH, inside: false });
+        let id = p.id;
+        let n = d.0.pieces.len();
+        if t.pleats > 0 {
+            d.0.pleat(id, 3, t.pleats * 2, 2.4, Pleat::Knife).expect("there is room for pleats");
+        } else {
+            d.0.dart(id, 3, 0.24, dart, deep).expect("there is room for a dart");
+        }
+        debug_assert_eq!(n, d.0.pieces.len());
+        // What is left of the top edge once the darts or pleats are sewn, left to right.
+        let p = d.0.piece(id).expect("it was just added");
+        let sewn: Vec<usize> =
+            d.0.seams.iter().filter(|s| (s.a.piece, s.b.piece) == (id, id)).map(|s| s.a.edge).collect();
+        let level = |e: &usize| p.line(*e).iter().all(|q| q.y > len - 1.0) && !sewn.contains(e);
+        tops.push((0..p.points.len()).filter(level).map(|e| Run::whole(id, e)).collect::<Vec<_>>());
+    }
+    // The sides: hem to hip, and from there a zip on the wearer's left.
+    let sides = |d: &Design, id: u32, right: bool| {
+        let p = d.piece(id).expect("it was added");
+        let (lo, hi) = p.bounds();
+        let far = |e: &usize| {
+            let q = p.line(*e);
+            let way = q[q.len() - 1] - q[0];
+            way.y.abs() > 8.0
+                && way.x.abs() < 8.0
+                && (q[0].x > (lo.x + hi.x) / 2.0) == right
+                && way.y.signum() == if right { 1.0 } else { -1.0 }
+        };
+        let outer = (0..p.points.len()).filter(far).filter(|e| {
+            !d.seams.iter().any(|s| s.a.piece == id && s.b.piece == id && (s.a.edge == *e || s.b.edge == *e))
+        });
+        let mut all: Vec<usize> = outer.collect();
+        all.sort_by(|a, b| p.line(*a)[0].y.total_cmp(&p.line(*b)[0].y));
+        [all[0], all[1]]
+    };
+    for (right, zip) in [(true, Some(1.0)), (false, None)] {
+        let (f, b) = (sides(&d.0, FRONT, right), sides(&d.0, BACK, !right));
+        d.sew((FRONT, f[0]), (BACK, b[0]));
+        d.sew((FRONT, f[1]), (BACK, b[1]));
+        if let Some(s) = d.0.seams.last_mut().filter(|_| right) {
+            s.zip = zip;
+        }
+    }
+    // Starts at the zip and runs round the back first.
+    let [front, back] = &tops[..] else { unreachable!("there are two panels") };
+    let whole = |l: &[Run], d: &Design| l.iter().map(|r| d.run_length(r)).sum::<f32>();
+    let long = whole(front, &d.0) + whole(back, &d.0);
+    let turned = |l: &[Run]| l.iter().rev().map(|r| r.turned()).collect::<Vec<_>>();
+    let edges = [turned(back), turned(front)].concat();
+    let put = (Spot::Waist, vec2(long / 4.0 * 3.0, band), vec2(-long / 2.0, t.length + 8.0));
+    let b = d.open_band("waistband", long, band, put, &edges, false);
+    d.0.seams.push(Seam { zip: Some(1.0), ..Seam::new(Run::whole(b, 1), Run::whole(b, 3).turned()) });
     d.0
 }
 
@@ -503,8 +655,20 @@ fn sizes(mut d: Design, names: &[&str], base: &str) -> Design {
 const SIZES: &[&str] = &["XS", "S", "M", "L", "XL", "2XL", "3XL"];
 
 /// The garments one can start from.
-pub const ALL: &[&str] =
-    &["T-shirt", "Boxy T-shirt", "Long sleeve", "Tank top", "Crewneck", "Hoodie", "Joggers", "Shorts", "Tote bag"];
+pub const ALL: &[&str] = &[
+    "T-shirt",
+    "Boxy T-shirt",
+    "Long sleeve",
+    "Tank top",
+    "Crewneck",
+    "Hoodie",
+    "Zip hoodie",
+    "Joggers",
+    "Shorts",
+    "Skirt",
+    "Pleated skirt",
+    "Tote bag",
+];
 
 /// The pattern a product of the range could be sewn from.
 pub fn of(product: &str) -> Option<&'static str> {
@@ -536,6 +700,13 @@ pub fn start(name: &str) -> Option<Design> {
         "Tank top" => upper(&TANK),
         "Crewneck" => upper(&CREW),
         "Hoodie" => upper(&HOODIE),
+        "Zip hoodie" => sizes(grow(zip_hoodie(&HOODIE), &zip_hoodie(&HOODIE.larger())), SIZES, "L"),
+        "Skirt" | "Pleated skirt" => {
+            let pleats = if name == "Skirt" { 0 } else { 3 };
+            let cut =
+                |more: f32| skirt(&Skirt { waist: 80.0 + more, hips: 104.0 + more, length: 48.0 + more / 8.0, pleats });
+            sizes(grow(cut(0.0), &cut(4.0)), &SIZES[1..], "L")
+        }
         "Joggers" => lower(&JOGGERS),
         "Shorts" => lower(&SHORTS),
         "Tote bag" => tote(),

@@ -4,11 +4,14 @@
 //! rests when nothing moves.
 
 use super::bake;
-use super::body::{Body, Form};
-use super::cloth::{Cloth, Fall, Garment};
+use super::body::{Body, CHEST, Form, HIPS, Pose, WAIST};
+use super::cloth::{Cloth, Fall, Garment, length};
 use super::design::Design;
+use super::place::Spot;
+use super::trim::{self, Trims};
 use crate::mesh::{Material, Mesh, Vertex};
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -27,19 +30,27 @@ pub enum Map {
     Fit,
     /// How far it hangs off the body.
     Room,
+    /// How hard it presses on the body.
+    Press,
 }
 
 impl Map {
-    pub const ALL: [(Self, &str); 4] =
-        [(Map::Cloth, "Cloth"), (Map::Stretch, "Stretch"), (Map::Fit, "Tightness"), (Map::Room, "Room")];
+    pub const ALL: [(Self, &str); 5] = [
+        (Map::Cloth, "Cloth"),
+        (Map::Stretch, "Stretch"),
+        (Map::Fit, "Tightness"),
+        (Map::Room, "Room"),
+        (Map::Press, "Pressure"),
+    ];
 
     /// What the two ends of its scale mean.
     pub fn ends(self) -> (&'static str, &'static str) {
         match self {
             Map::Cloth => ("", ""),
-            Map::Stretch => ("as cut", "20% longer"),
+            Map::Stretch => ("as cut", "+20%"),
             Map::Fit => ("loose", "too tight"),
             Map::Room => ("8 cm off", "touching"),
+            Map::Press => ("none", "it digs in"),
         }
     }
 }
@@ -52,11 +63,19 @@ pub enum Order {
     Again,
     Map(Map),
     Body(bool),
+    /// Walk on the spot, or stand still again.
+    Walk(bool),
+    /// How the air moves, cm/s.
+    Wind(Vec3),
+    /// Hold these pieces just as they hang now.
+    Freeze(Vec<u32>),
+    /// Look inside: leave out what is in front of this, cm from the middle.
+    Slice(Option<f32>),
     /// Pull the cloth at a vertex of the latest picture.
     Grab(Pull),
     Let,
-    /// Sew this finely, starting from how the garment hangs now, and hand it over.
-    Finish(Arc<Design>, Done),
+    /// Sew this finely, starting from how the garment hangs now, and hand it over. Or stop once the flag is up.
+    Finish(Arc<Design>, Arc<AtomicBool>, Done),
 }
 
 pub type Done = Box<dyn FnOnce(Result<Mesh, String>) + Send>;
@@ -86,6 +105,8 @@ pub struct Look {
     pub heat: bool,
     /// Mean and largest stretch.
     pub strain: (f32, f32),
+    /// How far round the cloth is at the height of the chest, the waist and the hips, cm. None where there is none.
+    pub girths: [Option<f32>; 3],
     pub moving: bool,
     /// Why it could not be cut as it is. The garment shown is the last one that could.
     pub trouble: Option<String>,
@@ -115,11 +136,16 @@ struct Work {
     design: Arc<Design>,
     garment: Garment,
     cloth: Cloth,
+    trims: Trims,
 }
 
 impl Work {
     /// Cut and sewn, and hanging as an earlier state of it does.
     fn new(design: Arc<Design>, spacing: f32, old: Option<&Work>) -> Result<Self, String> {
+        let design = design.worn().map_or(design, Arc::new);
+        if design.pieces.is_empty() {
+            return Err("Every piece is left out".into());
+        }
         let mut garment = design.cut();
         let mut cloth = Cloth::sew(&mut garment, spacing)?;
         if let Some(old) = old {
@@ -133,23 +159,93 @@ impl Work {
             cloth.follow(&old.cloth, |i| same.get(i).copied().flatten().filter(stays));
         }
         design.hold(&mut cloth);
-        Ok(Self { design, garment, cloth })
+        for t in design.tacks.iter().filter(|t| !t.open) {
+            if let (Some(a), Some(b)) = (design.index(t.a.0), design.index(t.b.0)) {
+                cloth.tie((a, t.a.1), (b, t.b.1));
+            }
+        }
+        let trims = Trims::new(&design, &cloth);
+        Ok(Self { design, garment, cloth, trims })
     }
 
-    /// Let it come to rest and bake it.
-    fn finish(mut self, worn: bool) -> Mesh {
-        if worn {
-            self.cloth.fall(&self.design.body, Fall::DROP, 0.8);
-            self.cloth.fall(&self.design.body, Fall::SETTLE, 0.8);
-        } else {
-            self.cloth.drape(&self.design.body);
+    /// Add what is sewn on to a mesh of the cloth.
+    fn trim(&self, mesh: &mut Mesh) {
+        if self.trims.is_empty() {
+            return;
+        }
+        // The points of the pattern come first in each panel.
+        let mut light = vec![1.0; self.cloth.uv.len()];
+        for (p, cut) in mesh.panels.iter().zip(&self.cloth.pieces) {
+            let on = &mesh.indices[p.indices.start as usize..p.indices.end as usize];
+            let first = on.iter().min().map_or(0, |i| *i as usize);
+            cut.verts.clone().zip(first..).for_each(|(i, k)| light[i] = mesh.vertices[k].ao.x);
+        }
+        self.trims.bake(&self.design, &self.cloth, |i| light[i], mesh);
+    }
+
+    /// Sewn, and put on. It hangs in a coarse net first, which is quick and does not tangle, and goes on from there.
+    fn dressed(design: Arc<Design>, body: &Body, spacing: f32) -> Result<Self, String> {
+        let mut coarse = Self::new(design.clone(), spacing.max(COARSE), None)?;
+        coarse.cloth.drape(body);
+        if spacing >= COARSE { Ok(coarse) } else { Self::new(design, spacing, Some(&coarse)) }
+    }
+
+    /// Let it come to rest where it hangs, and bake it, unless it is called off.
+    fn finish(mut self, off: &AtomicBool) -> Result<Mesh, String> {
+        for how in [[Fall::DROP; 5], [Fall::SETTLE; 5]].into_iter().flatten() {
+            if off.load(Ordering::Relaxed) {
+                return Err("It is not wanted any more".into());
+            }
+            self.cloth.fall(&self.design.body, how, 0.16);
         }
         self.cloth.smooth(2);
+        Ok(self.baked().0)
+    }
+
+    /// The garment as it hangs, lit, around the middle of the picture; and where that is.
+    fn baked(&self) -> (Mesh, Vec3) {
         let mut mesh = bake::mesh(&self.garment, &self.cloth, &hems(&self.design), None);
         let mid = middle(mesh.bounds());
-        mesh.vertices.iter_mut().for_each(|v| v.pos -= mid);
         crate::shade::occlude(&mut mesh, 22.0);
-        mesh
+        self.trim(&mut mesh);
+        mesh.vertices.iter_mut().for_each(|v| v.pos -= mid);
+        (mesh, mid)
+    }
+}
+
+impl Work {
+    /// How long a tape round it is at a height, sleeves aside.
+    fn girth(&self, y: f32) -> Option<f32> {
+        let mut at: Vec<Vec2> = vec![];
+        for (p, cut) in self.design.pieces.iter().zip(&self.cloth.pieces) {
+            if matches!(p.spot, Spot::LeftArm | Spot::RightArm | Spot::Aside) {
+                continue;
+            }
+            for t in &self.cloth.tris[cut.tris.clone()] {
+                let c = t.map(|i| self.cloth.pos[self.cloth.particle[i]]);
+                for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+                    if (a.y > y) != (b.y > y) {
+                        at.push(a.lerp(b, (y - a.y) / (b.y - a.y)).xz());
+                    }
+                }
+            }
+        }
+        // It lies on what stands out farthest, and spans the rest.
+        at.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let half = |points: &mut dyn Iterator<Item = &Vec2>| {
+            let mut out: Vec<Vec2> = vec![];
+            for p in points {
+                while let [.., a, b] = out[..]
+                    && (b - a).perp_dot(*p - b) <= 0.0
+                {
+                    out.pop();
+                }
+                out.push(*p);
+            }
+            length(&out)
+        };
+        let round = half(&mut at.iter()) + half(&mut at.iter().rev());
+        (round > 20.0).then_some(round)
     }
 }
 
@@ -159,6 +255,13 @@ struct Room {
     map: Map,
     body: bool,
     skin: Option<(Body, Vec<Vertex>, Vec<u32>)>,
+    /// How the body stands now. It is dressed standing straight, and only then takes its pose.
+    stand: Option<Body>,
+    /// Seconds it has walked.
+    walk: Option<f32>,
+    wind: Vec3,
+    frozen: Vec<u32>,
+    slice: Option<f32>,
     pull: Option<usize>,
     /// The space it takes up. The picture is centred on the middle of it.
     frame: Option<(Vec3, Vec3)>,
@@ -216,26 +319,32 @@ impl Room {
                 Ok(new) => {
                     self.age = match &self.on {
                         None => 0.0,
-                        // New seams have some way to go.
+                        // New pieces start flat, and new seams have some way to go.
+                        Some(old) if new.design.pieces.iter().any(|p| old.design.piece(p.id).is_none()) => 0.0,
                         Some(old) if old.design.seams.len() != new.design.seams.len() => 0.3,
                         Some(_) => self.age.clamp(0.0, GATHERED),
                     };
                     (self.on, self.trouble, self.pull) = (Some(new), None, None);
+                    self.breathe();
                 }
                 Err(e) => {
                     self.trouble = Some(e);
                     return false;
                 }
             },
-            Order::Finish(design, done) => {
-                let worn = self.on.as_ref().filter(|_| self.age > 2.5);
-                let new = Work::new(design, FINE, worn);
-                let worn = worn.is_some();
-                std::thread::spawn(move || done(new.map(|w| w.finish(worn))));
+            Order::Finish(design, off, done) => {
+                let there = self.age > 2.5 && self.stand == Some(design.body);
+                let worn = self.on.as_ref().filter(|_| there);
+                let new = worn.map(|w| Work::new(design.clone(), FINE, Some(w)));
+                std::thread::spawn(move || {
+                    let body = design.body;
+                    done(new.unwrap_or_else(|| Work::dressed(design, &body, FINE)).and_then(|w| w.finish(&off)));
+                });
                 return false;
             }
             Order::Again => {
                 let Some(old) = self.on.take() else { return false };
+                self.stand = None;
                 return self.take(Order::Sew(old.design));
             }
             Order::Map(m) => {
@@ -245,6 +354,26 @@ impl Room {
             Order::Body(on) => {
                 self.body = on;
                 return false;
+            }
+            Order::Slice(at) => {
+                self.slice = at;
+                return false;
+            }
+            Order::Walk(on) => self.walk = on.then_some(0.0),
+            Order::Wind(w) => {
+                self.wind = w;
+                self.breathe();
+            }
+            Order::Freeze(ids) => {
+                let old = std::mem::replace(&mut self.frozen, ids);
+                // Letting go of some means finding out again what else is held.
+                if old.iter().any(|i| !self.frozen.contains(i)) {
+                    let Some(design) = self.on.as_ref().map(|w| w.design.clone()) else { return false };
+                    let age = self.age;
+                    self.take(Order::Sew(design));
+                    self.age = age;
+                }
+                self.breathe();
             }
             Order::Grab(p) => {
                 let Some(w) = &mut self.on else { return false };
@@ -265,16 +394,48 @@ impl Room {
         true
     }
 
+    /// Tell the cloth of the air and of what is held.
+    fn breathe(&mut self) {
+        if let Some(w) = &mut self.on {
+            w.cloth.wind = self.wind;
+            for i in self.frozen.iter().filter_map(|id| w.design.index(*id)) {
+                w.cloth.freeze(i);
+            }
+        }
+    }
+
     /// Whether it goes on moving.
     fn step(&mut self, dt: f32) -> bool {
         let Some(w) = &mut self.on else { return false };
+        let mut goal = w.design.body;
+        if let Some(t) = &mut self.walk {
+            *t += dt;
+            goal.pose = Pose::walk(*t);
+        }
+        let dressed = self.stand.filter(|b| b.form == goal.form);
+        let from = dressed.unwrap_or(goal.rest());
+        let to = match from.away(&goal) {
+            _ if dressed.is_none() && self.age < 2.5 => from,
+            far if far <= dt => goal,
+            far => from.toward(&goal, dt / far),
+        };
+        if dressed.is_some() || self.age >= 2.5 {
+            self.stand = Some(to);
+        }
+        let busy = to != goal || self.walk.is_some() || self.wind != Vec3::ZERO;
         let how = match self.age {
             a if a < GATHERED => Fall::GATHER,
             a if a < 2.5 => Fall::DROP,
+            _ if busy => Fall::SWAY,
             _ => Fall::SETTLE,
         };
-        w.cloth.fall(&w.design.body, how, dt);
+        w.cloth.sway(&from, &to, how, dt);
         self.age += dt;
+        if busy {
+            // It comes to rest once the body has.
+            (self.age, self.still) = (self.age.min(6.0), 0.0);
+            return true;
+        }
         self.still = if w.cloth.unrest() < 1.2 { self.still + dt } else { 0.0 };
         // Knit creeps for ever. Nobody needs to watch that.
         (self.still < 0.3 && self.age < 9.0) || self.pull.is_some() || self.age < GATHERED
@@ -289,6 +450,10 @@ impl Room {
         let numbers = self.numbers(w);
         let mut mesh = bake::mesh(&w.garment, c, &hems(d), heat.then_some(&numbers));
         let mut tints: Vec<_> = d.pieces.iter().map(|p| d.fabrics[p.fabric].rgb).collect();
+        if !heat {
+            w.trim(&mut mesh);
+            tints.extend(mesh.panels[d.pieces.len()..].iter().map(|p| trim::tint(p.name)));
+        }
         let (lo, hi) = mesh.bounds();
         // Let it sway, but follow when it grows out of the picture or shrinks in it.
         let fits = |f: &(Vec3, Vec3)| {
@@ -297,12 +462,17 @@ impl Room {
         };
         let frame = self.frame.filter(fits).unwrap_or((lo - 3.0, hi + 3.0));
         self.frame = Some(frame);
+        // The body stays whole, so that one sees how far the cloth is from it.
+        if let Some(z) = self.slice {
+            behind(&mut mesh, z);
+        }
         if self.body && d.body.form == Form::Person {
-            let (_, skin, on) = match self.skin.take().filter(|s| s.0 == d.body) {
+            let body = self.stand.unwrap_or(d.body.rest());
+            let (_, skin, on) = match self.skin.take().filter(|s| s.0 == body) {
                 Some(s) => self.skin.insert(s),
                 None => {
-                    let (v, i) = d.body.skin();
-                    self.skin.insert((d.body, v, i))
+                    let (v, i) = body.skin();
+                    self.skin.insert((body, v, i))
                 }
             };
             let (first, base) = (mesh.indices.len() as u32, mesh.vertices.len() as u32);
@@ -311,12 +481,13 @@ impl Room {
             bake::finish_panel(&mut mesh, SKIN, Material::Paper, first, Vec2::ZERO);
             tints.push(Some([0xB9, 0xB4, 0xAE]));
         }
+        let girths = [CHEST, WAIST, HIPS].map(|y| w.girth(y * d.body.scale()));
         let mid = middle(frame);
         mesh.vertices.iter_mut().for_each(|v| v.pos -= mid);
         let trouble = self.trouble.clone();
         let frame = (frame.0 - mid, frame.1 - mid);
         let (design, mesh) = (Some(d.clone()), Arc::new(mesh));
-        Some(Look { design, mesh, tints, frame, middle: mid, heat, strain: c.strain(), moving, trouble })
+        Some(Look { design, mesh, tints, frame, middle: mid, heat, strain: c.strain(), girths, moving, trouble })
     }
 
     /// The map's number at every point of the pattern, 0 to 1.
@@ -335,12 +506,89 @@ impl Room {
                 out
             }
             Map::Room => {
-                let figure = d.body.figure();
+                let figure = self.stand.unwrap_or(d.body.rest()).figure();
                 let off = |p: Vec3| figure.sample(p, 10.0).map_or(10.0, |s| s.0);
                 c.particle.iter().map(|i| (1.0 - (off(c.pos[*i]) - 0.6) / 8.0).clamp(0.0, 1.0)).collect()
             }
+            Map::Press => {
+                let mut out = vec![0.0; c.uv.len()];
+                for (p, cut) in d.pieces.iter().zip(&c.pieces) {
+                    // What pushes back is as much more as the cloth is heavier. A waistband that holds up trousers
+                    // presses with about 1 kPa.
+                    let heavy = d.fabrics[p.fabric].weight / 1000.0 / 100.0;
+                    cut.verts.clone().for_each(|i| out[i] = (c.press[c.particle[i]] * heavy / 1000.0).clamp(0.0, 1.0));
+                }
+                out
+            }
         }
     }
+}
+
+/// Cut away of a mesh what is in front of a plane.
+fn behind(m: &mut Mesh, z: f32) {
+    let old = std::mem::take(&mut m.indices);
+    for p in &mut m.panels {
+        let first = m.indices.len() as u32;
+        for t in old[p.indices.start as usize..p.indices.end as usize].chunks_exact(3) {
+            // Walk round the triangle and keep what lies behind, with new corners where it crosses.
+            let mut kept: Vec<u32> = vec![];
+            for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let (a, b) = (m.vertices[i as usize], m.vertices[j as usize]);
+                if a.pos.z < z {
+                    kept.push(i);
+                }
+                if (a.pos.z < z) != (b.pos.z < z) {
+                    let k = (z - a.pos.z) / (b.pos.z - a.pos.z);
+                    kept.push(m.vertices.len() as u32);
+                    m.vertices.push(Vertex {
+                        pos: a.pos.lerp(b.pos, k),
+                        normal: a.normal.lerp(b.normal, k),
+                        uv: a.uv.lerp(b.uv, k),
+                        ao: a.ao.lerp(b.ao, k),
+                        ..a
+                    });
+                }
+            }
+            (2..kept.len()).for_each(|n| m.indices.extend([kept[0], kept[n - 1], kept[n]]));
+        }
+        p.indices = first..m.indices.len() as u32;
+    }
+}
+
+/// A walk that goes round and round: the garment as it is at the start, and where every corner of it and the way that
+/// faces is at each step after that. The last step leads back to the start.
+pub struct Walk {
+    pub mesh: Mesh,
+    pub steps: Vec<Vec<(Vec3, Vec3)>>,
+    /// Seconds from one to the next.
+    pub every: f32,
+}
+
+/// Dress a person, let them walk a while, and record one round of it, `steps` to it.
+pub fn walk(d: &Arc<Design>, spacing: f32, steps: usize) -> Result<Walk, String> {
+    let rest = d.body.rest();
+    let mut w = Work::dressed(d.clone(), &rest, spacing)?;
+    let at = |t: f32| Body { pose: Pose::walk(t), ..rest };
+    let every = Pose::ROUND / steps as f32;
+    let (warm, mut t) = (steps * 2, 0.0);
+    for _ in 0..warm {
+        w.cloth.sway(&at(t), &at(t + every), Fall::SWAY, every);
+        t += every;
+    }
+    let (mesh, mid) = w.baked();
+    let mut out = Walk { mesh, steps: vec![], every };
+    for _ in 0..steps {
+        w.cloth.sway(&at(t), &at(t + every), Fall::SWAY, every);
+        t += every;
+        let mut m = bake::mesh(&w.garment, &w.cloth, &hems(&w.design), None);
+        w.trim(&mut m);
+        out.steps.push(m.vertices.iter().map(|v| (v.pos - mid, v.normal)).collect());
+    }
+    // It never comes back to quite the same folds. The last step does.
+    if let Some(last) = out.steps.last_mut() {
+        *last = out.mesh.vertices.iter().map(|v| (v.pos, v.normal)).collect();
+    }
+    Ok(out)
 }
 
 /// Seconds the seams take to pull together.
@@ -357,7 +605,12 @@ fn hems(d: &Design) -> Vec<f32> {
 
 /// Sew a garment and let it come to rest, ready to be shown and printed on.
 pub fn finish(d: &Arc<Design>, spacing: f32) -> Result<Mesh, String> {
-    Ok(Work::new(d.clone(), spacing, None)?.finish(false))
+    finish_unless(d, spacing, &AtomicBool::new(false))
+}
+
+/// The same, but it stops once the flag is up.
+pub fn finish_unless(d: &Arc<Design>, spacing: f32, off: &AtomicBool) -> Result<Mesh, String> {
+    Work::dressed(d.clone(), &d.body, spacing)?.finish(off)
 }
 
 #[cfg(test)]
@@ -375,6 +628,43 @@ mod tests {
             }
             assert!(began.elapsed() < Duration::from_secs(120), "that never happened");
         }
+    }
+
+    #[test]
+    fn what_is_worn_over_something_wide_covers_it() {
+        let mut d = blocks::start("Boxy T-shirt").unwrap();
+        d.wear_over(&blocks::start("Crewneck").unwrap());
+        let w = Work::dressed(Arc::new(d), &Body::default(), COARSE).unwrap();
+        let (mesh, mid) = w.baked();
+        let (mut under, mut all) = (0, 0);
+        for (i, side) in (0..40 * 40 * 2).map(|i| (i / 2, if i % 2 == 0 { 1.0 } else { -1.0 })) {
+            // From the front and the back, between the chest and the hips.
+            let at =
+                Vec3::new((i % 40) as f32 * 0.7 - 14.0, CHEST + (HIPS + 6.0 - CHEST) * (i / 40) as f32 / 40.0, 0.0);
+            let from = at - mid + Vec3::Z * 100.0 * side;
+            if let Some((panel, ..)) = mesh.raycast(from, -Vec3::Z * side) {
+                let name = trim::owner(mesh.panels[panel].name);
+                all += 1;
+                under += usize::from(w.design.pieces.iter().any(|p| p.name == name && p.layer == 0));
+            }
+        }
+        assert!(all > 3000 && under * 100 < all, "of {all} places {under} show what is underneath");
+        // A tape goes round the outside of it all.
+        assert!(w.girth(CHEST).unwrap() > 105.0);
+    }
+
+    #[test]
+    fn a_walk_moves_legs_and_cloth_and_ends_where_it_began() {
+        let d = Arc::new(blocks::start("Shorts").unwrap());
+        let w = walk(&d, COARSE * 1.3, 8).unwrap();
+        assert_eq!(w.steps.len(), 8);
+        let far = |n: usize| {
+            let all = w.steps[n].iter().zip(&w.mesh.vertices);
+            all.map(|(to, v)| to.0.distance(v.pos)).fold(0.0, f32::max)
+        };
+        assert!(far(7) < 1e-4, "{}", far(7));
+        // Half a round on, the other leg is in front.
+        assert!((4.0..60.0).contains(&far(3)), "{}", far(3));
     }
 
     #[test]

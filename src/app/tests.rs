@@ -45,11 +45,12 @@ impl Desk {
         copy
     }
 
-    /// Work happens on other threads, so give it real time.
+    /// Work happens on other threads, so give it real time. The limit is there to end a hang, not to measure anything:
+    /// Windows's runner draws without a graphics card and takes many times as long as the others.
     fn until(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
         let t = Instant::now();
         while !ok(self.ui.state()) {
-            assert!(t.elapsed() < Duration::from_secs(60), "waited too long until {what}");
+            assert!(t.elapsed() < Duration::from_secs(180), "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
             self.ui.step();
         }
@@ -784,12 +785,18 @@ fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
     assert!(d.ui.state().item().own.as_ref().unwrap().stale());
     d.until("it is sewn", |a| !a.item().own.as_ref().unwrap().stale());
     assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad));
-    for _ in 0..2 {
+    let undo = |d: &mut Desk| {
         d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         d.ui.run_steps(2);
-    }
+    };
+    undo(&mut d);
+    let (_, off) = d.ui.state().table.finishing.clone().expect("it is sewn again at once");
+    assert!(!off.load(Ordering::Relaxed));
+    undo(&mut d);
     assert_eq!(hem(&d), (a, b), "two steps back");
+    assert!(off.load(Ordering::Relaxed), "it goes on sewing what was changed since");
     d.until("it is sewn again", |a| !a.item().own.as_ref().unwrap().stale());
+    assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad), "what is called off has not failed");
 
     // It prints and exports as any other product does.
     d.ui.state_mut().want = Want { mockups: false, films: false, spec: false, ..Want::default() };
@@ -801,8 +808,9 @@ fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
     let out = t.show.clone().unwrap().join("Patterns");
     let mut made: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().path()).collect();
     made.sort();
-    let kinds: Vec<_> = made.iter().map(|p| p.extension().unwrap().to_str().unwrap()).collect();
-    assert_eq!(kinds.len(), 5, "{made:?}");
+    let mut kinds: Vec<_> = made.iter().map(|p| p.extension().unwrap().to_str().unwrap()).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["dxf", "glb", "mtl", "obj", "pdf", "svg", "svg", "usda"], "{made:?}");
 
     // Its own cutting file makes the same garment again.
     let file = made.iter().find(|p| platen::dxf::readable(p)).unwrap().clone();
@@ -857,6 +865,183 @@ fn a_garment_is_drawn_and_sewn_from_nothing() {
     d.ui.key_press(Key::Delete);
     d.ui.run_steps(2);
     assert!(d.ui.state().design().unwrap().seams.is_empty(), "the seam was chosen, and is taken out");
+}
+
+/// A boxy T-shirt on the table and on the body.
+fn tee_on_the_table(name: &str) -> Desk {
+    let mut d = Desk::new(name);
+    d.press("Add your own…");
+    d.press("Boxy T-shirt");
+    d.until("the table is laid", |a| a.view == View::Pattern && a.design().is_some());
+    d.hangs();
+    d
+}
+
+#[test]
+fn rows_of_edges_are_sewn_at_once_and_darts_and_buttons_go_on() {
+    use glam::vec2;
+    let mut d = tee_on_the_table("trims");
+    let sewn = |d: &Desk| d.ui.state().design().unwrap().seams.len();
+    let all = sewn(&d);
+
+    // Unpicked altogether, it sews itself up again as it was.
+    d.ui.state_mut().change(|d| d.seams.clear());
+    d.press("Sew up what fits together");
+    assert!(sewn(&d) >= all, "{:?}", d.ui.state().toast.as_ref().unwrap().text);
+    assert_eq!(d.ui.state().design().unwrap().checks(), []);
+
+    // Two edges in a row, held together by the command key, to one.
+    d.ui.state_mut().change(|d| d.seams.clear());
+    d.press("Sew");
+    let edge = |d: &Desk, piece: &str, e: usize| {
+        let p = d.ui.state().design().unwrap().pieces.iter().find(|p| p.name == piece).unwrap().clone();
+        let l = p.line(e);
+        d.table(piece, l[0].lerp(l[l.len() - 1], 0.3))
+    };
+    let first = edge(&d, "front", 0);
+    d.ui.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    d.click(first);
+    d.ui.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    d.ui.run_steps(2);
+    let (second, other) = (edge(&d, "front", 1), edge(&d, "back", 0));
+    d.click(second);
+    assert_eq!(sewn(&d), 0, "the other side is still to come");
+    d.click(other);
+    let seams = d.ui.state().design().unwrap().seams.clone();
+    assert_eq!(seams.len(), 2, "{seams:?}");
+    assert!(seams.iter().all(|s| s.a.piece == 1 && (s.b.piece, s.b.edge) == (2, 0)));
+    assert!((seams[0].b.to - seams[1].b.from).abs() < 1e-3, "one goes on where the other ends: {seams:?}");
+    for _ in 0..3 {
+        d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        d.ui.run_steps(2);
+    }
+
+    // A dart where the hem is pressed.
+    d.press("Edit");
+    d.ui.state_mut().table.pick = pattern::Pick::Piece(1);
+    let before = sewn(&d);
+    let hem = edge(&d, "front", 0);
+    d.click(hem);
+    assert_eq!(d.ui.state().table.pick, pattern::Pick::Edge(1, 0));
+    d.press("Darts, pleats and more cloth");
+    d.ui.run_steps(20);
+    d.press("Take in");
+    assert_eq!(sewn(&d), before + 2, "one on either half: {:?}", d.ui.state().toast.as_ref().map(|t| &t.text));
+
+    // A button through one place and sewn on at another, and then a snap.
+    d.press("Buttons");
+    let (a, b) = (d.table("front", vec2(0.0, 30.0)), d.table("front", vec2(0.0, 24.0)));
+    d.click(a);
+    d.click(b);
+    let tacks = d.ui.state().design().unwrap().tacks.clone();
+    assert_eq!((tacks.len(), d.ui.state().table.pick), (1, pattern::Pick::Tack(0)));
+    assert!((tacks[0].a.1 - vec2(0.0, 30.0)).length() < 0.5 && !tacks[0].button.unwrap().snap);
+    d.press("Snap");
+    assert!(d.ui.state().design().unwrap().tacks[0].button.unwrap().snap);
+    d.hangs();
+    let look = d.ui.state().table.look.clone().unwrap();
+    assert!(look.trouble.is_none());
+    assert!(look.mesh.panels.iter().any(|p| platen::sew::trim::is_trim(p.name)), "the snap shows");
+
+    // The tape holds on to points: the hem is as wide as the pattern says.
+    d.press("Measure");
+    let p = d.ui.state().design().unwrap().pieces[1].clone();
+    assert_eq!(p.name, "back");
+    let (x, y) = (p.points[0].at, p.points[1].at);
+    d.drag(d.table("back", x) + egui::vec2(2.0, 1.0), d.table("back", y) - egui::vec2(2.0, 1.0));
+    let r = d.ui.state().table.ruler.unwrap();
+    assert!((r[0].distance(r[1]) - p.length(0)).abs() < 1e-3, "{r:?}");
+}
+
+#[test]
+fn a_garment_walks_is_held_and_measured_on_the_body() {
+    let mut d = tee_on_the_table("walks");
+    let look = |d: &Desk| d.ui.state().table.look.clone().unwrap();
+    let girths = look(&d).girths;
+    assert!(girths[0].is_some_and(|g| (100.0..160.0).contains(&g)), "{girths:?} round");
+    let on = |d: &Desk, piece: &str, at: glam::Vec2| {
+        let a = d.ui.state();
+        let s = a.stage.as_ref().unwrap().drawn.as_ref().unwrap();
+        let size = d.ui.ctx.content_rect().size();
+        let q = a.r.locate(s, size.x / size.y, piece, at).unwrap();
+        egui::pos2(q.x * size.x, q.y * size.y)
+    };
+
+    // A tape across the chest is a little shorter than the cloth, which goes round.
+    d.press("Tape");
+    let half = glam::Vec2::X * 12.0;
+    let at = glam::vec2(0.0, 45.0);
+    d.drag(on(&d, "front", at - half), on(&d, "front", at + half));
+    let [a, b] = d.ui.state().table.tape.unwrap();
+    assert!((20.0..24.5).contains(&a.distance(b)), "{}", a.distance(b));
+
+    // An edge can be pressed on the body too.
+    d.press("Turn");
+    d.ui.state_mut().change(|d| d.seams.retain(|s| (s.a.piece, s.b.piece) != (1, 2) || s.a.edge == 0));
+    d.hangs();
+    d.press("Sew");
+    let p = d.ui.state().design().unwrap().pieces[0].clone();
+    let hem = p.line(0);
+    let low = hem[0].lerp(hem[hem.len() - 1], 0.5) + glam::Vec2::Y * 1.5;
+    d.click(on(&d, "front", low));
+    d.click(d.table("back", hem[0].lerp(hem[hem.len() - 1], 0.5)));
+    let last = *d.ui.state().design().unwrap().seams.last().unwrap();
+    assert_eq!((last.a.piece, last.a.edge, last.b.piece), (1, 0, 2), "a bag for a head");
+    d.ui.key_press(Key::Delete);
+    d.press("Edit");
+
+    // What is held stays while the rest is blown about.
+    d.ui.state_mut().table.pick = pattern::Pick::Piece(1);
+    d.ui.run_steps(2);
+    d.press("Hold it as it hangs now");
+    assert_eq!(d.ui.state().table.frozen, [1]);
+
+    // Everything in the bar under the body has room, in the smallest window too.
+    d.ui.set_size(egui::vec2(1040.0, 660.0));
+    d.ui.run_steps(5);
+    d.press("Show");
+    d.press("Stretch");
+    d.until("the colours have changed", |a| a.table.map == platen::sew::live::Map::Stretch);
+    // The bar ends 348 from the right, where the tag begins.
+    let mut bar: Vec<_> = ["Body", "Show", "Walk", "Wind", "Cut open"].map(|n| (n, d.button(n).rect())).to_vec();
+    bar.push(("the scale", d.ui.get_by_label("+20%").rect()));
+    for (name, r) in bar {
+        assert!(r.right() < 1040.0 - 348.0 && r.bottom() < 660.0, "{name} is cut off: {r:?}");
+    }
+    d.ui.set_size(egui::vec2(1360.0, 860.0));
+    d.ui.run_steps(5);
+
+    // Cut open halfway, the front is gone but for the shoulders, and the back is not. Then it all comes back.
+    let cloth = |a: &App, name: &str| {
+        let mesh = &a.table.look.as_ref().unwrap().mesh;
+        mesh.panels.iter().find(|p| p.name == name).map_or(0, |p| p.indices.len())
+    };
+    let whole = ["front", "back"].map(|n| cloth(d.ui.state(), n));
+    let bar = d.button("Cut open").rect();
+    d.click(bar.center());
+    d.until("it is cut open", |a| cloth(a, "front") * 4 < whole[0]);
+    assert!(cloth(d.ui.state(), "back") * 10 > whole[1] * 8, "the back is still there");
+    d.drag(bar.center(), bar.left_center() - egui::vec2(20.0, 0.0));
+    d.until("it is whole", |a| cloth(a, "front") == whole[0]);
+
+    d.press("Walk");
+    d.until("it moves", |a| a.table.look.as_ref().unwrap().moving);
+    d.press("3D");
+    d.until("nobody looks, so it stands still", |a| !a.table.walks);
+
+    d.press("Pattern");
+    d.ui.state_mut().table.pick = pattern::Pick::None;
+    d.ui.run_steps(2);
+    d.ui.state_mut().toast = None;
+    d.button("Export it walking").scroll_to_me();
+    d.ui.run_steps(40);
+    d.press("Export it walking");
+    assert!(d.ui.state().toast.is_some(), "it says that this takes a while");
+    d.until("it has walked", |a| a.toast.as_ref().is_some_and(|t| t.show.is_some() || t.bad));
+    let t = d.ui.state().toast.as_ref().unwrap();
+    assert!(!t.bad, "{}", t.text);
+    let made = std::fs::read_dir(t.show.as_ref().unwrap()).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(made.extension().unwrap(), "glb");
 }
 
 #[test]
@@ -999,8 +1184,7 @@ fn shot() {
                 std::thread::sleep(Duration::from_millis(8));
             }
         } else if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
-            d.ui.drag_at(egui::pos2(x, y));
-            d.ui.drop_at(egui::pos2(x, y));
+            d.click(egui::pos2(x, y));
         } else {
             d.button(what).click();
         }

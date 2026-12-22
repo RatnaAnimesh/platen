@@ -1,7 +1,7 @@
 //! Who wears it: a mannequin as a distance field, in the garment's frame (y = 0 at the top of the shoulder).
 
 use crate::mesh::{EDGE_MAX, Vertex};
-use glam::{IVec3, Vec2, Vec3, vec2, vec3};
+use glam::{IVec3, Quat, Vec2, Vec3, vec2, vec3};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,99 @@ pub enum Form {
     /// Soft contents that keep a bag from hanging like a sheet.
     Contents,
 }
+
+/// How it is held, degrees away from standing with the arms a little out. Where there are two, the left side comes first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pose {
+    /// Upper arms farther from the body, and forward.
+    pub spread: [f32; 2],
+    pub reach: [f32; 2],
+    /// Elbows bent, forward or, turned by this much, inward.
+    pub elbow: [f32; 2],
+    pub turn: [f32; 2],
+    /// Thighs forward, knees bent, and both legs outward.
+    pub step: [f32; 2],
+    pub knee: [f32; 2],
+    pub apart: f32,
+}
+
+impl Pose {
+    const REST: Self = Self {
+        spread: [0.0; 2],
+        reach: [0.0; 2],
+        elbow: [0.0; 2],
+        turn: [0.0; 2],
+        step: [0.0; 2],
+        knee: [0.0; 2],
+        apart: 0.0,
+    };
+
+    fn both(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
+        let two = |a: [f32; 2], b: [f32; 2]| [f(a[0], b[0]), f(a[1], b[1])];
+        Self {
+            spread: two(self.spread, o.spread),
+            reach: two(self.reach, o.reach),
+            elbow: two(self.elbow, o.elbow),
+            turn: two(self.turn, o.turn),
+            step: two(self.step, o.step),
+            knee: two(self.knee, o.knee),
+            apart: f(self.apart, o.apart),
+        }
+    }
+
+    /// Seconds two steps take.
+    pub const ROUND: f32 = 1.15;
+
+    /// Walking on the spot, `t` seconds in.
+    pub fn walk(t: f32) -> Self {
+        // It starts from standing, and a step takes a bit over half a second.
+        let (go, a) = ((t / 0.8).min(1.0), t * std::f32::consts::TAU / Self::ROUND);
+        let leg = |a: f32| (24.0 * a.sin(), 6.0 + 42.0 * a.cos().max(0.0).powf(1.5));
+        let ((l, lk), (r, rk)) = (leg(a), leg(a + std::f32::consts::PI));
+        let to = Self {
+            spread: [-17.0; 2],
+            reach: [-l * 0.9, -r * 0.9],
+            elbow: [18.0 - l * 0.4, 18.0 - r * 0.4],
+            step: [l, r],
+            knee: [lk, rk],
+            ..Self::REST
+        };
+        Self::REST.both(to, |a, b| a + (b - a) * go)
+    }
+}
+
+/// Ways to stand that show what a garment does. Every number can be changed.
+pub const POSES: &[(&str, Pose)] = &[
+    ("Standing", Pose::REST),
+    ("Arms out", Pose { spread: [48.0; 2], ..Pose::REST }),
+    ("Arms forward", Pose { spread: [-22.0; 2], reach: [78.0; 2], ..Pose::REST }),
+    ("Arms up", Pose { spread: [112.0; 2], ..Pose::REST }),
+    ("Hands on hips", Pose { spread: [14.0; 2], reach: [-14.0; 2], elbow: [88.0; 2], turn: [78.0; 2], ..Pose::REST }),
+    (
+        "Mid-step",
+        Pose {
+            spread: [-17.0; 2],
+            reach: [-22.0, 22.0],
+            elbow: [10.0, 28.0],
+            step: [26.0, -20.0],
+            knee: [4.0, 22.0],
+            ..Pose::REST
+        },
+    ),
+    (
+        "Sitting",
+        Pose {
+            spread: [-14.0; 2],
+            reach: [22.0; 2],
+            elbow: [48.0; 2],
+            step: [84.0; 2],
+            knee: [84.0; 2],
+            apart: 6.0,
+            ..Pose::REST
+        },
+    ),
+];
 
 /// Measurements, cm. The last is how far the bust stands out from the ribs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,6 +121,8 @@ pub struct Body {
     /// Degrees the arms are held away from the body.
     #[serde(default = "relaxed")]
     pub arms: f32,
+    #[serde(default)]
+    pub pose: Pose,
 }
 
 fn relaxed() -> f32 {
@@ -35,8 +130,16 @@ fn relaxed() -> f32 {
 }
 
 /// What the rows below come to, round the body. Everyone else is scaled from here.
-const BASE: Body =
-    Body { form: Form::Person, height: 178.0, chest: 99.0, waist: 88.0, hips: 100.0, bust: 0.0, arms: 35.5 };
+const BASE: Body = Body {
+    form: Form::Person,
+    height: 178.0,
+    chest: 99.0,
+    waist: 88.0,
+    hips: 100.0,
+    bust: 0.0,
+    arms: 35.5,
+    pose: Pose::REST,
+};
 
 impl Default for Body {
     fn default() -> Self {
@@ -150,6 +253,38 @@ impl Body {
         vec2(w, d) * self.girth(y) * self.scale()
     }
 
+    /// The same body as it stands when it is dressed.
+    pub fn rest(&self) -> Self {
+        Self { pose: Pose::REST, ..*self }
+    }
+
+    /// On the way to being another one, 0 to 1.
+    pub fn toward(&self, to: &Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            form: to.form,
+            height: mix(self.height, to.height),
+            chest: mix(self.chest, to.chest),
+            waist: mix(self.waist, to.waist),
+            hips: mix(self.hips, to.hips),
+            bust: mix(self.bust, to.bust),
+            arms: mix(self.arms, to.arms),
+            pose: self.pose.both(to.pose, mix),
+        }
+    }
+
+    /// About how long it takes to get from here to there without tearing the cloth, seconds.
+    pub fn away(&self, to: &Self) -> f32 {
+        let mut most = (self.arms - to.arms).abs();
+        let p = self.pose.both(to.pose, |a, b| (a - b).abs());
+        for v in [p.spread, p.reach, p.elbow, p.turn, p.step, p.knee].into_iter().flatten().chain([p.apart]) {
+            most = most.max(v);
+        }
+        let size = [(self.height, to.height), (self.chest, to.chest), (self.waist, to.waist), (self.hips, to.hips)];
+        let grown = size.iter().map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        (most / 85.0).max(grown / 30.0)
+    }
+
     /// The left shoulder joint, and the way the upper arm and the forearm go: a relaxed arm swings a little forward.
     pub fn arm(&self) -> (Vec3, [Vec3; 2]) {
         let (s, a) = (self.scale(), self.arms.to_radians());
@@ -179,13 +314,33 @@ impl Body {
     /// The same as a solid, with everything worked out that does not depend on the point asked about.
     pub fn figure(&self) -> Figure {
         let s = self.scale();
-        let (joint, [upper, fore]) = self.arm();
-        let joint = joint / s;
-        let elbow = joint + upper * UPPER_ARM;
-        let wrist = elbow + fore * 26.0;
         let x = self.girth(HIPS);
-        let hips = LEG.map(|p| vec3(p.x * x, p.y, p.z));
-        Figure { body: *self, s, joint, elbow, wrist, fore, legs: hips, thigh: x, thick: 0.5 + 0.5 * self.girth(CHEST) }
+        let sides = [0, 1].map(|n| {
+            let p = &self.pose;
+            let held = Body { arms: self.arms + p.spread[n], ..*self };
+            let (joint, [upper, fore]) = held.arm();
+            let (joint, swing) = (joint / s, Quat::from_rotation_x(-p.reach[n].to_radians()));
+            // The elbow is a hinge, which turns with the upper arm.
+            let hinge =
+                Quat::from_axis_angle(upper, p.turn[n].to_radians()) * upper.cross(Vec3::Z).normalize_or(Vec3::NEG_X);
+            let bend = Quat::from_axis_angle(hinge, p.elbow[n].to_radians());
+            let (upper, fore) = (swing * upper, swing * bend * fore);
+            let elbow = joint + upper * UPPER_ARM;
+            let [hip, knee, ankle] = LEG.map(|p| vec3(p.x * x, p.y, p.z));
+            let thigh = Quat::from_rotation_z(p.apart.to_radians()) * Quat::from_rotation_x(-p.step[n].to_radians());
+            let shin = thigh * Quat::from_rotation_x(p.knee[n].to_radians());
+            let new_knee = hip + thigh * (knee - hip);
+            let new_ankle = new_knee + shin * (ankle - knee);
+            let foot = [vec3(0.0, -4.2, -0.4), vec3(1.8, -5.4, 15.6)].map(|f| new_ankle + shin * f);
+            let hand = elbow + fore * 26.0;
+            Side {
+                joints: [joint, elbow, hand, hip, new_knee, new_ankle],
+                palm: [hand + fore * 3.0, hand + fore * 13.0],
+                foot,
+            }
+        });
+        let posed = self.pose != Pose::REST;
+        Figure { body: *self, s, sides, posed, thigh: x, thick: 0.5 + 0.5 * self.girth(CHEST) }
     }
 
     /// The ground it stands on.
@@ -197,13 +352,24 @@ impl Body {
 pub struct Figure {
     body: Body,
     s: f32,
-    joint: Vec3,
-    elbow: Vec3,
-    wrist: Vec3,
-    fore: Vec3,
-    legs: [Vec3; 3],
+    /// Left, and right as its mirror image.
+    sides: [Side; 2],
+    posed: bool,
     thigh: f32,
     thick: f32,
+}
+
+struct Side {
+    /// Shoulder, elbow, wrist, hip, knee and ankle.
+    joints: [Vec3; 6],
+    palm: [Vec3; 2],
+    foot: [Vec3; 2],
+}
+
+impl Side {
+    fn mirror(n: usize, p: Vec3) -> Vec3 {
+        if n == 0 { p } else { vec3(-p.x, p.y, p.z) }
+    }
 }
 
 impl Figure {
@@ -227,22 +393,61 @@ impl Figure {
             out = smooth_min(out, ellipsoid(m - at, vec3(6.6, 6.6, 6.5) * (0.7 + 0.3 * k)), 3.0);
         }
         if p.y < CROTCH + 25.0 {
-            let [hip, knee, ankle] = self.legs;
-            let leg = capsule(m, hip, knee, 9.3 * self.thigh, 5.9).min(capsule(m, knee, ankle, 5.9, 3.9));
-            let foot = capsule(m, vec3(ankle.x, -144.2, -2.0), vec3(ankle.x + 1.8, -145.4, 14.0), 3.8, 2.6);
-            out = smooth_min(out, smooth_min(leg, foot, 2.0), 4.0);
+            let leg = |n: usize| {
+                let (q, l) = (Side::mirror(n, p), &self.sides[n]);
+                let [.., hip, knee, ankle] = l.joints;
+                let leg = capsule(q, hip, knee, 9.3 * self.thigh, 5.9).min(capsule(q, knee, ankle, 5.9, 3.9));
+                smooth_min(leg, capsule(q, l.foot[0], l.foot[1], 3.8, 2.6), 2.0)
+            };
+            out = smooth_min(out, leg(0).min(leg(1)), 4.0);
         }
-        if m.x > 8.0 {
-            let (joint, elbow, wrist, fore, t) = (self.joint, self.elbow, self.wrist, self.fore, self.thick);
-            let arm = capsule(m, joint, elbow, 6.2 * t, 4.6 * t).min(capsule(m, elbow, wrist, 4.6 * t, 3.2));
-            let hand = capsule(m, wrist + fore * 3.0, wrist + fore * 13.0, 3.4, 2.4);
-            out = smooth_min(out, smooth_min(arm, hand, 1.5), 3.5);
+        for (n, l) in self.sides.iter().enumerate() {
+            let q = Side::mirror(n, p);
+            if q.x > if self.posed { -14.0 } else { 8.0 } {
+                let ([joint, elbow, wrist, ..], t) = (l.joints, self.thick);
+                let arm = capsule(q, joint, elbow, 6.2 * t, 4.6 * t).min(capsule(q, elbow, wrist, 4.6 * t, 3.2));
+                out = smooth_min(out, smooth_min(arm, capsule(q, l.palm[0], l.palm[1], 3.4, 2.4), 1.5), 3.5);
+            }
         }
         if p.y > -4.0 {
             out = out.min(capsule(p, vec3(0.0, 0.0, -1.0), vec3(0.0, 12.0, 0.5), 6.0, 5.8));
             out = smooth_min(out, ellipsoid(p - vec3(0.0, 17.2, 1.2), vec3(9.2, 12.8, 11.2)), 3.0);
         }
         out * self.s
+    }
+
+    /// Where a point on the skin goes when the body moves on to another figure.
+    pub fn carry(&self, to: &Self, p: Vec3) -> Vec3 {
+        if self.body.form == Form::Contents {
+            return p;
+        }
+        let q = p / self.s;
+        let mut best = (3.0, q); // farther from every limb than that it is on the trunk, which stays
+        for n in [0, 1] {
+            let (m, was, now) = (Side::mirror(n, q), &self.sides[n].joints, &to.sides[n].joints);
+            for (k, r) in [(0, 5.4), (1, 3.9), (3, 7.6), (4, 4.9)] {
+                let off = capsule(m, was[k], was[k + 1], r, r);
+                if off < best.0 {
+                    let way = |j: &[Vec3; 6]| (j[k + 1] - j[k]).normalize_or(Vec3::NEG_Y);
+                    let turned = Quat::from_rotation_arc(way(was), way(now)) * (m - was[k]);
+                    best = (off, Side::mirror(n, now[k] + turned));
+                }
+            }
+        }
+        best.1 * to.s
+    }
+
+    /// How far it reaches to either side, down, up, back and forward.
+    fn room(&self) -> (Vec3, Vec3) {
+        let mut lo = vec3(-34.0, FLOOR - 2.0, -24.0);
+        let mut hi = vec3(34.0, 37.0, 26.0);
+        for (n, l) in self.sides.iter().enumerate() {
+            for p in l.joints.iter().chain(&l.palm).chain(&l.foot) {
+                let p = Side::mirror(n, *p);
+                (lo, hi) = (lo.min(p - 9.0), hi.max(p + 9.0));
+            }
+        }
+        (lo * self.s, hi * self.s)
     }
 
     /// Distance to the skin and the outward direction; nothing for a point farther off than `reach`.
@@ -266,9 +471,7 @@ impl Body {
         }
         const CELL: f32 = 1.6;
         let figure = self.figure();
-        let s = self.scale();
-        let reach = (self.arm().0.x + 72.0 * s * self.arms.to_radians().sin() + 8.0).max(34.0 * s);
-        let (lo, hi) = (vec3(-reach, FLOOR * s - 2.0, -24.0 * s), vec3(reach, 37.0 * s, 26.0 * s));
+        let (lo, hi) = figure.room();
         let n = ((hi - lo) / CELL).ceil().as_ivec3() + 1;
         let at = |c: IVec3| (c.x + n.x * (c.y + n.y * c.z)) as usize;
         let place = |i: usize| {

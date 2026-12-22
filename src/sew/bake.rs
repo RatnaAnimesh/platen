@@ -8,22 +8,17 @@ use std::collections::HashMap;
 /// `thickness` is how far an open edge of each piece turns in on itself, cm. With `numbers`, one for each
 /// point of the pattern, those are kept where the distance to the nearest hem would be.
 pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32], numbers: Option<&[f32]>) -> Mesh {
-    let mut particle_normal = vec![Vec3::ZERO; c.pos.len()];
-    for t in &c.tris {
-        let p = t.map(|i| c.particle[i]);
-        let n = (c.pos[p[1]] - c.pos[p[0]]).cross(c.pos[p[2]] - c.pos[p[0]]);
-        for i in p {
-            particle_normal[i] += n;
-        }
-    }
+    // Along a crease the cloth faces two ways.
+    let (out, back) = (c.facing(true), c.facing(false));
     let mut m = Mesh::default();
     for ((piece, cut), thickness) in g.pieces.iter().zip(&c.pieces).zip(thickness) {
         let first = m.indices.len() as u32;
         let base = m.vertices.len();
         for i in cut.verts.clone() {
+            let p = c.particle[i];
             m.vertices.push(Vertex {
-                pos: c.pos[c.particle[i]],
-                normal: particle_normal[c.particle[i]].normalize_or_zero(),
+                pos: c.pos[p],
+                normal: if out[p] == Vec3::ZERO { back[p] } else { out[p] },
                 uv: c.uv[i],
                 ao: Vec2::ONE,
                 edge: numbers.map_or(c.edge[i], |n| Vec2::new(n[i], EDGE_MAX)),
@@ -31,8 +26,19 @@ pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32], numbers: Option<&[f32]>) 
         }
         let local = |i: usize| (base + i - cut.verts.start) as u32;
         let mut sides: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
-        for t in &c.tris[cut.tris.clone()] {
-            let t = t.map(local);
+        let mut other: HashMap<usize, u32> = HashMap::new();
+        for n in cut.tris.clone() {
+            let t = c.tris[n].map(|i| {
+                let p = c.particle[i];
+                if c.faces_out(n) || out[p] == Vec3::ZERO {
+                    return local(i);
+                }
+                *other.entry(i).or_insert_with(|| {
+                    let v = Vertex { normal: back[p], ..m.vertices[local(i) as usize] };
+                    m.vertices.push(v);
+                    m.vertices.len() as u32 - 1
+                })
+            });
             m.indices.extend(t);
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);

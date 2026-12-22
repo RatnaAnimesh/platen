@@ -10,7 +10,7 @@ use crate::products::{Area, CERAMIC, CLOTH, COTTON, Method, Product, Shape, Size
 use crate::project::{art_path, free_name};
 use crate::sculta::Sculta;
 use crate::sew::design::Design;
-use crate::sew::live;
+use crate::sew::{live, trim};
 use glam::{Quat, Vec2, Vec3, vec2};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -350,11 +350,10 @@ pub fn tailor(dir: &Path, name: &str, design: Design) -> Result<Own, String> {
     Ok(own)
 }
 
-/// Give a garment whose pattern was changed its new mesh: the one given, or it is sewn here, which takes some seconds.
+/// Give a garment whose pattern was changed the mesh that was sewn from it.
 // shortcut: earlier meshes stay in the products folder, as undo needs them; sweep it when folders grow.
-pub fn resew(dir: &Path, own: &Own, mesh: Option<Mesh>) -> Result<(String, Own), String> {
+pub fn resew(dir: &Path, own: &Own, mesh: Mesh) -> Result<(String, Own), String> {
     let design = own.design.clone().ok_or("It has no pattern")?;
-    let mesh = mesh.map_or_else(|| live::finish(&design, live::FINE), Ok)?;
     let (_, id) = store(dir, &own.name, &mesh)?;
     let kept = Kept { garment: Some(Arc::new(mesh)), ..Kept::default() };
     Ok((id, Own { sewn: Some(design.stamp()), kept, ..own.clone() }))
@@ -471,7 +470,10 @@ impl Own {
     /// The colour of a panel that does not come in the product's.
     pub fn tint(&self, panel: &str) -> Option<[u8; 3]> {
         let d = self.design.as_ref()?;
-        d.fabrics[d.pieces.iter().find(|p| p.name == panel)?.fabric].rgb
+        match d.pieces.iter().find(|p| p.name == panel) {
+            Some(p) => d.fabrics[p.fabric].rgb,
+            None => trim::tint(panel),
+        }
     }
 
     /// The product a pattern makes.
@@ -479,7 +481,7 @@ impl Own {
         let mut mesh = self.kept.garment.clone().expect("a garment is sewn before it is used");
         self.kept.stamp = design.stamp();
         // Where pieces lie on the table is all that can change without sewing it again.
-        let table = |name: &str| design.pieces.iter().find(|p| p.name == name).map(|p| p.at);
+        let table = |name: &str| design.pieces.iter().find(|p| p.name == trim::owner(name)).map(|p| p.at);
         if mesh.panels.iter().any(|p| table(p.name).is_some_and(|at| at != p.flat)) {
             for p in &mut Arc::make_mut(&mut mesh).panels {
                 p.flat = table(p.name).unwrap_or(p.flat);
@@ -1209,7 +1211,9 @@ pub mod tests {
         assert_eq!(p.item().product().tint("front"), None);
         history.note(&p);
 
-        let (id, new) = resew(&dir, p.item().own.as_ref().unwrap(), None).unwrap();
+        let own = p.item().own.clone().unwrap();
+        let fine = live::finish(own.design.as_ref().unwrap(), live::FINE).unwrap();
+        let (id, new) = resew(&dir, &own, fine).unwrap();
         assert!(p.item_mut().sewn(&id, &new) && !p.item().own.as_ref().unwrap().stale());
         history.amend(&p);
         history.note(&p);
