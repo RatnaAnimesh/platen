@@ -4,11 +4,13 @@
 //! offset and count is checked before it is used.
 
 use crate::mesh::{EDGE_MAX, Material, Mesh, Panel, Vertex};
+use crate::sew::live::Walk;
 use crate::shade;
 use glam::{DMat3, DVec3, Mat4, Quat, Vec2, Vec3};
 use serde::Deserialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::fmt::Write;
 use std::path::Path;
 
 /// Solids are kept this long on their longest side, about as long as a garment, so that light is
@@ -638,7 +640,8 @@ fn packed(json: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
 }
 
 /// A product as a .glb file, in metres, every panel an object of its own. Its UVs are centimetres on the pattern.
-pub fn glb(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3]) -> Vec<u8> {
+/// With a walk it moves: every step is a shape that all corners go to, one after the other.
+pub fn glb(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3], walk: Option<&Walk>) -> Vec<u8> {
     let mut bin: Vec<u8> = m.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
     let mut views = vec![serde_json::json!({ "buffer": 0, "byteLength": bin.len() })];
     let mut add = |values: Vec<f32>| {
@@ -649,11 +652,36 @@ pub fn glb(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3]) -> Vec<u8> {
     add(m.vertices.iter().flat_map(|v| (v.pos / 100.0).to_array()).collect());
     add(m.vertices.iter().flat_map(|v| v.normal.normalize_or(Vec3::Y).to_array()).collect());
     add(m.vertices.iter().flat_map(|v| [v.uv.x, -v.uv.y]).collect());
-    let (lo, hi) = m.bounds();
+    let steps = walk.map_or(&[][..], |w| &w.steps);
+    for s in steps {
+        let old = || s.iter().zip(&m.vertices);
+        add(old().flat_map(|(to, v)| ((to.0 - v.pos) / 100.0).to_array()).collect());
+        add(old()
+            .flat_map(|(to, v)| (to.1.normalize_or(Vec3::Y) - v.normal.normalize_or(Vec3::Y)).to_array())
+            .collect());
+    }
+    // At the start nothing has been left behind, and at every step after that only that step counts.
+    if let Some(w) = walk {
+        let n = w.steps.len();
+        add((0..=n).map(|i| i as f32 * w.every).collect());
+        add((0..=n).flat_map(|i| (0..n).map(move |k| if i == k + 1 { 1.0 } else { 0.0 })).collect());
+    }
     let all = |view: usize, kind: &str| serde_json::json!({ "bufferView": view, "componentType": 5126, "count": m.vertices.len(), "type": kind });
-    let mut accessors = vec![all(1, "VEC3"), all(2, "VEC3"), all(3, "VEC2")];
-    accessors[0]["min"] = (lo / 100.0).to_array().to_vec().into();
-    accessors[0]["max"] = (hi / 100.0).to_array().to_vec().into();
+    let ends = |mut a: serde_json::Value, (lo, hi): (Vec3, Vec3)| {
+        (a["min"], a["max"]) = (lo.to_array().to_vec().into(), hi.to_array().to_vec().into());
+        a
+    };
+    let (lo, hi) = m.bounds();
+    let mut accessors = vec![ends(all(1, "VEC3"), (lo / 100.0, hi / 100.0)), all(2, "VEC3"), all(3, "VEC2")];
+    let mut targets = vec![];
+    for (i, s) in steps.iter().enumerate() {
+        let off = s.iter().zip(&m.vertices).map(|(to, v)| (to.0 - v.pos) / 100.0);
+        let far = off.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)));
+        targets.push(serde_json::json!({ "POSITION": accessors.len(), "NORMAL": accessors.len() + 1 }));
+        accessors.push(ends(all(4 + i * 2, "VEC3"), far));
+        accessors.push(all(5 + i * 2, "VEC3"));
+    }
+    let panels = accessors.len();
     let (mut meshes, mut nodes, mut materials) = (vec![], vec![], vec![]);
     for (n, p) in m.panels.iter().enumerate() {
         accessors.push(serde_json::json!({
@@ -666,18 +694,118 @@ pub fn glb(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3]) -> Vec<u8> {
             "pbrMetallicRoughness": { "baseColorFactor": [r, g, b, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9 },
         }));
         let attributes = serde_json::json!({ "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 });
-        let primitive = serde_json::json!({ "attributes": attributes, "indices": 3 + n, "material": n });
-        meshes.push(serde_json::json!({ "name": p.name, "primitives": [primitive] }));
+        let primitive = serde_json::json!({ "attributes": attributes, "indices": panels + n, "material": n });
+        let mut mesh = serde_json::json!({ "name": p.name, "primitives": [primitive] });
+        if walk.is_some() {
+            mesh["primitives"][0]["targets"] = targets.clone().into();
+            mesh["weights"] = vec![0.0; targets.len()].into();
+        }
+        meshes.push(mesh);
         nodes.push(serde_json::json!({ "name": p.name, "mesh": n }));
     }
-    let json = serde_json::json!({
+    let mut animations = vec![];
+    if let Some(w) = walk {
+        let (n, times) = (w.steps.len(), accessors.len());
+        accessors.push(serde_json::json!({
+            "bufferView": 4 + n * 2, "componentType": 5126, "count": n + 1, "type": "SCALAR",
+            "min": [0.0], "max": [n as f32 * w.every],
+        }));
+        accessors.push(serde_json::json!({
+            "bufferView": 5 + n * 2, "componentType": 5126, "count": (n + 1) * n, "type": "SCALAR",
+        }));
+        let go = |i: usize| serde_json::json!({ "sampler": 0, "target": { "node": i, "path": "weights" } });
+        animations.push(serde_json::json!({
+            "name": "walk",
+            "samplers": [{ "input": times, "output": times + 1, "interpolation": "LINEAR" }],
+            "channels": (0..nodes.len()).map(go).collect::<Vec<_>>(),
+        }));
+    }
+    let mut json = serde_json::json!({
         "asset": { "version": "2.0", "generator": "Platen" },
         "scene": 0,
         "scenes": [{ "nodes": (0..nodes.len()).collect::<Vec<_>>() }],
         "nodes": nodes, "meshes": meshes, "materials": materials, "accessors": accessors, "bufferViews": views,
         "buffers": [{ "byteLength": bin.len() }],
     });
+    if !animations.is_empty() {
+        json["animations"] = animations.into();
+    }
     packed(&json, &bin)
+}
+
+/// A name that every program reading these files takes: letters, digits and underscores.
+fn plain(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    if s.starts_with(|c: char| c.is_ascii_digit()) { format!("_{s}") } else { s }
+}
+
+/// A product as an .obj file in centimetres, and the .mtl file beside it, called `mtl`, that holds its colours.
+pub fn obj(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3], mtl: &str) -> (String, String) {
+    let (mut out, mut dyes) = (format!("# Platen, centimetres\nmtllib {mtl}\n"), String::new());
+    for v in &m.vertices {
+        let (p, n) = (v.pos, v.normal.normalize_or(Vec3::Y));
+        _ = writeln!(out, "v {:.4} {:.4} {:.4}\nvt {:.4} {:.4}", p.x, p.y, p.z, v.uv.x, v.uv.y);
+        _ = writeln!(out, "vn {:.4} {:.4} {:.4}", n.x, n.y, n.z);
+    }
+    for (i, p) in m.panels.iter().enumerate() {
+        let name = format!("{}_{i}", plain(p.name)); // two that differ only by an accent stay two
+        let [r, g, b] = color(p).map(|c| f32::from(c) / 255.0);
+        _ = writeln!(dyes, "newmtl {name}\nKd {r:.4} {g:.4} {b:.4}\nNs 10\nillum 1\n");
+        _ = writeln!(out, "o {name}\nusemtl {name}");
+        for t in m.indices[p.indices.start as usize..p.indices.end as usize].chunks_exact(3) {
+            let [a, b, c] = [t[0] + 1, t[1] + 1, t[2] + 1];
+            _ = writeln!(out, "f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}");
+        }
+    }
+    (out, dyes)
+}
+
+/// A product as a .usda file, in centimetres, every panel a mesh of its own with its colour.
+pub fn usd(m: &Mesh, color: impl Fn(&Panel) -> [u8; 3], name: &str) -> String {
+    let list = |it: &mut dyn Iterator<Item = String>| it.collect::<Vec<_>>().join(", ");
+    let triple = |v: Vec3| format!("({:.4}, {:.4}, {:.4})", v.x, v.y, v.z);
+    let root = format!("p_{}", plain(name));
+    let mut out = format!(
+        "#usda 1.0\n(\n    defaultPrim = \"{root}\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n\
+         def Xform \"{root}\"\n{{\n"
+    );
+    for (i, p) in m.panels.iter().enumerate() {
+        // Every mesh has points of its own here.
+        let on = &m.indices[p.indices.start as usize..p.indices.end as usize];
+        let mut number = HashMap::new();
+        let mut used = vec![];
+        let mut at = Vec::with_capacity(on.len());
+        for i in on {
+            at.push(*number.entry(*i).or_insert_with(|| {
+                used.push(m.vertices[*i as usize]);
+                used.len() - 1
+            }));
+        }
+        let of = format!("{}_{i}", plain(p.name));
+        let [r, g, b] = color(p).map(|v| crate::art::LINEAR[v as usize]);
+        _ = write!(
+            out,
+            "    def Mesh \"{of}\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {{\n\
+             \x20       uniform bool doubleSided = 1\n        uniform token subdivisionScheme = \"none\"\n\
+             \x20       int[] faceVertexCounts = [{}]\n        int[] faceVertexIndices = [{}]\n\
+             \x20       point3f[] points = [{}]\n\
+             \x20       normal3f[] normals = [{}] (\n            interpolation = \"vertex\"\n        )\n\
+             \x20       texCoord2f[] primvars:st = [{}] (\n            interpolation = \"vertex\"\n        )\n\
+             \x20       rel material:binding = </{root}/{of}_cloth>\n    }}\n\n\
+             \x20   def Material \"{of}_cloth\"\n    {{\n\
+             \x20       token outputs:surface.connect = </{root}/{of}_cloth/look.outputs:surface>\n\n\
+             \x20       def Shader \"look\"\n        {{\n\
+             \x20           uniform token info:id = \"UsdPreviewSurface\"\n\
+             \x20           color3f inputs:diffuseColor = ({r:.4}, {g:.4}, {b:.4})\n\
+             \x20           float inputs:roughness = 0.9\n            token outputs:surface\n        }}\n    }}\n\n",
+            list(&mut on.chunks_exact(3).map(|_| "3".into())),
+            list(&mut at.iter().map(usize::to_string)),
+            list(&mut used.iter().map(|v| triple(v.pos))),
+            list(&mut used.iter().map(|v| triple(v.normal.normalize_or(Vec3::Y)))),
+            list(&mut used.iter().map(|v| format!("({:.4}, {:.4})", v.uv.x, v.uv.y))),
+        );
+    }
+    out + "}\n"
 }
 
 /// Models to try things on, made here so that no file of anybody else's is needed.
@@ -768,6 +896,49 @@ pub mod tests {
                 assert!(v.normal.abs().max_element() > 0.999, "its edges are sharp");
             }
         }
+    }
+
+    #[test]
+    fn what_goes_out_says_the_same_in_every_format() {
+        let raw = parse(&glb(&bottle(), Mat4::IDENTITY), Path::new("")).unwrap();
+        let (m, _) = solid(raw).unwrap();
+        let (corners, faces) = (m.vertices.len(), m.indices.len() / 3);
+        let up = |by: f32| m.vertices.iter().map(|v| (v.pos + Vec3::Y * by, v.normal)).collect();
+        let walk = Walk { mesh: m.clone(), steps: vec![up(10.0), up(-10.0), up(0.0)], every: 0.5 };
+
+        let file = super::glb(&m, |_| [255, 0, 0], Some(&walk));
+        assert_eq!(parse(&file, Path::new("")).unwrap().tris.len(), faces);
+        let json: serde_json::Value =
+            serde_json::from_slice(&file[20..20 + u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize])
+                .unwrap();
+        let bin = &file[file.len() - json["buffers"][0]["byteLength"].as_u64().unwrap() as usize..];
+        let read = |n: &serde_json::Value| -> Vec<f32> {
+            let a = &json["accessors"][n.as_u64().unwrap() as usize];
+            let v = &json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+            let (at, long) =
+                (v["byteOffset"].as_u64().unwrap_or(0) as usize, v["byteLength"].as_u64().unwrap() as usize);
+            bin[at..at + long].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect()
+        };
+        let targets = json["meshes"][0]["primitives"][0]["targets"].as_array().unwrap();
+        for (t, by) in targets.iter().zip([0.1, -0.1, 0.0]) {
+            assert!(read(&t["POSITION"]).chunks_exact(3).all(|p| (p[1] - by).abs() < 1e-5 && p[0] == 0.0));
+        }
+        let go = &json["animations"][0]["samplers"][0];
+        assert_eq!(read(&go["input"]), [0.0, 0.5, 1.0, 1.5]);
+        assert_eq!(read(&go["output"]), [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+
+        let (obj, mtl) = obj(&m, |_| [255, 0, 0], "a.mtl");
+        let count = |start: &str| obj.lines().filter(|l| l.starts_with(start)).count();
+        assert_eq!((count("v "), count("vt "), count("vn "), count("f ")), (corners, corners, corners, faces));
+        assert!(obj.contains("mtllib a.mtl") && mtl.contains("Kd 1.0000 0.0000 0.0000"));
+
+        let usd = usd(&m, |_| [255, 0, 0], "Kundin’s 2nd T-shirt");
+        assert!(usd.starts_with("#usda 1.0\n") && usd.is_ascii());
+        assert_eq!(usd.matches('{').count(), usd.matches('}').count());
+        let list = |of: &str| usd.split(&format!("{of} = [")).nth(1).unwrap().split(']').next().unwrap();
+        assert_eq!(list("faceVertexCounts").split(", ").count(), faces);
+        assert_eq!(list("faceVertexIndices").split(", ").count(), faces * 3);
+        assert_eq!(list("point3f[] points").matches('(').count(), corners);
     }
 
     #[test]
