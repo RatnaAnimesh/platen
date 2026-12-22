@@ -365,12 +365,7 @@ impl Design {
         if count == 0 {
             return Err("The line starts and ends in the same place".into());
         }
-        // What of the line is not on the outline, from the first end to the second.
-        let mids: Vec<Point> = q
-            .iter()
-            .filter(|q| ends.iter().all(|e| e.distance(q.at) > 0.4))
-            .map(|q| Point::new(q.at).with(q.before, q.after))
-            .collect();
+        let mids: Vec<Point> = q[1..q.len() - 1].iter().map(|q| Point::new(q.at).with(q.before, q.after)).collect();
         let (first, last) = (q[0].after, q[q.len() - 1].before);
         let plain = |q: Point| q.like(&Point { raw: true, ..Point::new(Vec2::ZERO) });
         let ring = |from: usize, k: usize| all.points[(from + k) % n];
@@ -738,6 +733,9 @@ impl Design {
         let (takes, folds) = kind.plan();
         let mut at: Vec<Vec2> =
             (0..count).filter_map(|k| slice(&line, 0.0, (k as f32 + 0.5) / count as f32).last().copied()).collect();
+        if p.length(edge) < count as f32 * depth * takes / 2.0 {
+            return Err("There is no room for that many pleats this deep".into());
+        }
         let even = p.even;
         if even {
             // Its other half gets the other half of them. The outermost go first, as they move nothing else.
@@ -761,17 +759,27 @@ impl Design {
                     let points = vec![Point { fold: *fold, ..Point::new(a + by) }, Point::new(b + by)];
                     p.lines.push(Line { points, closed: false, hole: false });
                 }
-                // The new stretch of the edge is sewn down in folds.
-                let mid = a + way * (depth * takes / 2.0);
-                let (e, _) = p.border(mid);
-                let whole = Run::whole(id, e);
-                let part = |from: f32, to: f32| Run { from, to, ..whole };
-                let laid: &[[f32; 4]] = if takes < 3.0 {
-                    &[[0.0, 0.5, 1.0, 0.5]]
-                } else {
-                    &[[0.0, 0.25, 0.5, 0.25], [0.5, 0.75, 1.0, 0.75]]
+                // The new stretch of the edge is sewn down in folds, on each other and on the cloth beside them.
+                let (e, _) = p.border(a + way * (depth * takes / 2.0));
+                let (n, line) = (p.points.len(), p.line(e));
+                let ahead = (line[line.len() - 1] - line[0]).dot(way) > 0.0;
+                let from_a = |s: f32| if ahead { s } else { 1.0 - s };
+                let part = |from: f32, to: f32| Run { from: from_a(from), to: from_a(to), ..Run::whole(id, e) };
+                // A run as long as the pleat is deep on the edge before it, or after, toward the fold.
+                let beside = |before: bool| {
+                    let e = if before == ahead { (e + n - 1) % n } else { (e + 1) % n };
+                    let k = depth / p.length(e);
+                    let (far, near) = if before == ahead { (1.0 - k, 1.0) } else { (k, 0.0) };
+                    (k < 1.0).then_some(Run { from: far, to: near, ..Run::whole(id, e) })
                 };
-                d.seams.extend(laid.iter().map(|[a, b, c, e]| Seam::new(part(*a, *b), part(*c, *e))));
+                let mut laid = if takes < 3.0 {
+                    vec![Seam::new(part(0.0, 0.5), part(1.0, 0.5))]
+                } else {
+                    vec![Seam::new(part(0.0, 0.25), part(0.5, 0.25)), Seam::new(part(0.5, 0.75), part(1.0, 0.75))]
+                };
+                laid.extend(beside(true).map(|r| Seam::new(part(1.0 / takes, 0.0), r)));
+                laid.extend(beside(false).filter(|_| takes > 3.0).map(|r| Seam::new(part(0.75, 1.0), r)));
+                d.seams.extend(laid);
             })?;
         }
         Ok(())
@@ -779,9 +787,9 @@ impl Design {
 
     // --- More cloth on top of it ---------------------------------------------------------------
 
-    /// The same piece again underneath, sewn on all round.
+    /// The same piece again underneath, sewn on all round and along the lines on it.
     pub fn line_with(&mut self, id: u32) -> Option<u32> {
-        let n = self.piece(id)?.points.len();
+        let n = self.piece(id)?.edges();
         let new = self.copy(id, false)?;
         let name = format!("{} lining", self.piece(id)?.name);
         let name = self.free_name(&name, new);
@@ -794,25 +802,30 @@ impl Design {
         Some(new)
     }
 
-    /// A patch in the shape of a closed line, sewn on along it except at the top.
-    pub fn patch(&mut self, id: u32, l: usize) -> Done<u32> {
+    /// A patch in the shape of a closed line, sewn on along it except at one edge: that one, or else the highest.
+    pub fn patch(&mut self, id: u32, l: usize, open: Option<usize>) -> Done<u32> {
         let p = self.known(id)?.clone();
         let line = p.lines.get(l).filter(|l| l.closed && l.points.len() > 2).ok_or("A patch needs a closed line")?;
         let new = self.free_id();
-        let mid = line.points.iter().map(|q| q.at).sum::<Vec2>() / line.points.len() as f32;
+        let (lo, hi) = Piece { points: line.points.clone(), ..p.clone() }.bounds();
+        let mid = (lo + hi) / 2.0;
         let points: Vec<Point> = line.points.iter().map(|q| Point::new(q.at - mid).with(q.before, q.after)).collect();
         let n = points.len();
         let mut q = Piece::new(new, &self.free_name("patch", new), points.clone());
         let back = q.points[0].at != points[0].at;
-        (q.fabric, q.spot, q.grain, q.even) = (p.fabric, p.spot, p.grain, q.symmetric());
-        let (lo, _) = p.bounds();
-        q.at = p.at + vec2(mid.x, lo.y - p.margin * 2.0 - (q.bounds().1.y - q.bounds().0.y) / 2.0 - 4.0);
+        (q.fabric, q.spot, q.grain, q.even, q.out) = (p.fabric, p.spot, p.grain, q.symmetric(), p.out + 1.6);
+        // It hangs where the line does.
+        let (a, b) = p.bounds();
+        let across = mid.x - (a.x + b.x) / 2.0;
+        let behind = matches!(p.spot, Spot::Back | Spot::SkirtBack | Spot::HandleBack);
+        q.slide = p.slide + vec2(if behind { -across } else { across }, hi.y - b.y);
+        q.at = p.at + vec2(mid.x, a.y - p.margin * 2.0 - (hi.y - lo.y) / 2.0 - 4.0);
         let first = p.points.len() + p.lines[..l].iter().map(Line::edges).sum::<usize>();
-        let high = |e: usize| slice(&q.line(e), 0.0, 0.5).last().map_or(f32::MIN, |v| v.y);
-        let top = (0..n).max_by(|a, b| high(*a).total_cmp(&high(*b))).unwrap_or(0);
-        for e in (0..n).filter(|e| *e != top) {
-            let on = if back { (2 * n - 2 - e) % n } else { e };
-            let onto = Run::whole(id, first + on);
+        let on = |e: usize| if back { (2 * n - 2 - e) % n } else { e };
+        let high = |e: &usize| slice(&q.line(*e), 0.0, 0.5).last().map_or(f32::MIN, |v| v.y);
+        let open = open.or_else(|| (0..n).max_by(|a, b| high(a).total_cmp(&high(b))).map(on));
+        for e in (0..n).filter(|e| Some(on(*e)) != open) {
+            let onto = Run::whole(id, first + on(e));
             self.seams.push(Seam::new(Run::whole(new, e), if back { onto.turned() } else { onto }));
         }
         self.pieces.push(q);
@@ -1173,13 +1186,14 @@ mod tests {
 
     #[test]
     fn pleats_make_a_piece_wider_and_its_edge_as_long_as_before() {
-        for (kind, takes, seams) in [(Pleat::Knife, 2.0, 1), (Pleat::Box, 4.0, 2)] {
+        for (kind, takes, seams) in [(Pleat::Knife, 2.0, 2), (Pleat::Box, 4.0, 4)] {
             let mut d = square();
             d.pleat(1, 2, 3, 1.0, kind).unwrap();
             sound(&d);
             let (lo, hi) = d.pieces[0].bounds();
             assert!((hi.x - lo.x - 20.0 - 3.0 * takes).abs() < 0.1, "{kind:?}: {}", hi.x - lo.x);
             assert_eq!(d.seams.len(), 3 * seams);
+            assert!(square().pleat(1, 2, 9, 3.0, kind).is_err());
             for s in &d.seams {
                 assert!((d.run_length(&s.a) - d.run_length(&s.b)).abs() < 0.02, "{kind:?}: {s:?}");
             }
@@ -1240,15 +1254,16 @@ mod tests {
     fn linings_and_patches_are_sewn_on() {
         let mut d = square();
         d.trace_inside(1, 5.0);
-        let patch = d.patch(1, 0).unwrap();
+        let patch = d.patch(1, 0, None).unwrap();
         sound(&d);
         assert_eq!(d.seams.len(), 3);
         for s in &d.seams {
             assert!((d.run_length(&s.a) - d.run_length(&s.b)).abs() < 0.01);
         }
         assert!((area(&d.piece(patch).unwrap().outline()) - 100.0).abs() < 0.1);
+        // Round the outline, and along the line where it is quilted.
         d.line_with(1).unwrap();
-        assert_eq!(d.seams.len(), 7);
+        assert_eq!(d.seams.len(), 11);
         sound(&d);
     }
 

@@ -10,7 +10,7 @@ use crate::products::{Area, CERAMIC, CLOTH, COTTON, Method, Product, Shape, Size
 use crate::project::{art_path, free_name};
 use crate::sculta::Sculta;
 use crate::sew::design::Design;
-use crate::sew::live;
+use crate::sew::{live, trim};
 use glam::{Quat, Vec2, Vec3, vec2};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -471,7 +471,10 @@ impl Own {
     /// The colour of a panel that does not come in the product's.
     pub fn tint(&self, panel: &str) -> Option<[u8; 3]> {
         let d = self.design.as_ref()?;
-        d.fabrics[d.pieces.iter().find(|p| p.name == panel)?.fabric].rgb
+        match d.pieces.iter().find(|p| p.name == panel) {
+            Some(p) => d.fabrics[p.fabric].rgb,
+            None => trim::tint(panel),
+        }
     }
 
     /// The product a pattern makes.
@@ -479,7 +482,7 @@ impl Own {
         let mut mesh = self.kept.garment.clone().expect("a garment is sewn before it is used");
         self.kept.stamp = design.stamp();
         // Where pieces lie on the table is all that can change without sewing it again.
-        let table = |name: &str| design.pieces.iter().find(|p| p.name == name).map(|p| p.at);
+        let table = |name: &str| design.pieces.iter().find(|p| p.name == trim::owner(name)).map(|p| p.at);
         if mesh.panels.iter().any(|p| table(p.name).is_some_and(|at| at != p.flat)) {
             for p in &mut Arc::make_mut(&mut mesh).panels {
                 p.flat = table(p.name).unwrap_or(p.flat);

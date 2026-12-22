@@ -54,10 +54,13 @@ impl Pose {
         }
     }
 
+    /// Seconds two steps take.
+    pub const ROUND: f32 = 1.15;
+
     /// Walking on the spot, `t` seconds in.
     pub fn walk(t: f32) -> Self {
         // It starts from standing, and a step takes a bit over half a second.
-        let (go, a) = ((t / 0.8).min(1.0), t * std::f32::consts::TAU / 1.15);
+        let (go, a) = ((t / 0.8).min(1.0), t * std::f32::consts::TAU / Self::ROUND);
         let leg = |a: f32| (24.0 * a.sin(), 6.0 + 42.0 * a.cos().max(0.0).powf(1.5));
         let ((l, lk), (r, rk)) = (leg(a), leg(a + std::f32::consts::PI));
         let to = Self {
@@ -319,7 +322,7 @@ impl Body {
             let (joint, swing) = (joint / s, Quat::from_rotation_x(-p.reach[n].to_radians()));
             // The elbow is a hinge, which turns with the upper arm.
             let hinge =
-                Quat::from_axis_angle(upper, -p.turn[n].to_radians()) * upper.cross(Vec3::Z).normalize_or(Vec3::NEG_X);
+                Quat::from_axis_angle(upper, p.turn[n].to_radians()) * upper.cross(Vec3::Z).normalize_or(Vec3::NEG_X);
             let bend = Quat::from_axis_angle(hinge, p.elbow[n].to_radians());
             let (upper, fore) = (swing * upper, swing * bend * fore);
             let elbow = joint + upper * UPPER_ARM;

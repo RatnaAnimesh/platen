@@ -112,7 +112,10 @@ fn around(product: &'static Product, panel: &'static str) -> &'static [Vec<(Vec2
     known.entry((product.id, panel)).or_insert_with(|| {
         let mesh = product.mesh();
         let near = mesh.panel(panel).expect("every piece is in the garment");
-        mesh.panels.iter().map(|p| touching(&mesh, near, &edge(&mesh, p))).collect::<Vec<_>>().leak()
+        // Thread and buttons are not printed on.
+        let cloth = |p: &Panel| !crate::sew::trim::is_trim(p.name);
+        let sewn = |p: &Panel| if cloth(p) { touching(&mesh, near, &edge(&mesh, p)) } else { vec![] };
+        mesh.panels.iter().map(sewn).collect::<Vec<_>>().leak()
     })
 }
 

@@ -202,7 +202,9 @@ impl Put {
             }
             Waist => {
                 let y = y + WAIST * tall;
-                let (turn, r) = round(0.0);
+                // A band that is open somewhere goes round the body as far as it reaches.
+                let trunk = body.trunk(y.max(CROTCH * tall));
+                let (turn, r) = round(if self.tube.is_some() { 0.0 } else { (trunk.x + trunk.y) / 2.0 });
                 let least = body.trunk(y.max(CROTCH * tall)) + 1.0;
                 let at = vec2(r * 1.25, r * 0.8).max(least + out);
                 vec3(turn.sin() * at.x, y, turn.cos() * at.y)

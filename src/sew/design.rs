@@ -1559,7 +1559,8 @@ mod tests {
             }
             let want = match *name {
                 "Joggers" | "Shorts" => 3,
-                "Hoodie" => 6, // the face, the waist, two cuffs and the two sides of the pocket
+                "Skirt" | "Pleated skirt" => 2,
+                "Hoodie" | "Zip hoodie" => 6, // the face, the waist, two cuffs and the two sides of the pocket
                 "Tote bag" => 3,
                 _ => 4,
             };

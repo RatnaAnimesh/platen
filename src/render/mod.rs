@@ -3,6 +3,7 @@
 use crate::mesh::{Material, Mesh, Vertex};
 use crate::products::{Method, Product};
 use crate::sew::live::{Look, SKIN};
+use crate::sew::trim::owner;
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view::look_to_mat4};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
@@ -769,7 +770,7 @@ impl Renderer {
             return mesh.panels.iter().find_map(|panel| {
                 let uv = p / scale - panel.flat;
                 (uv.cmpge(panel.uv_min).all() && uv.cmple(panel.uv_max).all()).then(|| Hit {
-                    panel: panel.name,
+                    panel: owner(panel.name),
                     at: uv * scale,
                     inside: false,
                     pos: mesh.at(panel, uv).unwrap_or_default().0,
@@ -779,7 +780,7 @@ impl Renderer {
         let s = vec3(scale.x, scale.y, scale.x);
         let (i, uv, t) = mesh.raycast(o / s, d / s)?;
         let inside = mesh.at(&mesh.panels[i], uv).is_some_and(|(_, n)| n.dot(d) > 0.0);
-        Some(Hit { panel: mesh.panels[i].name, at: uv * scale, inside, pos: (o + d * t) / s })
+        Some(Hit { panel: owner(mesh.panels[i].name), at: uv * scale, inside, pos: (o + d * t) / s })
     }
 
     /// How far back the camera stands at zoom 1, cm. Equalise it to show sizes at one scale.
