@@ -23,8 +23,6 @@ const WIDE: f32 = 192.0;
 const MIDDLE: f32 = -52.0;
 /// The camera is this far from the middle of the body, cm.
 const FAR: f32 = 250.0;
-/// Without it most trousers slide off.
-const GRIP: f32 = 1.0;
 
 /// Seen from the front, the back and the wearer's left, each point as far away as it is. No perspective.
 fn look(c: &Cloth) -> Vec<f32> {
@@ -80,7 +78,6 @@ fn sewn(order: &[f32], spacing: f32, bodies: &Wardrobe) -> Option<(f32, Vec<f32>
     let mut c = Cloth::sew(&mut d.cut(), spacing).ok()?;
     d.hold(&mut c);
     c.still_body = Some(still(bodies, &d.body.rest()));
-    c.grip = GRIP;
     // Shorter than the app takes: it only has to hang, not to come to rest.
     let body = d.body.rest();
     for (how, seconds) in [(Fall::GATHER, 0.6), (Fall::DROP, 1.2), (Fall::SETTLE, 0.4)] {
@@ -99,7 +96,7 @@ fn make(name: &str, order: &[f32]) -> Result<(), String> {
     let body = Arc::new(Still::new(&d.body.rest().figure()));
     for c in [&mut coarse, &mut c] {
         d.hold(c);
-        (c.still_body, c.grip) = (Some(body.clone()), GRIP);
+        c.still_body = Some(body.clone());
     }
     coarse.drape(&d.body);
     c.follow(&coarse, Some);

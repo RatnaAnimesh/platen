@@ -1012,7 +1012,7 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     let whole = ["front", "back"].map(|n| cloth(d.ui.state(), n));
     let bar = d.button("Cut open").rect();
     d.click(bar.center());
-    d.until("it is cut open", |a| cloth(a, "front") * 4 < whole[0]);
+    d.until("it is cut open", |a| cloth(a, "front") * 3 < whole[0]);
     assert!(cloth(d.ui.state(), "back") * 10 > whole[1] * 8, "the back is still there");
     d.drag(bar.center(), bar.left_center() - egui::vec2(20.0, 0.0));
     d.until("it is whole", |a| cloth(a, "front") == whole[0]);

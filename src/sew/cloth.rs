@@ -297,8 +297,6 @@ pub struct Cloth {
     pub held: HashMap<usize, Vec3>,
     /// The body, measured beforehand. Only for one that keeps still, and quicker.
     pub still_body: Option<Arc<Still>>,
-    /// How much of what presses cloth on the body keeps it from sliding, besides the little that always does.
-    pub grip: f32,
     close: Vec<(usize, usize)>,
     steps: usize,
     spacing: f32,
@@ -687,7 +685,6 @@ impl Cloth {
             still,
             held: HashMap::new(),
             still_body: None,
-            grip: 0.0,
             close: vec![],
             steps: 0,
             spacing,
@@ -952,7 +949,7 @@ impl Cloth {
             // What something else is worn over is held close while that is put on, however wide it is.
             let tucked = !how.touches && body.form == Form::Person;
             let (lift, layer, top) = (&self.lift, &self.layer, self.layer.iter().max().copied().unwrap_or(0));
-            let (measured, grip) = (self.still_body.as_ref().filter(|_| !moves), self.grip);
+            let measured = self.still_body.as_ref().filter(|_| !moves);
             let all = self.pos.par_iter_mut().zip(self.press.par_iter_mut()).enumerate().with_min_len(256);
             all.for_each(|(i, (p, press))| {
                 *press *= 1.0 - dt * 8.0;
@@ -975,8 +972,8 @@ impl Cloth {
                     // Friction: give back part of the sideways slip.
                     let slip = *p - next.as_ref().map_or(prev[i], |now| was.carry(now, prev[i]));
                     let side = slip - normal * slip.dot(normal);
-                    // The harder it is pressed on, the better it holds.
-                    *p -= side * (grip * depth / side.length().max(1e-6)).clamp(0.35, 1.0);
+                    // The harder it is pressed on, the better it holds, or a tight waistband would slide off.
+                    *p -= side * (depth / side.length().max(1e-6)).clamp(0.35, 1.0);
                 }
             });
             let top = 400.0; // cm/s, so a badly placed piece cannot explode
