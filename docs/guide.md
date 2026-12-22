@@ -44,7 +44,7 @@ On the product:
 | Zoom | Scroll or pinch |
 | Straighten up again | Double-click |
 | Undo, redo | Cmd Z, Shift Cmd Z (Ctrl on Windows and Linux) |
-| Switch view | Cmd 1 to Cmd 5 |
+| Switch view | Cmd 1 to Cmd 6 |
 | Open a project, export | Cmd O, Cmd E |
 
 ### Covering the whole garment
@@ -63,6 +63,25 @@ Caps cannot be printed this way. Mugs, posters and stickers print to the edge al
 The tag on the right has exact numbers for all of it. Width and height are those of the ink, without empty margins in
 the file. “Below the collar” is measured from the collar seam, the way print shops do it. Press the project’s name
 to change between centimetres and inches.
+
+## Have one designed for you
+
+Press **Design one for me…** in the tag, or the **Designer** tab. It works on T-shirts, long sleeves, sweatshirts and hoodies.
+Platen draws six at a time, on the garment you have in front of you. Each is one quiet picture in one ink on muted cloth,
+sometimes with a small sewn-on patch or two.
+
+On the right you say what you would like, or leave it open:
+
+- **About**: hills, a mountain, the sea, a map, wind, reeds, the moon, a branch, peonies, koi, a moth, a snake or cranes.
+- **Cloth**: dark, faded or pale.
+- **Patches**: with or without.
+
+Point at one to see its other side. **Show me others** draws six more. Press the one you like and it goes on your garment,
+in place of the artwork and colour that were there; Undo brings those back. From then on it is artwork like any other. Every part is a
+file of its own in the project’s `art` folder, drawn in lines and shapes, so you can move it, resize it or open it in an
+editor.
+
+It draws on your computer, without a connection. [How it works](designer.md).
 
 ## Working with an editor
 
@@ -268,7 +287,9 @@ The choice of method changes how the print looks on screen, and which problems P
 - **Colours**: every garment colour you sell. **Colour wheel** at the bottom left chooses which those are.
 - **Sizes**: every size at one scale. The print stays the same size on all of them, as it will when printed.
 
-Press any picture in Colours or Sizes to continue with that one.
+- **Designer**: designs made for you, see [above](#have-one-designed-for-you).
+
+Press any picture in Colours, Sizes or Designer to continue with that one.
 
 ## Colours
 

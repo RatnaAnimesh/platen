@@ -56,7 +56,7 @@ const CLOTHS: [[(&str, Rgb); 6]; 3] = [
         ("Clay", [0x6B, 0x56, 0x4B]),
         ("Mulberry", [0x56, 0x45, 0x4D]),
         ("Pewter", [0x5E, 0x5D, 0x5B]),
-        ("Faded indigo", [0x47, 0x4E, 0x5E]),
+        ("Faded indigo", [0x46, 0x4B, 0x57]),
     ],
     [
         ("Bone", [0xC4, 0xBC, 0xAC]),
@@ -70,8 +70,8 @@ const CLOTHS: [[(&str, Rgb); 6]; 3] = [
 const ACCENTS: [Rgb; 6] = [
     [0x8A, 0x50, 0x40],
     [0x98, 0x7E, 0x54],
-    [0x5F, 0x77, 0x70],
-    [0x5E, 0x6E, 0x80],
+    [0x62, 0x72, 0x6C],
+    [0x62, 0x6A, 0x73],
     [0x92, 0x6E, 0x6B],
     [0x74, 0x78, 0x5E],
 ];
@@ -114,7 +114,8 @@ pub fn draw(plan: &Plan, seed: u64) -> Work {
     let (line, accent) = match of("ink") {
         0 => (mix(cloth, pole, 0.68 - 0.26 * faint), mix(cloth, pole, 0.84 - 0.26 * faint)),
         1 => (mix(cloth, pole, 0.95 - 0.3 * faint), if tone == 1 { mix(spice, pole, 0.25) } else { spice }),
-        _ => (mix(mix(spice, pole, 0.45), cloth, 0.3 * faint), mix(spice, pole, 0.7)),
+        // Pale cloth takes more of it to show.
+        _ => (mix(mix(spice, pole, if tone == 2 { 0.65 } else { 0.45 }), cloth, 0.2 * faint), mix(spice, pole, 0.7)),
     };
     let inks = || Inks { cloth, line, accent };
     let fresh = |rng: &mut Rng, wide: f32| {
@@ -189,24 +190,28 @@ fn single(k: &mut Kit, idea: u8, behind: usize, at: Vec2, size: f32) {
 
 /// A few scraps of quiet cloth: one on a sleeve, and two on the front, unless there is something `front` cm wide there that
 /// they would cover. Then the other sleeve has one.
-fn patches(prints: &mut Vec<Print>, rng: &mut Rng, front: Option<f32>, tone: usize, cloth: usize, spice: Rgb) {
+fn patches(prints: &mut Vec<Print>, rng: &mut Rng, front: Option<f32>, tone: usize, which: usize, spice: Rgb) {
     // Across from what is over the heart.
     let (side, high) = if front.is_some() { (-1.0, false) } else { (rng.sign(), rng.part() < 0.5) };
     let mut put = |area, at: Vec2, half: Vec2, angle: f32, n: usize| {
         // Never far from the cloth they are sewn to: one step lighter or darker.
         let from = if tone == 1 { [0, 2, 0][n] } else { 1 };
-        let (_, base) = CLOTHS[from][(cloth + 1 + 2 * n + rng.below(2)) % 6];
+        let cloth = CLOTHS[tone][which].1;
+        let (_, base) = CLOTHS[from][(which + 1 + 2 * n + rng.below(2)) % 6];
         let ink = mix(if from == 2 { COAL } else { BONE }, spice, 0.25);
+        // Thread that shows on the patch and on what it is sewn to.
+        let off = |c: Rgb| base[1].abs_diff(c[1]).min(cloth[1].abs_diff(c[1]));
+        let thread = if off(BONE) > off(COAL) { BONE } else { COAL };
         let spare = 1.0;
         for sewn in [false, true] {
             let (lo, hi) = (-half - spare, half + spare);
-            let inks = Inks { cloth: base, line: ink, accent: spice };
+            let inks = Inks { cloth: base, line: if sewn { thread } else { ink }, accent: spice };
             let seed = Rng::new(rng.below(1 << 40) as u64);
             let mut k = Kit::new(Pen::new(lo, hi), seed, inks, Manner { rise: 0.5, scale: 0.5, fine: 0.5 }, 0.065);
             if sewn {
                 k.stitches(half)
             } else {
-                k.scrap(half, (n + cloth) % 6)
+                k.scrap(half, (n + which) % 6)
             }
             if let Some((svg, lo, hi)) = k.pen.done(false) {
                 let method = if sewn { Method::Embroidery } else { Method::Dtf };
@@ -227,6 +232,12 @@ fn patches(prints: &mut Vec<Print>, rng: &mut Rng, front: Option<f32>, tone: usi
 }
 
 impl Work {
+    /// The side with most on it.
+    pub fn side(&self) -> &'static str {
+        let most = self.prints.iter().max_by(|a, b| a.size.element_product().total_cmp(&b.size.element_product()));
+        most.map_or("Front", |p| p.area)
+    }
+
     /// Put it on something to wear. `file` gives each film the name it goes by.
     pub fn dress(&self, item: &mut Item, mut file: impl FnMut(usize) -> String) {
         item.color = self.cloth.clone();
@@ -235,8 +246,15 @@ impl Work {
         for (i, p) in self.prints.iter().enumerate() {
             let Some(area) = item.product().area(p.area) else { continue };
             let aspect = p.size.y / p.size.x;
-            // Prints hang from the top of their area, which is as far above the hem as the pattern says.
-            let down = if p.method == Method::AllOver { area.top.y - HEM } else { 0.0 };
+            // Prints hang from the top of their area, which is as far above the hem as the pattern says. A patch is moved up,
+            // with its stitches, where a sleeve is short.
+            let down = if p.method == Method::AllOver {
+                area.top.y - HEM
+            } else {
+                let sewn = self.prints.iter().filter(|o| o.area == p.area && o.method != Method::AllOver);
+                let low = sewn.map(|o| o.at.y + o.size.y * 0.55).fold(0.0, f32::max);
+                (area.size(item.large).y - low).min(0.0)
+            };
             item.layers.push(Layer {
                 x: p.at.x,
                 y: p.at.y + down,
@@ -249,10 +267,12 @@ impl Work {
     }
 }
 
-/// Whether there is room on it for what is designed here.
+/// Whether it is cut the way that is drawn for here. A garment of one's own can be any shape.
 pub fn suits(item: &Item) -> bool {
     let p = item.product();
-    p.methods.contains(&Method::AllOver) && ["Front", "Back", "Left sleeve"].iter().all(|a| p.area(a).is_some())
+    item.own.is_none()
+        && p.methods.contains(&Method::AllOver)
+        && ["Front", "Back", "Left sleeve"].iter().all(|a| p.area(a).is_some())
 }
 
 // --- What it learned ---------------------------------------------------------------------------
@@ -322,4 +342,50 @@ pub fn think(wish: Wish, seed: u64) -> Plan {
 pub fn guess(wish: Wish, seed: u64) -> Plan {
     let mut rng = Rng::new(seed ^ 0x5EED);
     std::array::from_fn(|i| wish.get(i).copied().flatten().unwrap_or_else(|| rng.below(FIELDS[i].1) as u8))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shelf::Art;
+    use crate::study::{Level, check};
+    use rayon::prelude::*;
+
+    #[test]
+    fn whatever_it_draws_can_be_printed_on_everything_it_suits() {
+        let blanks: Vec<Item> = crate::products::PRODUCTS.iter().map(Item::new).filter(suits).collect();
+        assert!(blanks.iter().any(|i| i.product == "hoodie") && !blanks.iter().any(|i| i.product == "mug"));
+        (0..IDEAS.len() * TONES.len() * 2).into_par_iter().for_each(|n| {
+            let (idea, tone, patches) = (n / 6, n / 2 % 3, n % 2);
+            let plan = guess([Some(idea as u8), Some(tone as u8), Some(patches as u8)], n as u64);
+            let work = draw(&plan, n as u64);
+            assert!(!work.prints.is_empty() && work.prints.len() >= 2 + 4 * patches - 1, "{plan:?}");
+            for (i, p) in work.prints.iter().enumerate() {
+                let wide = if p.method == Method::AllOver { 1400.0 } else { p.size.x * 60.0 };
+                let art = Art::new(crate::art::read_svg(p.svg.as_bytes(), None, wide as u32).unwrap(), true, 1);
+                for blank in &blanks {
+                    let mut item = blank.clone();
+                    work.dress(&mut item, |i| i.to_string());
+                    let stop: Vec<_> = check(&art.study, &item.layers[i], &item, &item.color)
+                        .into_iter()
+                        .filter(|f| f.level == Level::Stop)
+                        .map(|f| f.title)
+                        .collect();
+                    assert!(stop.is_empty(), "{plan:?} on a {}, {} {}: {stop:?}", item.product, p.area, i);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn it_does_what_it_is_asked_and_has_ideas_of_its_own() {
+        assert_eq!(LEARNED.len(), LAYERS.iter().map(|(from, to)| (from + 1) * to).sum::<usize>());
+        let plans: Vec<Plan> = (0..60).map(|seed| think([Some(9), Some(1), None], seed)).collect();
+        assert!(plans.iter().all(|p| p[0] == 9 && p[1] == 1), "carp, on faded cloth");
+        assert!(plans.iter().all(|p| p.iter().zip(FIELDS).all(|(v, f)| usize::from(*v) < f.1)));
+        assert!(plans.iter().any(|p| p[2] == 0) && plans.iter().any(|p| p[2] == 1));
+        let different: std::collections::HashSet<_> = plans.iter().collect();
+        assert!(different.len() > 30, "{} of 60", different.len());
+        assert_eq!(draw(&plans[0], 7).prints[0].svg, draw(&plans[0], 7).prints[0].svg, "the same seed draws the same");
+    }
 }

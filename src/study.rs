@@ -174,6 +174,13 @@ fn percent(v: f32) -> String {
     if v < 0.01 { "under 1%".into() } else { format!("{:.0}%", v * 100.0) }
 }
 
+/// How well a layer can be told from the cloth, from 0 to 1. An all-over print brings its own ground, which is often the
+/// colour of the cloth: there it is enough that a twentieth shows, as much as a drawing in line.
+pub fn shows(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> f32 {
+    let share = study.histogram.shows_on(item.ground(dye));
+    if item.all_over(layer) { (share * 7.0).min(1.0) } else { share }
+}
+
 /// Everything worth saying about printing one layer, worst first.
 pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Finding> {
     let product: &Product = item.product();
@@ -243,10 +250,9 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     }
 
     if product.is_cloth() {
-        let shows = study.histogram.shows_on(item.ground(dye));
-        let lost = 1.0 - shows;
+        let lost = 1.0 - study.histogram.shows_on(item.ground(dye));
         let on = &dye.name;
-        if shows < 0.35 {
+        if shows(study, layer, item, dye) < 0.35 {
             say(
                 Level::Stop,
                 format!("Hard to see on {on}"),

@@ -19,6 +19,9 @@ your own.
 - **Sews your own garments.** Change the pattern of a hoodie, or draw one from nothing, and watch the cloth fall on a body as
   you go. Add darts, pleats, zips and buttons, wear one garment over another, and let it walk. See where it is tight, grade it into
   sizes, and export the pattern: DXF for a cutting machine, pages to print at home, cutting layouts and a 3D model. [What it can and cannot do](docs/garments.md).
+- **Designs one for you.** Say what it should be about, or nothing at all, and Platen draws six quiet pieces on your
+  garment: a moonlit sea, a moth, a map, in one ink on muted cloth, some with a sewn-on patch. It works on your computer, with no
+  AI service behind it. [How it learned](docs/designer.md).
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
   No model? Describe the product to an AI chat you already use, and paste its answer.
@@ -118,7 +121,7 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 - [How it works](docs/how-it-works.md), including how to add a garment
 - [Sewing garments](docs/garments.md): what is covered, what is not, and where it comes from
 - [A tailor that learns by sewing](docs/tailor.md): an experiment, not in the app yet
-- [A designer that learns what you like](docs/designer.md): an experiment, not in the app yet
+- [How the designer works, and how to teach it your own taste](docs/designer.md)
 - [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
 - [Take part](CONTRIBUTING.md)
 

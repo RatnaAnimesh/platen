@@ -8,12 +8,12 @@ use eframe::egui::{
     self, Align, Button, Color32, CornerRadius, DragValue, FontId, Layout, Rect, RectAlign, RichText, Sense, Shape,
     Stroke, Ui, UiBuilder, pos2, vec2,
 };
-use platen::export;
 use platen::link::{self, Editor, ILLUSTRATOR, PHOTO, PHOTOSHOP, SITE, VECTOR};
 use platen::prep::Edges;
 use platen::products::Method;
 use platen::project::{Layer, WIDEST, presets};
 use platen::study::{self, Level};
+use platen::{designer, export};
 use std::path::Path;
 
 /// Cut corners and an eyelet, like the tag on a new shirt.
@@ -59,6 +59,7 @@ impl App {
                 ui.set_width(TAG - 42.0);
                 match self.selected.filter(|i| *i < self.item().layers.len()) {
                     _ if self.view == View::Pattern => self.pattern_tag(ui),
+                    _ if self.view == View::Designer => self.designer_tag(ui),
                     Some(n) => self.artwork(ui, n),
                     None if self.setup && self.item().own.is_some() => self.set_up(ui),
                     None => self.place_tag(ui),
@@ -112,6 +113,9 @@ impl App {
         }
         if solid(ui, &look, "Add artwork…").clicked() {
             self.pick("Add artwork", self.spot());
+        }
+        if designer::suits(self.item()) && ui.button("Design one for me…").clicked() {
+            self.open_designer();
         }
         if self.design().is_some() {
             if ui.button("Change its pattern…").clicked() {
@@ -469,7 +473,7 @@ impl App {
             .lineup
             .iter()
             .filter(|d| **d != item.color && item.product().is_cloth())
-            .filter(|d| !seen.histogram.bins.is_empty() && seen.histogram.shows_on(item.ground(d)) < 0.35)
+            .filter(|d| !seen.histogram.bins.is_empty() && study::shows(seen, l, &item, d) < 0.35)
             .map(|d| d.name.as_str())
             .collect();
         if !others.is_empty() {

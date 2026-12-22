@@ -6,6 +6,7 @@ pub mod home;
 mod look;
 mod own;
 mod pattern;
+mod sketch;
 mod stage;
 mod tag;
 #[cfg(test)]
@@ -18,7 +19,6 @@ use eframe::egui_wgpu::RenderState;
 use home::Settings;
 use look::Look;
 use notify::Watcher;
-use platen::craft;
 use platen::export::{self, Want};
 use platen::link::{self, Editor, Event, Live};
 use platen::products::{Area, Product};
@@ -26,6 +26,7 @@ use platen::project::{Dye, History, Item, Layer, Project, art_path, free_name, s
 use platen::render::{Camera, Canvas, Renderer, Scene, Texture};
 use platen::shelf::{self, Art, Shelf};
 use platen::update;
+use platen::{craft, designer};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,6 +157,8 @@ enum Msg {
         own: Result<platen::own::Own, String>,
         project: PathBuf,
     },
+    /// What the designer thought of, and which time it was asked.
+    Sketched(u32, sketch::Sketch, Vec<Texture>),
     OpenProject(PathBuf),
     Located(&'static Editor, PathBuf),
     Link(&'static str, Event),
@@ -207,6 +210,8 @@ enum View {
     Photo,
     /// The flat pattern of a garment, and the garment being sewn from it.
     Pattern,
+    /// Hoodies the designer has thought of.
+    Designer,
 }
 
 struct Surface {
@@ -273,6 +278,7 @@ pub struct App {
     bringing: usize,
     recipes: own::Recipes,
     table: pattern::Table,
+    book: sketch::Book,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors open inside the window.
     rooms: HashMap<&'static str, desk::Room>,
@@ -337,6 +343,7 @@ impl App {
             bringing: 0,
             recipes: own::Recipes::default(),
             table: pattern::Table::default(),
+            book: sketch::Book::default(),
             links: HashMap::new(),
             rooms: HashMap::new(),
             getting: HashSet::new(),
@@ -1001,6 +1008,7 @@ impl App {
                 Msg::GotSculta(done) => self.got_sculta(done),
                 Msg::Worn(n, look) => self.worn(n, look),
                 Msg::Sewn(old, done) => self.sewn(old, done),
+                Msg::Sketched(round, sketch, seen) => self.sketched(round, sketch, &seen),
                 Msg::OpenProject(dir) if self.may_leave() => self.open_project(home::open(&dir)),
                 Msg::OpenProject(_) => {}
                 Msg::Located(editor, path) => {
@@ -1086,11 +1094,17 @@ impl App {
         if hit(cmd, Key::Num5) && self.design().is_some() {
             self.open_pattern();
         }
+        if hit(cmd, Key::Num6) && designer::suits(self.item()) {
+            self.open_designer();
+        }
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return; // the keys below belong to whatever has the focus
         }
         if self.view == View::Pattern {
             return self.table_keys(ui);
+        }
+        if self.view == View::Designer && hit(Modifiers::NONE, Key::Escape) {
+            self.view = View::Worn;
         }
         let Some(n) = self.selected else { return };
         if hit(Modifiers::NONE, Key::Escape) {
@@ -1139,7 +1153,7 @@ impl App {
         }
         // Textures of looks long gone.
         if self.frames.is_multiple_of(240) {
-            let used: HashSet<u64> = self.looks.values().copied().chain(self.cut.1).collect();
+            let used: HashSet<u64> = self.looks.values().copied().chain(self.cut.1).chain(self.book.films()).collect();
             self.r.keep_art(|k| used.contains(&k));
         }
     }
@@ -1171,6 +1185,11 @@ impl eframe::App for App {
         let room = bars::room(full);
         if self.view == View::Pattern && self.design().is_none() {
             self.view = View::Worn; // undo may have taken the garment away
+        }
+        if self.view != View::Designer {
+            self.book.close();
+        } else if !designer::suits(self.item()) {
+            self.view = View::Worn;
         }
         if self.view == View::Pattern {
             self.pattern(ui, full);

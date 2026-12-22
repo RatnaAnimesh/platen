@@ -22,6 +22,7 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/psd.rs`](../src/psd.rs) | Reading the finished picture out of a Photoshop file |
 | [`src/link.rs`](../src/link.rs) | The link to the editors |
 | [`src/adobe.rs`](../src/adobe.rs) | The same link, for Photoshop and Illustrator |
+| [`src/designer.rs`](../src/designer.rs), [`src/designer/`](../src/designer) | [The designer](designer.md): a small network that decides what to draw, and the kit that draws it |
 | [`src/update.rs`](../src/update.rs) | Replacing an installed Platen with the newest release |
 | [`src/app/`](../src/app) | The window, in [egui](https://github.com/emilk/egui) |
 | [`examples/sew/`](../examples/sew) | Sews the garments Platen comes with. Not part of the program |

@@ -286,7 +286,8 @@ impl Kit {
     pub fn sea(&mut self, at: Place) {
         let (u, w) = (at.unit, self.wide);
         let r = (3.6 + 3.0 * self.how.scale) * u;
-        let moon = vec2(self.rng.about() * 9.0 * u, at.top + r);
+        // Not where the cloth turns to the side: it would not look round.
+        let moon = vec2(self.rng.within(-9.0, 9.0) * u, at.top + r);
         let far = at.top + 2.0 * r + self.rng.within(1.0, 4.0) * u;
         let deep = at.hi.y - far;
         let rows = (deep / (0.95 * u)) as usize;
@@ -370,7 +371,7 @@ impl Kit {
         let mut taken = vec![0_u32; (size.x * size.y) as usize];
         let which = |p: Vec2| {
             let c = ((p - at.lo) / cell).floor();
-            (c.cmpge(Vec2::ZERO).all() && c.cmplt(size).all()).then(|| (c.y * size.x + c.x) as usize)
+            (c.cmpge(Vec2::ZERO).all() && c.cmplt(size).all()).then_some((c.y * size.x + c.x) as usize)
         };
         let flow = |k: &Self, p: Vec2| {
             let h = |p: Vec2| k.noise.at(p / long, 1) * long * 0.6 + p.y * 0.8;
@@ -405,7 +406,7 @@ impl Kit {
                 let band = (1.6
                     + 2.0 * self.at(from.x / (20.0 * u) + 9.0, from.y / (12.0 * u), 2)
                     + 0.4 * self.rng.about()) as usize;
-                bands[band.min(3)].push(brush(&line, |t| most * (t * (1.0 - t) * 4.0).powf(0.6).max(0.12)));
+                bands[band.min(3)].push(brush(&line, |t| (most * (t * (1.0 - t) * 4.0).powf(0.6)).max(self.wide)));
             }
         }
         for (band, t) in bands.iter().zip([0.16, 0.3, 0.48, 0.74]) {
@@ -763,11 +764,11 @@ impl Kit {
         let heading = |t: f32| way[((t * 40.0) as usize).min(40)].to_angle();
         // The tail is two long veils.
         for (s, far) in [(-1.0, 0.36), (1.0, 0.31)] {
-            self.fin(line[38], heading(0.95) + s * 0.3, long * far, 0.3, -s * 0.5, &fins, &rays);
+            self.fin(line[38], heading(0.95) + s * 0.3, long * far, 0.3, -s * 0.5, [&fins, &rays]);
         }
         for (t, far, spread) in [(0.27, 0.25, 0.42), (0.6, 0.14, 0.34)] {
             for s in [-1.0, 1.0] {
-                self.fin(place(t, s * 0.8), heading(t) + s * 0.95, long * far, spread, -s * 0.45, &fins, &rays);
+                self.fin(place(t, s * 0.8), heading(t) + s * 0.95, long * far, spread, -s * 0.45, [&fins, &rays]);
             }
         }
         let outline: Vec<Vec2> = along(0.0, 1.0, 0.025)
@@ -817,7 +818,7 @@ impl Kit {
     }
 
     /// A fan of rays that trails to one side.
-    fn fin(&mut self, from: Vec2, turn: f32, long: f32, spread: f32, trail: f32, paint: &str, rays: &str) {
+    fn fin(&mut self, from: Vec2, turn: f32, long: f32, spread: f32, trail: f32, [paint, rays]: [&str; 2]) {
         let ray = |s: f32, d: f32| {
             let far = long * (1.0 - 0.32 * (s + 0.2).powi(2)) * d;
             from + polar(turn + s * spread * (0.6 + 0.4 * d) + trail * d * d, far)

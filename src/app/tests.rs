@@ -230,6 +230,41 @@ fn everything_in_the_window_can_be_reached_by_name() {
 }
 
 #[test]
+fn a_design_is_asked_for_put_on_and_taken_off_again() {
+    let mut d = Desk::new("designer");
+    d.press("Hoodie");
+    let (before, dir) = (d.ui.state().item().clone(), d.ui.state().dir.clone());
+    d.press("Design one for me…");
+    let all = |a: &App| a.view == View::Designer && a.book.ready();
+    d.until("it has thought of some", all);
+    d.press("Koi");
+    d.press("Dark");
+    d.until("they are all fish", all);
+    let dark = ["soot", "ink", "pine", "oxblood", "umber", "dusk"].map(|c| format!("Koi on {c}"));
+    let shown = |d: &Desk| dark.iter().map(|n| d.ui.query_all_by_label(n).count()).sum::<usize>();
+    assert_eq!(shown(&d), 6);
+
+    // The first of them, whatever cloth it is on.
+    let name = dark.iter().find(|n| d.ui.query_all_by_label(n).count() > 0);
+    let first = d.ui.query_all_by_label(name.unwrap()).next().unwrap().rect().center();
+    d.click(first);
+    let a = d.ui.state();
+    assert_eq!((a.view, a.item().color.name.to_lowercase()), (View::Worn, name.unwrap()[7..].to_string()));
+    assert!(!a.item().layers.is_empty() && a.item().layers.iter().all(|l| dir.join(&l.file).is_file()));
+    d.until("it is on the hoodie", |a| {
+        a.stage.as_ref().is_some_and(|s| s.drawn.as_ref().is_some_and(|s| s.decals.len() >= a.item().layers.len()))
+    });
+    assert!(d.ui.state().book.films().next().is_none(), "the others are let go");
+    d.ui.run_steps(3);
+    d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    d.ui.run_steps(3);
+    assert!(*d.ui.state().item() == before, "one step back");
+
+    d.press("Mug");
+    assert!(d.ui.query_by_label("Designer").is_none(), "there is no room for it on a mug");
+}
+
+#[test]
 fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
     let mut d = Desk::new("drop");
     let file = d.dir.join("My logo.png");

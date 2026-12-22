@@ -6,13 +6,13 @@ use eframe::egui::{
     self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
     UiBuilder, pos2, vec2,
 };
-use platen::craft;
 use platen::export::Want;
 use platen::link::{EDITORS, PHOTO, PHOTOSHOP, SITE};
 use platen::print;
 use platen::products::{PRODUCTS, Product};
 use platen::project::Dye;
 use platen::update;
+use platen::{craft, designer};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -124,6 +124,9 @@ impl App {
             if self.design().is_some() {
                 product.push((View::Pattern, "Pattern"));
             }
+            if designer::suits(self.item()) {
+                product.push((View::Designer, "Designer"));
+            }
             choose(ui, &look, &mut v, &product);
             // Places to make what goes on it.
             if craft::HERE {
@@ -135,6 +138,8 @@ impl App {
                 self.drag = Drag::None;
                 if v == View::Pattern {
                     self.open_pattern();
+                } else if v == View::Designer {
+                    self.open_designer();
                 } else if v == View::Flat {
                     self.goal = Some(Default::default());
                 } else {
@@ -256,7 +261,8 @@ impl App {
         let text = egui::TextEdit::multiline(&mut self.feedback).char_limit(800).desired_rows(5);
         let r = ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Your feedback"));
-        let view = ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft", "Pattern"][self.view as usize];
+        let view =
+            ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft", "Pattern", "Designer"][self.view as usize];
         let gpu = self.gpu.adapter.get_info().name;
         let (version, os) = (update::VERSION, std::env::consts::OS);
         // What someone calls a product of their own is nobody else's business.
@@ -444,23 +450,27 @@ impl App {
                 }
             });
         }
-        let at = Rect::from_min_max(pos2(full.min.x + 28.0, full.max.y - 58.0), pos2(room.max.x, full.max.y - 14.0));
-        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 9.0;
-            let item = self.project.item_mut();
-            let fits = ((at.width() * 0.6) / 37.0) as usize;
-            for d in item.lineup.iter().take(fits.max(3)) {
-                if chip(ui, &look, d.rgb, 28.0, *d == item.color, &d.name).clicked() {
-                    item.color = d.clone();
+        // The designer picks the cloth as well.
+        if self.view != View::Designer {
+            let at =
+                Rect::from_min_max(pos2(full.min.x + 28.0, full.max.y - 58.0), pos2(room.max.x, full.max.y - 14.0));
+            ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 9.0;
+                let item = self.project.item_mut();
+                let fits = ((at.width() * 0.6) / 37.0) as usize;
+                for d in item.lineup.iter().take(fits.max(3)) {
+                    if chip(ui, &look, d.rgb, 28.0, *d == item.color, &d.name).clicked() {
+                        item.color = d.clone();
+                    }
                 }
-            }
-            let more = item.lineup.len().saturating_sub(fits.max(3));
-            let text = if more > 0 { format!("+{more} more") } else { "Colour wheel".into() };
-            let mut r = wheel::opener(ui, &look, item.color.rgb, &text);
-            // This moves along when a colour is added. Its panel must not, least of all while you drag in it.
-            (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
-            panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
-        });
+                let more = item.lineup.len().saturating_sub(fits.max(3));
+                let text = if more > 0 { format!("+{more} more") } else { "Colour wheel".into() };
+                let mut r = wheel::opener(ui, &look, item.color.rgb, &text);
+                // This moves along when a colour is added. Its panel must not, least of all while you drag in it.
+                (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
+                panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
+            });
+        }
         if product.sizes.len() > 1 {
             let width: f32 = product.sizes.iter().map(|s| s.name.len() as f32 * 9.0 + 14.0).sum();
             let at = Rect::from_min_max(
