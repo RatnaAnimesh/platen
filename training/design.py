@@ -137,7 +137,7 @@ def practise(a):
                 same = known[:, k] == v
                 if same.any():
                     base[same] += (marks[same].sum() + 4 * marks.mean()) / (same.sum() + 4)
-        better = marks - (base - marks.mean())
+        better = marks - (base - (ASKED - 1) * marks.mean())
         weight = (better / better.std() / 0.6).clamp(max=3).exp()
         for _ in range(150):
             pick = torch.randint(len(known), (256,))

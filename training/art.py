@@ -738,7 +738,8 @@ def pond(s, x, y, size, c, w):
     if s.rng.random() < 0.5:  # one great carp leaping from the spray
         for k in range(12):
             curl(s, x + (k / 11 - 0.5) * size, y + size * (0.42 + 0.05 * math.sin(k * 2.3)), size * (0.06 + 0.05 * s.rng.random()), c, w, s.rng.choice([-1, 1]))
-        koi(s, x + size * 0.1, y - size * 0.42, size * 1.0, math.pi / 2 + turn, c, w)
+        a = math.pi / 2 + turn
+        koi(s, x - math.cos(a) * size * 0.45, y - math.sin(a) * size * 0.45, size, a, c, w)
         return
     for k in range(2):
         a = turn + k * math.pi  # side by side, so that they swim up and down the body
@@ -838,22 +839,21 @@ def patch(wide, high, res, c, rng):
 CHOICES = {"world": len(WORLDS) + 1, "front": len(HEROES), "back": len(HEROES), "tone": 3, "harmony": 4, "cut": 3, "patches": 4, "stitched": 2}
 AMOUNTS = ("rise", "scale", "fine", "dense", "hue", "strong", "big")
 def spots(kind, area, room, hero, rng):
-    """Where patches go: a few, or a row above the hem, or a whole panel. They stay clear of what a side is about, and inside
-    what can be printed there: 30.5 cm across on the body and 7.6 on a sleeve."""
+    """Where patches go: a few in a corner, or a row across, or a whole panel. A row or a panel never covers a picture. They
+    stay inside what can be printed there: 30.5 cm across on the body and 7.6 on a sleeve."""
     if "sleeve" in area:
         many = (0, 1, 4, 2)[kind]
         for k in range(many):
             high = 5 + 1.4 * rng.random()
             yield 0.3 * rng.normal(), (room - 9) * ((k + 0.6 * rng.random()) / many if kind < 2 else k / 4), 5.3, high, 3 * rng.normal()
     elif kind == 1 and hero:
-        for side in (-1, 1):
-            wide, high = 5.5 + 2 * rng.random(), 5.5 + 2 * rng.random()
-            y = room - high - 2 if side > 0 else 0.5
-            yield side * (13.6 - wide / 2), y, wide, high, 6 * rng.normal()
+        side = rng.choice([-1, 1])
+        for x, up in ((9.2, 16), (5.2, 10), (10, 9)):
+            yield side * (x - rng.random()), room - up, 6 + 1.2 * rng.random(), 6 + 1.2 * rng.random(), 6 * rng.normal()
     elif kind == 1:
         for x, y in ((8.2, 1.0), (5.5, 7.5), (9.6, 9.5)):
             yield x - rng.random(), y, 6 + 1.5 * rng.random(), 6 + 1.5 * rng.random(), 6 * rng.normal()
-    elif kind == 2:
+    elif kind == 2 and not hero:
         x = -14.2
         while x < 9:
             wide, high = 5 + 3 * rng.random(), 6 + 2 * rng.random()
@@ -877,7 +877,7 @@ def hoodie(g, seed, res, form=None):
     if g["world"] < len(WORLDS):
         WORLDS[g["world"]](base, c, g)
     rooms = {"Front": 27, "Back": 24 if g["cut"] == 1 else 38, "Left sleeve": 34, "Right sleeve": 34}
-    prints, kept = [], {"Front": g["front"] and not (g["patches"] == 3 and g["back"]), "Back": g["back"]}
+    prints, kept = [], {"Front": g["front"] and not (g["patches"] > 1 and g["back"]), "Back": g["back"]}
     for area, name in (("Front", "front"), ("Back", "back")):
         s = Sheet(1, 1, res, rng)
         s.wide, s.high, s.x, s.y = WIDE, HIGH, base.x, base.y
@@ -893,7 +893,7 @@ def hoodie(g, seed, res, form=None):
             put(s, film, c["ground"], 0.7)
         prints.append({"svg": form(s.rgb()), "area": area, "method": "allover"})
         if sewn:
-            wide, high = 30, rooms[area] - 7 * (g["patches"] == 2)
+            wide, high = 30, rooms[area]
             film = Sheet(wide, high, res * 1.6, rng)
             hero(film, wide / 2, high / 2, min(wide, high) * 0.92, c, w * 0.8)
             prints.append({"svg": form(film.rgb()), "area": area, "x": 0, "y": 0, "width": wide, "method": "embroidery"})
