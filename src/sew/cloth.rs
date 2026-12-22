@@ -274,6 +274,8 @@ pub struct Cloth {
     neighbours: Vec<HashSet<usize>>,
     patches: Vec<Over>,
     folds: Vec<Fold>,
+    /// The particles along every edge.
+    lines: Vec<Vec<usize>>,
     /// What [`lie`] says.
     faces: Vec<f32>,
     sheet: Vec<Option<(usize, f32)>>,
@@ -653,6 +655,7 @@ impl Cloth {
                 list.swap(i, (seed >> 8) as usize % (i + 1));
             }
         }
+        let lines = boundary.iter().flatten().map(|l| l.iter().map(|i| particle[*i]).collect()).collect();
         Ok(Cloth {
             pieces,
             uv,
@@ -666,6 +669,7 @@ impl Cloth {
             neighbours,
             patches,
             folds,
+            lines,
             faces,
             sheet,
             ties: vec![],
@@ -1023,6 +1027,16 @@ impl Cloth {
                     self.pos[i] + (mean - self.pos[i]) * k
                 })
                 .collect();
+        }
+        // Seams and creases are pushed from both sides, and end up in little zigzags.
+        for pass in 0..passes * 4 {
+            let k = if pass % 2 == 0 { 0.5 } else { -0.52 };
+            let mut moved = HashMap::new();
+            for w in self.lines.iter().flat_map(|l| l.windows(3)) {
+                let [a, p, b] = [0, 1, 2].map(|i| self.pos[w[i]]);
+                moved.insert(w[1], p + ((a + b) / 2.0 - p) * k);
+            }
+            moved.into_iter().for_each(|(i, p)| self.pos[i] = p);
         }
     }
 
