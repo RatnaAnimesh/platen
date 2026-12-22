@@ -73,6 +73,8 @@ pub struct Pull {
 /// The garment as it hangs now.
 #[derive(Debug, Default)]
 pub struct Look {
+    /// The pattern it was sewn from. After a change the old one hangs there a little longer.
+    pub design: Option<Arc<Design>>,
     pub mesh: Arc<Mesh>,
     /// The colour of each panel; none comes in the garment's.
     pub tints: Vec<Option<[u8; 3]>>,
@@ -313,7 +315,8 @@ impl Room {
         mesh.vertices.iter_mut().for_each(|v| v.pos -= mid);
         let trouble = self.trouble.clone();
         let frame = (frame.0 - mid, frame.1 - mid);
-        Some(Look { mesh: Arc::new(mesh), tints, frame, middle: mid, heat, strain: c.strain(), moving, trouble })
+        let (design, mesh) = (Some(d.clone()), Arc::new(mesh));
+        Some(Look { design, mesh, tints, frame, middle: mid, heat, strain: c.strain(), moving, trouble })
     }
 
     /// The map's number at every point of the pattern, 0 to 1.

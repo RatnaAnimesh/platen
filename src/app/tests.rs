@@ -101,12 +101,14 @@ impl Desk {
         self.ui.run_steps(2);
     }
 
-    /// Wait until the garment hangs still, and say how tall it is.
+    /// Wait until the garment as it is now hangs still, and say how tall it is.
     fn hangs(&mut self) -> f32 {
         // The tailor hears of a change when the window is next drawn.
         self.ui.run_steps(3);
-        std::thread::sleep(Duration::from_millis(150));
-        self.until("it hangs still", |a| a.table.look.as_ref().is_some_and(|l| !l.moving));
+        self.until("it hangs still", |a| {
+            let shown = a.table.look.as_ref().filter(|l| !l.moving).and_then(|l| l.design.as_ref());
+            shown.is_some_and(|d| a.table.told.as_ref().is_some_and(|t| t.0 == d.stamp()))
+        });
         let (lo, hi) = self.ui.state().table.look.as_ref().unwrap().frame;
         hi.y - lo.y
     }

@@ -1,6 +1,6 @@
 //! An editor running inside a part of Platen's window, in the web view the system has. See `craft`.
 
-use crate::craft::{self, Build};
+use crate::craft::Build;
 use std::path::Path;
 
 /// What the editor has to say.
@@ -32,6 +32,7 @@ pub enum Said {
     Failed(String),
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn hear(message: &str) -> Option<Said> {
     use base64::Engine as _;
     #[derive(serde::Deserialize)]
@@ -57,6 +58,7 @@ fn hear(message: &str) -> Option<Said> {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod real {
     use super::*;
+    use crate::craft;
     use wry::dpi::{LogicalPosition, LogicalSize};
     use wry::http::Response;
     use wry::raw_window_handle::HasWindowHandle;

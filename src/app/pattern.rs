@@ -139,7 +139,7 @@ pub struct Table {
     pub look: Option<Arc<Worn>>,
     /// The pattern and size last looked at, and what the tailor was told because of it.
     seen: Option<(Arc<Design>, usize)>,
-    told: Option<(u64, Vec<Option<[u8; 3]>>)>,
+    pub told: Option<(u64, Vec<Option<[u8; 3]>>)>,
     map: Map,
     alone: bool,
     hand: Hand,
