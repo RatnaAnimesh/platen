@@ -907,7 +907,10 @@ def hoodie(g, seed, res, form=None):
 def put(s, film, colour, gap):
     """One film over another, with a gap round it so that it stands out from whatever is behind."""
     over, k = film.dots[..., 3], max(round(gap * s.res), 1) * 2 + 1
-    wide = torch.nn.functional.max_pool2d(over[None, None], k, 1, k // 2)[0, 0]
+    wide = over[None, None]
+    for across in ((k, 1), (1, k)):  # one way and then the other, or it takes minutes at the size of a print
+        wide = torch.nn.functional.max_pool2d(wide, across, 1, (across[0] // 2, across[1] // 2))
+    wide = wide[0, 0]
     s.lay(wide, colour)
     s.lay(over, film.dots[..., :3])
 
