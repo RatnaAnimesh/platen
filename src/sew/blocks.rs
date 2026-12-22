@@ -52,7 +52,7 @@ impl Draft {
 
     fn part(&mut self, a: (u32, usize), (from, to): (f32, f32), b: (u32, usize), (start, end): (f32, f32)) {
         let a = Run { piece: a.0, edge: a.1, from, to };
-        self.0.seams.push(Seam { a, b: Run { piece: b.0, edge: b.1, from: start, to: end } });
+        self.0.seams.push(Seam::new(a, Run { piece: b.0, edge: b.1, from: start, to: end }));
     }
 
     /// A straight band sewn into a ring: its edges are the bottom, the right end, the top and the left end.

@@ -120,6 +120,10 @@ struct Work {
 impl Work {
     /// Cut and sewn, and hanging as an earlier state of it does.
     fn new(design: Arc<Design>, spacing: f32, old: Option<&Work>) -> Result<Self, String> {
+        let design = design.worn().map_or(design, Arc::new);
+        if design.pieces.is_empty() {
+            return Err("Every piece is left out".into());
+        }
         let mut garment = design.cut();
         let mut cloth = Cloth::sew(&mut garment, spacing)?;
         if let Some(old) = old {
@@ -133,6 +137,11 @@ impl Work {
             cloth.follow(&old.cloth, |i| same.get(i).copied().flatten().filter(stays));
         }
         design.hold(&mut cloth);
+        for t in design.tacks.iter().filter(|t| !t.open) {
+            if let (Some(a), Some(b)) = (design.index(t.a.0), design.index(t.b.0)) {
+                cloth.tie((a, t.a.1), (b, t.b.1));
+            }
+        }
         Ok(Self { design, garment, cloth })
     }
 

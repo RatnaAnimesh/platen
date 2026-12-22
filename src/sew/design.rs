@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The largest a piece may be, cm.
 const REACH: f32 = 400.0;
 /// Points nearer than this to their mirror image belong together, cm.
@@ -18,6 +18,35 @@ const PAIRED: f32 = 0.2;
 
 fn one() -> f32 {
     1.0
+}
+
+fn plain<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// Rows of thread that show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stitch {
+    #[default]
+    None,
+    Single,
+    Double,
+    Zigzag,
+}
+
+impl Stitch {
+    pub const ALL: [(Self, &str); 4] =
+        [(Stitch::None, "None"), (Stitch::Single, "One row"), (Stitch::Double, "Two rows"), (Stitch::Zigzag, "Zigzag")];
+}
+
+/// A strip of cloth round an edge, or a cord along it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Trim {
+    pub cord: bool,
+    /// cm.
+    pub width: f32,
+    pub rgb: [u8; 3],
 }
 
 /// A point of an outline, and the edge that starts at it.
@@ -38,6 +67,16 @@ pub struct Point {
     /// The edge is left as cut, or folded, rather than hemmed.
     #[serde(default)]
     pub raw: bool,
+    /// Degrees the cloth is folded along a line on the piece: up to 180, away from the outside, or less than none toward it.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub fold: f32,
+    /// Tape keeps the edge from stretching.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub tape: bool,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub stitch: Stitch,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub trim: Option<Trim>,
 }
 
 fn none(v: &Vec2) -> bool {
@@ -45,8 +84,24 @@ fn none(v: &Vec2) -> bool {
 }
 
 impl Point {
+    /// Everything about the edge that starts at another point, with the shape of this one.
+    pub fn like(self, edge: &Point) -> Self {
+        Self { at: self.at, before: self.before, after: self.after, grow: self.grow, ..*edge }
+    }
+
     pub fn new(at: Vec2) -> Self {
-        Self { at, before: Vec2::ZERO, after: Vec2::ZERO, grow: Vec2::ZERO, elastic: 1.0, raw: false }
+        Self {
+            at,
+            before: Vec2::ZERO,
+            after: Vec2::ZERO,
+            grow: Vec2::ZERO,
+            elastic: 1.0,
+            raw: false,
+            fold: 0.0,
+            tape: false,
+            stitch: Stitch::None,
+            trim: None,
+        }
     }
 
     fn mirrored(self) -> Self {
@@ -117,6 +172,21 @@ pub struct Piece {
     pub still: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prints: Vec<Print>,
+    /// What is worn over what: the higher lies outside.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub layer: i8,
+    /// % it gets shorter across and along the grain once it is cut. Less than none makes it longer.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub shrink: Vec2,
+    /// Air or filling that pushes it out, 0 to 100, or in.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub puff: f32,
+    /// Interfacing that stiffens it, 0 to 100.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub firm: f32,
+    /// Neither cut nor sewn for now.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub off: bool,
 }
 
 /// A stretch of an edge, as shares of its length. It runs backwards when `from` is the larger.
@@ -137,7 +207,7 @@ impl Run {
         Self { from: self.to, to: self.from, ..self }
     }
 
-    fn at(&self, t: f32) -> f32 {
+    pub(super) fn at(&self, t: f32) -> f32 {
         self.from + (self.to - self.from) * t
     }
 
@@ -157,6 +227,61 @@ impl Run {
 pub struct Seam {
     pub a: Run,
     pub b: Run,
+    /// As on a [`Point`].
+    #[serde(default, skip_serializing_if = "plain")]
+    pub fold: f32,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub stitch: Stitch,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub trim: Option<Trim>,
+    /// It is a zip, closed from its start this far, as a share.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub zip: Option<f32>,
+    /// Unpicked for now.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub off: bool,
+}
+
+impl Seam {
+    pub fn new(a: Run, b: Run) -> Self {
+        Self { a, b, fold: 0.0, stitch: Stitch::None, trim: None, zip: None, off: false }
+    }
+
+    /// The part of it that is joined: a zip may be open.
+    fn shut(&self) -> Option<Self> {
+        let Some(z) = self.zip.filter(|z| *z < 0.999) else { return Some(*self) };
+        let part = |r: Run| Run { to: r.at(z), ..r };
+        (z > 0.02).then(|| Self { a: part(self.a), b: part(self.b), ..*self })
+    }
+
+    /// The part of a zip that is open.
+    pub fn gap(&self) -> Option<Self> {
+        let z = self.zip.filter(|z| *z < 0.999)?;
+        let part = |r: Run| Run { from: r.at(if z > 0.02 { z } else { 0.0 }), ..r };
+        Some(Self { a: part(self.a), b: part(self.b), ..*self })
+    }
+}
+
+/// A stitch or a button that holds two places together.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tack {
+    /// The piece and the point of it that lies outside, or under a button its hole.
+    pub a: (u32, Vec2),
+    /// Where it is sewn on.
+    pub b: (u32, Vec2),
+    #[serde(default, skip_serializing_if = "plain")]
+    pub button: Option<Button>,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    /// Across, cm.
+    pub size: f32,
+    pub rgb: [u8; 3],
+    /// A snap has no holes for thread.
+    pub snap: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,16 +330,20 @@ pub fn fabric(name: &str) -> Fabric {
 
 impl Fabric {
     /// What the solver makes of it. Jersey of 180 g is where it was tuned.
-    fn give(&self, grain: f32) -> Give {
+    fn give(&self, p: &Piece) -> Give {
         let heavy = self.weight / 180.0;
         let [weft, warp] = self.stretch.map(|s| s * 1e-8 * heavy);
         // Out of square a cloth gives more than along its threads, and how much more is what tells denim from silk.
         let bias = (weft + warp) / 2.0 * 10.0_f32.powf(1.0 - self.shear / 50.0);
+        // Interfacing is a second, firm cloth that is glued on.
+        let firm = 10.0_f32.powf(-p.firm / 50.0);
         Give {
-            stretch: [weft, warp, bias],
-            bend: 10.0_f32.powf(-5.0 - 3.0 * self.stiff / 100.0) * heavy,
+            stretch: [weft, warp, bias].map(|s| s * firm),
+            bend: 10.0_f32.powf(-5.0 - 3.0 * self.stiff / 100.0) * heavy * firm,
             thickness: 0.15 + self.thickness * 0.2,
-            grain,
+            grain: p.grain,
+            heavy,
+            shrink: p.shrink / 100.0,
         }
     }
 
@@ -251,6 +380,11 @@ pub struct Design {
     pub base: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<Pin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tacks: Vec<Tack>,
+    /// The colour of thread that shows. Without one it is that of the cloth, a shade darker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<[u8; 3]>,
 }
 
 impl Default for Design {
@@ -264,12 +398,14 @@ impl Default for Design {
             sizes: vec!["One size".into()],
             base: 0,
             pins: vec![],
+            tacks: vec![],
+            thread: None,
         }
     }
 }
 
 /// Points along a curve, its ends included.
-fn curve([a, b, c, d]: [Vec2; 4]) -> Vec<Vec2> {
+pub(super) fn curve([a, b, c, d]: [Vec2; 4]) -> Vec<Vec2> {
     if a == b && c == d {
         return vec![a, d];
     }
@@ -320,7 +456,7 @@ pub fn nearest(line: &[Vec2], p: Vec2) -> (f32, f32) {
     (best.0 / walked.max(1e-6), best.1)
 }
 
-fn area(points: &[Vec2]) -> f32 {
+pub fn area(points: &[Vec2]) -> f32 {
     (0..points.len()).map(|i| points[i].perp_dot(points[(i + 1) % points.len()])).sum::<f32>() / 2.0
 }
 
@@ -342,6 +478,11 @@ impl Piece {
             twin: None,
             still: false,
             prints: vec![],
+            layer: 0,
+            shrink: Vec2::ZERO,
+            puff: 0.0,
+            firm: 0.0,
+            off: false,
         };
         // Drawn the other way round, it would be inside out.
         if area(&p.outline()) < 0.0 {
@@ -423,14 +564,14 @@ impl Piece {
         if edge < n { n - 1 - edge } else { edge }
     }
 
-    fn mirrored(&self) -> Self {
+    pub(super) fn mirrored(&self) -> Self {
         let mut p = self.clone();
         p.points = self.points.iter().map(|p| p.mirrored()).collect();
         p.points[1..].reverse();
         for k in 0..p.points.len() {
             // What belongs to an edge stays with it, though the edge now starts at its other end.
             let from = self.points[self.across(k)];
-            (p.points[k].elastic, p.points[k].raw) = (from.elastic, from.raw);
+            p.points[k] = p.points[k].like(&from);
         }
         // A line on it keeps its order: both pieces are sewn to from the same end.
         for q in p.lines.iter_mut().flat_map(|l| &mut l.points) {
@@ -466,7 +607,7 @@ impl Piece {
     }
 
     /// The edge across from another on an even piece, which may be itself.
-    fn pair(&self, edge: usize) -> Option<usize> {
+    pub(super) fn pair_of(&self, edge: usize) -> Option<usize> {
         let (line, i, j) = self.ends(edge)?;
         let (i, j) = (self.partner(line, i)?, self.partner(line, j)?);
         let n = self.list(line).len();
@@ -521,7 +662,11 @@ impl Design {
     /// Keep only what makes sense. A file may have been edited by hand.
     pub fn tidied(mut self) -> Self {
         let fine = |v: Vec2| v.is_finite() && v.abs().max_element() < REACH * 10.0;
-        let good = |p: &Point| [p.at, p.before, p.after, p.grow].into_iter().all(fine) && p.elastic.is_finite();
+        let good = |p: &Point| {
+            let curve = [p.at, p.before, p.after, p.grow].into_iter().all(fine);
+            curve && p.elastic.is_finite() && p.fold.is_finite() && p.trim.is_none_or(|t| t.width.is_finite())
+        };
+        self.version = VERSION;
         if self.fabrics.is_empty() {
             self.fabrics.push(fabric("Cotton jersey 180"));
         }
@@ -536,10 +681,14 @@ impl Design {
             p.lines.retain(|l| l.points.len() > 1 && l.points.iter().all(good));
             p.prints.retain(|q| fine(q.top) && fine(q.size) && q.size.min_element() > 0.5);
             p.fabric = p.fabric.min(self.fabrics.len() - 1);
-            for e in p.points.iter_mut() {
-                e.elastic = e.elastic.clamp(0.2, 2.0);
+            for e in p.points.iter_mut().chain(p.lines.iter_mut().flat_map(|l| &mut l.points)) {
+                (e.elastic, e.fold) = (e.elastic.clamp(0.2, 2.0), e.fold.clamp(-180.0, 180.0));
+                e.trim.iter_mut().for_each(|t| t.width = t.width.clamp(0.1, 5.0));
             }
-            let numbers = [p.out, p.grain, p.margin].iter().all(|v| v.is_finite());
+            let numbers = [p.out, p.grain, p.margin, p.puff, p.firm, p.shrink.x, p.shrink.y];
+            let numbers = numbers.iter().all(|v| v.is_finite());
+            p.shrink = p.shrink.clamp(Vec2::splat(-50.0), Vec2::splat(60.0));
+            (p.puff, p.firm, p.layer) = (p.puff.clamp(-100.0, 100.0), p.firm.clamp(0.0, 100.0), p.layer.clamp(-9, 9));
             let fits = p.points.len() > 2 && p.points.iter().all(good) && numbers && fine(p.at) && fine(p.slide);
             let new = !ids.contains(&p.id);
             ids.push(p.id);
@@ -560,7 +709,17 @@ impl Design {
             let there = self.pieces.iter().find(|p| p.id == r.piece).is_some_and(|p| r.edge < p.edges());
             there && (0.0..=1.0).contains(&r.from) && (0.0..=1.0).contains(&r.to) && (r.from - r.to).abs() > 1e-3
         };
-        self.seams.retain(|s| known(&s.a) && known(&s.b));
+        self.seams.retain(|s| known(&s.a) && known(&s.b) && s.fold.is_finite());
+        for s in &mut self.seams {
+            s.fold = s.fold.clamp(-180.0, 180.0);
+            s.zip = s.zip.map(|z| if z.is_finite() { z.clamp(0.0, 1.0) } else { 1.0 });
+            s.trim.iter_mut().for_each(|t| t.width = if t.width.is_finite() { t.width.clamp(0.1, 5.0) } else { 0.4 });
+        }
+        let place = |(id, at): (u32, Vec2)| fine(at) && self.pieces.iter().any(|p| p.id == id);
+        self.tacks.retain(|t| place(t.a) && place(t.b));
+        for b in self.tacks.iter_mut().filter_map(|t| t.button.as_mut()) {
+            b.size = if b.size.is_finite() { b.size.clamp(0.4, 6.0) } else { 1.5 };
+        }
         self.pins.retain(|n| fine(n.at) && n.to.is_finite() && self.pieces.iter().any(|p| p.id == n.piece));
         let b = &mut self.body;
         let within = |v: f32, or: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
@@ -713,7 +872,7 @@ impl Design {
         let Some(p) = self.piece(id) else { return };
         let twin = p.twin;
         let mut at = vec![(edge, t)];
-        match p.pair(edge).filter(|_| p.even) {
+        match p.pair_of(edge).filter(|_| p.even) {
             // The edge that crosses the middle is its own mirror image.
             Some(m) if m == edge && (t - 0.5).abs() < 0.05 => at[0].1 = 0.5,
             Some(m) => at.push((m, 1.0 - t)),
@@ -734,7 +893,7 @@ impl Design {
         self.alter(id, |_| ());
     }
 
-    fn insert(&mut self, id: u32, edge: usize, t: f32) {
+    pub(super) fn insert(&mut self, id: u32, edge: usize, t: f32) {
         let Some(p) = self.piece_mut(id) else { return };
         let (Some((line, i, j)), Some([a, b, c, d])) = (p.ends(edge), p.bezier(edge)) else { return };
         // By length on the edge, by the curve's own number in its sums.
@@ -772,7 +931,8 @@ impl Design {
                     .into_iter()
                     .flat_map(|s| {
                         let (mine, other) = if side == 0 { (s.a, s.b) } else { (s.b, s.a) };
-                        let join = |a: Run, b: Run| if side == 0 { Seam { a, b } } else { Seam { a: b, b: a } };
+                        let join =
+                            |a: Run, b: Run| if side == 0 { Seam { a, b, ..s } } else { Seam { a: b, b: a, ..s } };
                         if mine.piece != id || mine.edge < edge {
                             return vec![s];
                         }
@@ -874,6 +1034,7 @@ impl Design {
         self.pieces.retain(|p| p.id != id);
         self.seams.retain(|s| s.a.piece != id && s.b.piece != id);
         self.pins.retain(|p| p.piece != id);
+        self.tacks.retain(|t| t.a.0 != id && t.b.0 != id);
         for p in &mut self.pieces {
             if p.twin == Some(id) {
                 p.twin = None;
@@ -907,7 +1068,7 @@ impl Design {
                 let (from, to) = if turned { (1.0 - r.from, 1.0 - r.to) } else { (r.from, r.to) };
                 Run { piece: new, edge, from, to }
             };
-            Seam { a: to(s.a), b: to(s.b) }
+            Seam { a: to(s.a), b: to(s.b), ..*s }
         }));
         self.pieces.push(q);
         Some(new)
@@ -948,7 +1109,7 @@ impl Design {
                 r.to = r.from + (r.to - r.from) * least / l.max(1e-3);
             }
         }
-        self.seams.push(Seam { a, b });
+        self.seams.push(Seam::new(a, b));
     }
 
     /// The same place on the other half of an even piece, or on its twin.
@@ -957,7 +1118,7 @@ impl Design {
         let at = *slice(&p.line(edge), 0.0, t).last()?;
         let (other, edge) = match p.twin.and_then(|t| self.piece(t)) {
             Some(twin) => (twin, p.across(edge)),
-            None if p.even => (p, p.pair(edge)?),
+            None if p.even => (p, p.pair_of(edge)?),
             None => return None,
         };
         Some((other.id, edge, nearest(&other.line(edge), vec2(-at.x, at.y)).0))
@@ -1065,8 +1226,9 @@ impl Design {
     pub fn cut(&self) -> Garment {
         let mut stops: Vec<Vec<Vec<f32>>> = self.pieces.iter().map(|p| vec![vec![0.0, 1.0]; p.edges()]).collect();
         let long: Vec<Vec<f32>> = self.pieces.iter().map(|p| (0..p.edges()).map(|e| p.length(e)).collect()).collect();
+        let seams = self.seams.iter().filter(|s| !s.off).filter_map(Seam::shut);
         let seams: Vec<(Seam, usize, usize)> =
-            self.seams.iter().filter_map(|s| Some((*s, self.index(s.a.piece)?, self.index(s.b.piece)?))).collect();
+            seams.filter_map(|s| Some((s, self.index(s.a.piece)?, self.index(s.b.piece)?))).collect();
         let mut add = |p: usize, e: usize, t: f32| {
             let list = &mut stops[p][e];
             // Closer than half a millimetre is the same place.
@@ -1117,7 +1279,9 @@ impl Design {
                 for w in stops[i][e].windows(2) {
                     list.push((w[0], w[1], edges.len()));
                     let finish = if at.raw { Finish::Plain } else { Finish::Hem };
-                    edges.push(Edge { line: slice(&line, w[0], w[1]), finish, segments: 1, elastic: at.elastic });
+                    let line = slice(&line, w[0], w[1]);
+                    let Point { elastic, fold, tape, .. } = at;
+                    edges.push(Edge { line, finish, segments: 1, elastic, fold, tape });
                 }
                 mine.push(list);
             }
@@ -1128,7 +1292,7 @@ impl Design {
                 tube.fold(None, |t: Option<(f32, f32)>, y| Some(t.map_or((y, y), |(a, b)| (a.min(y), b.max(y)))));
             let f = &self.fabrics[p.fabric.min(self.fabrics.len() - 1)];
             let inner = edges.split_off(mine[..p.points.len()].iter().map(Vec::len).sum());
-            let put = Put { spot: p.spot, slide: p.slide, out: p.out, tube };
+            let put = Put { spot: p.spot, slide: p.slide, out: p.out + f32::from(p.layer) * 2.0, tube };
             pieces.push(cloth::Piece {
                 name: mesh::name(&p.name),
                 material: f.material,
@@ -1140,8 +1304,10 @@ impl Design {
                 },
                 place: put.on(self.body, &outline),
                 flat: p.at,
-                give: f.give(p.grain),
+                give: f.give(p),
                 still: p.still,
+                layer: p.layer,
+                puff: p.puff * 40.0,
             });
             parts.push(mine);
         }
@@ -1167,10 +1333,26 @@ impl Design {
                     let n = piece.edges.len();
                     let edge = if e < n { &mut piece.edges[e] } else { &mut piece.inner[e - n] };
                     edge.finish = Finish::Seam;
+                    if s.fold != 0.0 {
+                        edge.fold = s.fold;
+                    }
                 }
             }
         }
         Garment { pieces, seams: sewn }
+    }
+
+    /// Without what is left out for now, if anything is.
+    pub fn worn(&self) -> Option<Self> {
+        let gone = |id: u32| self.piece(id).is_none_or(|p| p.off);
+        self.pieces.iter().any(|p| p.off).then(|| {
+            let mut d = self.clone();
+            d.seams.retain(|s| !gone(s.a.piece) && !gone(s.b.piece));
+            d.pins.retain(|p| !gone(p.piece));
+            d.tacks.retain(|t| !gone(t.a.0) && !gone(t.b.0));
+            d.pieces.retain(|p| !p.off);
+            d
+        })
     }
 
     /// The particles of a sewn garment that hold it up.
@@ -1211,13 +1393,13 @@ impl Design {
     /// Everywhere it takes print. A product needs at least one such place, so there always is one.
     pub fn prints(&self) -> Vec<(&Piece, Print)> {
         let mut all: Vec<(&Piece, Print)> = vec![];
-        for (piece, p) in self.pieces.iter().flat_map(|p| p.prints.iter().map(move |q| (p, q))) {
+        for (piece, p) in self.pieces.iter().filter(|p| !p.off).flat_map(|p| p.prints.iter().map(move |q| (p, q))) {
             let name = crate::own::free(&p.name, |n| all.iter().any(|a| a.1.name == n));
             all.push((piece, Print { name, ..p.clone() }));
         }
         if all.is_empty() {
             let size = |p: &&Piece| area(&p.outline());
-            let largest = self.pieces.iter().max_by(|a, b| size(a).total_cmp(&size(b)));
+            let largest = self.pieces.iter().filter(|p| !p.off).max_by(|a, b| size(a).total_cmp(&size(b)));
             all.extend(largest.map(|p| (p, p.print("Front"))));
         }
         all
@@ -1297,7 +1479,7 @@ mod tests {
         for n in 0..4 {
             let mut d = Design { pieces: vec![square(1, 10.0), square(2, 10.0)], ..Design::default() };
             for e in 0..4 {
-                d.seams.push(Seam { a: Run::whole(1, e), b: Run::whole(2, e) });
+                d.seams.push(Seam::new(Run::whole(1, e), Run::whole(2, e)));
             }
             let all = ends(&d);
             d.remove_point(1, None, n);

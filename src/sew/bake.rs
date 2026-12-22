@@ -8,14 +8,7 @@ use std::collections::HashMap;
 /// `thickness` is how far an open edge of each piece turns in on itself, cm. With `numbers`, one for each
 /// point of the pattern, those are kept where the distance to the nearest hem would be.
 pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32], numbers: Option<&[f32]>) -> Mesh {
-    let mut particle_normal = vec![Vec3::ZERO; c.pos.len()];
-    for t in &c.tris {
-        let p = t.map(|i| c.particle[i]);
-        let n = (c.pos[p[1]] - c.pos[p[0]]).cross(c.pos[p[2]] - c.pos[p[0]]);
-        for i in p {
-            particle_normal[i] += n;
-        }
-    }
+    let particle_normal = c.normals();
     let mut m = Mesh::default();
     for ((piece, cut), thickness) in g.pieces.iter().zip(&c.pieces).zip(thickness) {
         let first = m.indices.len() as u32;
@@ -23,7 +16,7 @@ pub fn mesh(g: &Garment, c: &Cloth, thickness: &[f32], numbers: Option<&[f32]>) 
         for i in cut.verts.clone() {
             m.vertices.push(Vertex {
                 pos: c.pos[c.particle[i]],
-                normal: particle_normal[c.particle[i]].normalize_or_zero(),
+                normal: particle_normal[c.particle[i]],
                 uv: c.uv[i],
                 ao: Vec2::ONE,
                 edge: numbers.map_or(c.edge[i], |n| Vec2::new(n[i], EDGE_MAX)),
