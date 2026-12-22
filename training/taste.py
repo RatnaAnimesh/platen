@@ -83,12 +83,83 @@ class Eye:
         return F.normalize(self.wake(words, "text.")(t).float(), dim=1)
 
 
-def picture(path):
-    """A picture file as it would look on white, square, without stretching it."""
-    img = Image.open(path).convert("RGBA")
+def picture(img):
+    """As it would look on white, square, without stretching it."""
+    img = img.convert("RGBA")
     page = Image.new("RGBA", (max(img.size),) * 2, "white")
     page.alpha_composite(img, tuple((page.width - s) // 2 for s in img.size))
     return np.asarray(page.convert("RGB").resize((SIDE, SIDE), Image.BICUBIC))
+
+
+def grey(pictures):
+    """Without colour, and all as light and as dark as each other."""
+    g = pictures.astype("f4") @ np.array([0.299, 0.587, 0.114], "f4")
+    lo, hi = (np.percentile(g, q, axis=(1, 2), keepdims=True) for q in (2, 98))
+    return np.repeat((((g - lo) / (hi - lo + 1e-3)).clip(0, 1) * 255)[..., None], 3, -1).astype("u1")
+
+
+def middle(im):
+    """The part of a photo of clothes where the print is."""
+    k = min(im.size) * 0.31
+    x, y = im.width / 2, im.height * 0.52
+    return im.crop((int(x - k), int(y - k), int(x + k), int(y + k)))
+
+
+class Taste:
+    """How good a hoodie looks to someone who likes what is in a folder of pictures.
+
+    Three things count: that it is like the pictures, whatever its colours; that it looks like a lot of work; and that it
+    looks good. The first is measured from the pictures and the others from what words mean to the eye.
+    """
+
+    WORDS = {
+        "effort": [
+            ("an intricate, highly detailed, hand-crafted hoodie", "a plain, simple hoodie"),
+            ("a hoodie covered in elaborate artwork that took weeks to make", "a cheap basic hoodie"),
+            ("richly embroidered, layered and patchworked clothing", "blank clothing"),
+        ],
+        "cool": [
+            ("a cool streetwear hoodie by a famous designer", "an ugly hoodie"),
+            ("good design", "bad design"),
+            ("a beautiful work of art on a hoodie", "a messy, cluttered, confusing print on a hoodie"),
+        ],
+    }
+
+    def __init__(self, model, liked, others=None):
+        """`others` are more photos of the same sort. They only show what a photo looks like, not what is liked."""
+        self.eye = Eye(model)
+        mine, rest = (sorted(p for p in Path(d).iterdir() if p.suffix in (".png", ".jpg")) if d else [] for d in (liked, others))
+        photos = [Image.open(p).convert("RGB") for p in mine + rest]
+        self.liked = []
+        for shots in (photos, [middle(p) for p in photos]):
+            v = self.look(grey(np.stack([picture(p) for p in shots])))
+            self.liked.append(F.normalize(v - v.mean(0), dim=-1)[: len(mine)])
+        unit = lambda t: F.normalize(self.eye.read([t]).float(), dim=-1)[0]
+        self.words = {k: sum(unit(a) - unit(b) for a, b in v) for k, v in self.WORDS.items()}
+        self.usual = None
+
+    def look(self, pictures):
+        return torch.cat([self.eye.see(pictures[i : i + 64]).float() for i in range(0, len(pictures), 64)])
+
+    def __call__(self, shots):
+        """Of n hoodies from the front and the back (n × 2 × 448 × 448 × 3): the marks for each, and what they look like.
+
+        The first lot it is shown sets what is usual. Marks say how far above that something is, in standard deviations.
+        """
+        n, flat = len(shots), shots.reshape(-1, 448, 448, 3)
+        small = np.stack([np.asarray(Image.fromarray(a).resize((SIDE, SIDE), Image.LANCZOS)) for a in flat])
+        seen = [self.look(grey(small)), self.look(grey(flat[:, 132:356, 112:336])), self.look(small)]
+        if fresh := self.usual is None:
+            self.usual = [v.mean(0) for v in seen]
+        away = [F.normalize(v - m, dim=-1) for v, m in zip(seen, self.usual)]
+        marks = {"taste": sum((v @ m.T).topk(3, 1).values.mean(1) for v, m in zip(away, self.liked))}
+        for k, w in self.words.items():
+            marks[k] = sum(F.normalize(v, dim=-1) @ w for v in seen)
+        marks = {k: v.view(n, 2).mean(1).cpu() for k, v in marks.items()}
+        if fresh:
+            self.scale = {k: (v.mean(), v.std()) for k, v in marks.items()}
+        marks = {k: (v - self.scale[k][0]) / self.scale[k][1] for k, v in marks.items()}
+        return marks, F.normalize(torch.cat(away[:2], 1).view(n, -1), dim=-1).cpu()
 
 
 if __name__ == "__main__":  # python taste.py FOLDER_OF_THE_MODEL: a quick check that it can see and read

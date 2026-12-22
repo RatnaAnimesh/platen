@@ -178,6 +178,12 @@ fn main() {
         draw::run(rest).expect("it can be drawn");
         return;
     }
+    if let [flag, rest @ ..] = &args[..]
+        && flag == "--keep"
+    {
+        draw::keep(rest).expect("it can be kept");
+        return;
+    }
     let spacing = args.first().and_then(|a| a.parse().ok()).unwrap_or(4.0);
     let bodies = Wardrobe::default();
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
