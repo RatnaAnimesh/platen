@@ -48,7 +48,8 @@ On the product:
 | Straighten up again | Double-click |
 | Undo, redo | Cmd Z, Shift Cmd Z (Ctrl on Windows and Linux) |
 | Switch view | Cmd 1 to Cmd 6 |
-| Open a project, export | Cmd O, Cmd E |
+| Add artwork, export | Cmd O, Cmd E |
+| See all of this in Platen | ? |
 
 ### Words
 

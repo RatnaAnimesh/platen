@@ -22,6 +22,10 @@ your own.
 - **Designs one for you.** Say what it should be about, or nothing at all, and Platen draws six pieces on your
   garment: cranes on a rust sun, a snowy peak, a peony in gold. One strong picture on plain cloth, some with a sewn-on patch. It works on your computer, with no
   AI service behind it. [How it learned](docs/designer.md).
+- **Writes words.** Type them on the garment in any font you have, bend them into an arch or a circle, outline them or give them a shadow. They stay
+  words until you say otherwise, and print shops never need the font.
+- **Tidies your artwork.** One button takes the plain background off a logo, so it does not print as a box. Duplicate a piece, mirror it, or
+  put it on the other side as well.
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
   No model? Describe the product to an AI chat you already use, and paste its answer.
@@ -39,6 +43,8 @@ your own.
   design is hard to see. Sizes are drawn to one scale, because a print does not grow with the shirt.
 - **Exports what a print shop asks for.** Mockups up to 4000 px, transparent 300 DPI print files at true size,
   screen-print films with a white underbase and registration marks, and a spec sheet with placements and inks.
+- **Shows it to your friends.** One file they open in any browser to turn the garment round and try its colours, and a moving picture for chats.
+- **Counts the order.** How many of each colour and size, what the run costs, and after how many it has paid for itself.
 
 ![One design covering a whole T-shirt, hoodie, long sleeve, tote bag and sweatshirt, running across their seams](docs/images/allover.jpg)
 

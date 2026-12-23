@@ -303,6 +303,8 @@ pub struct App {
     /// The editors found on this computer. Looked for again whenever the window is returned to.
     installed: Vec<&'static str>,
     want: Want,
+    /// The card with keys and gestures is up.
+    help: bool,
     export: Option<(f32, String, Arc<AtomicBool>)>,
     toast: Option<Toast>,
     /// A newer version that is already installed, and where: it starts next time.
@@ -365,6 +367,7 @@ impl App {
             closing: None,
             installed: vec![],
             want: Want::default(),
+            help: false,
             export: None,
             toast: None,
             newer: None,
@@ -1176,6 +1179,9 @@ impl App {
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return; // the keys below belong to whatever has the focus
         }
+        if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
+            self.help = !self.help;
+        }
         if self.view == View::Pattern {
             return self.table_keys(ui);
         }
@@ -1287,6 +1293,7 @@ impl eframe::App for App {
         }
         self.toast(ui, full);
         self.offer_update(ui);
+        self.show_help(ui);
         self.ask_to_close(ui);
     }
 

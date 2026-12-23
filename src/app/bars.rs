@@ -16,6 +16,7 @@ use platen::{craft, designer};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
+const GUIDE: &str = "https://github.com/RatnaAnimesh/platen/blob/main/docs/guide.md";
 pub const TAG: f32 = 312.0;
 const LEFT: f32 = 168.0;
 const TOP: f32 = 58.0;
@@ -184,6 +185,49 @@ impl App {
         });
     }
 
+    /// What can be done without a button, on one card.
+    pub fn show_help(&mut self, ui: &Ui) {
+        if !self.help {
+            return;
+        }
+        let look = self.look.on_tag();
+        let cmd = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let lines = [
+            ("Turn the product", "Drag the background".to_string()),
+            ("Straighten it up", "Double-click".into()),
+            ("Move closer, or aside", "Scroll, or Shift and drag".into()),
+            ("Move artwork", "Drag it. Alt lets go of the centre line".into()),
+            ("Resize or turn artwork", "Drag a corner, or just outside one".into()),
+            ("Nudge it 1 mm, or 1 cm", "Arrow keys, or with Shift".into()),
+            ("Make another, or remove it", format!("{cmd} D, or Delete")),
+            ("Add artwork", format!("{cmd} O, {cmd} V, or drop a file")),
+            ("Undo, redo", format!("{cmd} Z, Shift {cmd} Z")),
+            ("Switch view", format!("{cmd} 1 to {cmd} 6")),
+            ("Export", format!("{cmd} E")),
+            ("Show this card", "?".into()),
+        ];
+        let frame = egui::Frame::popup(ui.style()).inner_margin(22);
+        let shown = egui::Modal::new(egui::Id::unique("help")).frame(frame).show(ui.ctx(), |ui| {
+            ui.label(RichText::new("Keys and gestures").font(strong(20.0)));
+            ui.add_space(6.0);
+            egui::Grid::new("keys").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                for (what, how) in lines {
+                    ui.label(small(&look, what));
+                    ui.label(how);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let done = solid(ui, &look, "Close").clicked();
+                ui.hyperlink_to(RichText::new("Read the whole guide").underline(), GUIDE);
+                done
+            })
+            .inner
+        });
+        self.help = !(shown.inner || shown.should_close());
+    }
+
     /// Asks about a newer version when Platen has just been opened.
     pub fn offer_update(&mut self, ui: &Ui) {
         let Some((version, wanted)) = self.offer.clone() else { return };
@@ -302,6 +346,10 @@ impl App {
         }
         if row(ui, "Show this project’s files").clicked() {
             reveal(&self.dir);
+        }
+        if row(ui, "Keys and gestures").clicked() {
+            self.help = true;
+            ui.close();
         }
         let others: Vec<_> = home::projects().into_iter().filter(|p| *p != self.dir).take(8).collect();
         if !others.is_empty() {
@@ -542,7 +590,7 @@ impl App {
             ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
                 let item = self.project.item_mut();
-                let fits = ((at.width() * 0.6) / 37.0) as usize;
+                let fits = ((at.width() * 0.44) / 37.0) as usize;
                 for d in item.lineup.iter().take(fits.max(3)) {
                     if chip(ui, &look, d.rgb, 28.0, *d == item.color, &d.name).clicked() {
                         item.color = d.clone();

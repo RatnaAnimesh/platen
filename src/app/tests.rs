@@ -378,6 +378,17 @@ fn an_order_is_counted_priced_and_can_be_taken_back() {
 }
 
 #[test]
+fn keys_and_gestures_are_on_a_card() {
+    let mut d = Desk::new("help");
+    d.ui.input_mut().events.push(egui::Event::Text("?".into()));
+    d.ui.run_steps(4);
+    assert!(d.ui.query_by_label("Double-click").is_some());
+    d.press("Close");
+    d.ui.run_steps(4);
+    assert!(d.ui.query_by_label("Double-click").is_none());
+}
+
+#[test]
 fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
     let mut d = Desk::new("drop");
     let file = d.dir.join("My logo.png");
