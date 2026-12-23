@@ -33,7 +33,8 @@ jobs:
         if: github.event_name == 'pull_request' # a release should not have to wait for somebody else's server
         run: cargo test --locked --lib sculta -- --ignored
       - name: The real editors, inside a window
-        if: github.event_name == 'pull_request' && runner.os != 'Linux'
+        # VectorCraft does not get ready in five minutes on GitHub's Intel Macs. Ten seconds do on one with an Apple chip.
+        if: github.event_name == 'pull_request' && (runner.os == 'Windows' || runner.arch == 'ARM64')
         run: cargo run --locked --example editors -- "${{ runner.temp }}/editors"
   lint:
     runs-on: ubuntu-latest

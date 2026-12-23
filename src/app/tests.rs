@@ -50,7 +50,7 @@ impl Desk {
     fn until(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
         let t = Instant::now();
         while !ok(self.ui.state()) {
-            assert!(t.elapsed() < Duration::from_secs(600), "waited too long until {what}");
+            assert!(t.elapsed() < Duration::from_secs(180), "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
             self.ui.step();
         }
@@ -1224,7 +1224,8 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     d.ui.run_steps(5);
     d.press("Show");
     d.press("Stretch");
-    d.until("the colours have changed", |a| a.table.map == platen::sew::live::Map::Stretch);
+    // Whoever has heard of the colours has heard before that the seam is gone.
+    d.until("the colours have changed", |a| a.table.look.as_ref().is_some_and(|l| l.heat));
     // The bar ends 348 from the right, where the tag begins.
     let mut bar: Vec<_> = ["Body", "Show", "Walk", "Wind", "Cut open"].map(|n| (n, d.button(n).rect())).to_vec();
     bar.push(("the scale", d.ui.get_by_label("+20%").rect()));
