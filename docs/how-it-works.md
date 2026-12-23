@@ -17,6 +17,10 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/art.rs`](../src/art.rs), [`src/shelf.rs`](../src/shelf.rs) | Reading and resizing artwork, in linear light; remembering what has been opened |
 | [`src/study.rs`](../src/study.rs) | Looking at artwork once, then answering “will this print?” instantly |
 | [`src/prep.rs`](../src/prep.rs) | Ink separation, halftones, knockout, die-cut outlines |
+| [`src/words.rs`](../src/words.rs) | Words set in a font, bent and outlined, as a drawing that needs no font |
+| [`src/cutout.rs`](../src/cutout.rs) | Taking a plain background off a picture |
+| [`src/order.rs`](../src/order.rs) | How many to have made, and what it comes to |
+| [`src/spin.rs`](../src/spin.rs) | A garment to turn round, as one page and as a moving picture |
 | [`src/print.rs`](../src/print.rs), [`src/pdf.rs`](../src/pdf.rs), [`src/export.rs`](../src/export.rs) | Print files, films, spec sheets, mockups |
 | [`src/render/`](../src/render) | The renderer: [wgpu](https://wgpu.rs) and one [shader](../src/render/cloth.wgsl) |
 | [`src/psd.rs`](../src/psd.rs) | Reading the finished picture out of a Photoshop file |

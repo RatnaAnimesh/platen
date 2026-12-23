@@ -52,7 +52,7 @@ check for printing must find nothing that would ruin it.
 What to know before relying on it:
 
 - Much of the calm comes from the rules, and all the marks are its own judge’s opinion. Nobody has been asked yet which they would wear.
-- The judge went by forty cuttings from the pictures of one person. It knows what they like and not what they dislike.
+- The judge went by forty pictures that one person likes. It knows what they like and not what they dislike.
 - It practised on hoodies only. T-shirts, long sleeves and sweatshirts get the same designs, fitted to them.
 - Nothing has been printed yet.
 
