@@ -8,7 +8,7 @@ use eframe::egui::{
     Ui, pos2, vec2,
 };
 use egui::accesskit::Role;
-use platen::project::{art_path, free_name, presets};
+use platen::project::{art_path, presets};
 use platen::words::{self, Font, Lines, Style, Words};
 use platen::{art, shelf};
 use std::collections::HashMap;
@@ -76,10 +76,8 @@ impl App {
 
     /// A file for words that neither the folder nor the project knows yet.
     pub fn free_words(&self) -> String {
-        let taken = |f: &String| self.project.words.contains_key(f);
-        let named = |n: u32| free_name(&self.dir.join("art"), &format!("Words {n}"), "svg");
-        let file = |p: std::path::PathBuf| format!("art/{}", p.file_name().unwrap_or_default().to_string_lossy());
-        (1..).map(|n| file(named(n))).find(|f| !taken(f)).expect("endless names")
+        let free = |f: &String| !self.project.words.contains_key(f) && !self.dir.join(f).exists();
+        (1..).map(|n| format!("art/Words {n}.svg")).find(free).expect("endless names")
     }
 
     /// Bring the files up to what the project says, after typing as after undo.

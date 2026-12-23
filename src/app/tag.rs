@@ -172,8 +172,11 @@ impl App {
         else {
             return;
         };
-        let uv = Rect::from_min_max(pos2(seen[0], seen[1]), pos2(seen[2], seen[3]));
+        let mut uv = Rect::from_min_max(pos2(seen[0], seen[1]), pos2(seen[2], seen[3]));
         let size = t.resolution_vec2() * uv.size();
+        if l.flip {
+            (uv.min.x, uv.max.x) = (uv.max.x, uv.min.x);
+        }
         let fit = rect.shrink(rect.height() * 0.07);
         let k = (fit.width() / size.x).min(fit.height() / size.y);
         p.image(t.id(), Rect::from_center_size(rect.center(), size * k), uv, Color32::WHITE);
@@ -209,6 +212,23 @@ impl App {
                     if ui.add(wide("Replace file…")).clicked() {
                         let spot = super::Spot { replace: Some(n), ..self.spot() };
                         self.pick("Replace artwork", spot);
+                        ui.close();
+                    }
+                    if ui.add(wide("Duplicate")).clicked() {
+                        self.again(n, area);
+                        ui.close();
+                    }
+                    if !self.item().all_over(&layer) {
+                        for a in self.product().areas.iter().filter(|a| a.name != area.name) {
+                            if ui.add(wide(&format!("Also on the {}", a.name.to_lowercase()))).clicked() {
+                                self.again(n, a);
+                                ui.close();
+                            }
+                        }
+                    }
+                    if ui.add(wide("Mirror")).clicked() {
+                        let seen = self.seen(&layer);
+                        self.project.item_mut().layers[n].mirror(seen);
                         ui.close();
                     }
                     if ui.add(wide(if layer.hidden { "Show" } else { "Hide" })).clicked() {
@@ -253,6 +273,23 @@ impl App {
             return;
         };
 
+        if known.study.plain.is_some() && !self.item().all_over(&layer) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                mark(ui, &look, Level::Warn);
+                ui.vertical(|ui| {
+                    ui.label("It will print as a box");
+                    ui.add(egui::Label::new(small(&look, "The plain background is part of the picture.")).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        let one = ui.button("Remove it").on_hover_text("Up to the edge of the drawing");
+                        let all = ui.button("Holes too").on_hover_text("Also inside it, as in the middle of an O");
+                        if one.clicked() || all.clicked() {
+                            self.cut_out(&layer.file, all.clicked());
+                        }
+                    });
+                });
+            });
+        }
         let mut l = layer.clone();
         ui.add_space(5.0);
         self.checks(ui, &mut l, &known.study);

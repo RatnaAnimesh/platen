@@ -20,6 +20,7 @@ use eframe::egui_wgpu::RenderState;
 use home::Settings;
 use look::Look;
 use notify::Watcher;
+use platen::art::PREVIEW_MAX;
 use platen::export::{self, Want};
 use platen::link::{self, Editor, Event, Live};
 use platen::products::{Area, Product};
@@ -27,7 +28,7 @@ use platen::project::{Dye, History, Item, Layer, Project, art_path, free_name, s
 use platen::render::{Camera, Canvas, Renderer, Scene, Texture};
 use platen::shelf::{self, Art, Shelf};
 use platen::update;
-use platen::{craft, designer};
+use platen::{craft, cutout, designer};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,6 +129,13 @@ enum Msg {
         file: String,
         art: Art,
         spot: Spot,
+    },
+    /// A picture without its background, and the file it was made from.
+    CutOut {
+        project: PathBuf,
+        from: String,
+        file: String,
+        art: Art,
     },
     Made {
         editor: &'static Editor,
@@ -600,6 +608,56 @@ impl App {
         });
     }
 
+    /// Take the plain background off a picture, in a file of its own: the original stays as it is.
+    fn cut_out(&mut self, from: &str, inside: bool) {
+        let Some(path) = art_path(&self.dir, from) else { return };
+        self.say("Removing the background…".into(), None);
+        let (project, from) = (self.dir.clone(), from.to_string());
+        self.post.later(move || {
+            let cut = || {
+                let img = link::read(&path, PREVIEW_MAX)?;
+                let ground = cutout::ground(&img).ok_or("There is no plain background to remove")?;
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let to = free_name(&project.join("art"), &format!("{stem} cut out"), "png");
+                platen::print::write_png(&to, &cutout::cut(img, ground, inside), 300.0)?;
+                let file = format!("art/{}", to.file_name().unwrap_or_default().to_string_lossy());
+                Ok::<_, String>((file, Art::open(&to)?))
+            };
+            match cut() {
+                Ok((file, art)) => Msg::CutOut { project: project.clone(), from: from.clone(), file, art },
+                Err(e) => Msg::Failed(e),
+            }
+        });
+    }
+
+    /// Put another of a piece of artwork on this product, on the same side or on another.
+    fn again(&mut self, n: usize, to: &'static Area) {
+        let mut l = self.item().layers[n].clone();
+        let seen = self.seen(&l);
+        // Words that are typed twice are changed one at a time.
+        if let Some(w) = self.project.words.get(&l.file).cloned() {
+            l.file = self.free_words();
+            self.project.words.insert(l.file.clone(), w);
+        }
+        if l.area == to.name {
+            (l.x, l.y) = (l.x + 2.0, l.y + 2.0);
+        } else {
+            let (room, size) = (to.size(self.item().large), l.drawn(seen));
+            let top = -l.outline(seen, glam::Vec2::ZERO).0.y - size.y / 2.0;
+            let k = (room.x / size.x).min(room.y / size.y).min(1.0);
+            l.width *= k;
+            l.align(seen, glam::vec2(0.0, top.clamp(0.0, (room.y - size.y * k).max(0.0))));
+            l.area = to.name.into();
+        }
+        let item = self.project.item_mut();
+        item.layers.push(l);
+        let last = item.layers.len() - 1;
+        self.select(Some(last));
+        if self.view == View::Worn {
+            self.face(to.name);
+        }
+    }
+
     fn place(&mut self, file: String, art: Art, spot: &Spot, whole: bool) {
         if spot.project != self.dir {
             return; // the person has moved on to another project
@@ -993,6 +1051,14 @@ impl App {
                     self.cut = (0, Some(key));
                 }
                 Msg::Added { file, art, spot } => self.place(file, art, &spot, false),
+                Msg::CutOut { project, from, file, art } => {
+                    if project == self.dir {
+                        self.took(file.clone(), art, None);
+                        let all = self.project.items.iter_mut().flat_map(|i| &mut i.layers);
+                        all.filter(|l| l.file == from).for_each(|l| l.file.clone_from(&file));
+                        self.say("Background removed. Undo brings it back.".into(), None);
+                    }
+                }
                 Msg::Made { editor, file, art, spot } => {
                     let here = spot.project == self.dir;
                     self.place(file.clone(), art, &spot, true);
@@ -1117,6 +1183,9 @@ impl App {
             self.view = View::Worn;
         }
         let Some(n) = self.selected else { return };
+        if hit(cmd, Key::D) {
+            return self.again(n, self.area());
+        }
         if hit(Modifiers::NONE, Key::Escape) {
             self.selected = None;
         } else if hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace) {

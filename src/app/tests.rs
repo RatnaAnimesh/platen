@@ -319,6 +319,44 @@ fn words_are_typed_on_the_garment_changed_and_taken_back() {
 }
 
 #[test]
+fn a_piece_is_repeated_mirrored_and_loses_its_background() {
+    let mut d = Desk::new("again");
+    let file = d.dir.join("Badge.png");
+    let badge = |x: u32, y: u32| {
+        let ink = (100..300).contains(&x) && (80..400).contains(&y);
+        image::Rgba(if ink { [30, 60, 140, 255] } else { [255; 4] })
+    };
+    image::RgbaImage::from_fn(900, 600, badge).save(&file).unwrap();
+    d.ui.input_mut().dropped_files.push(dropped(&file));
+    d.until("the badge is on the shirt", |a| a.item().layers.len() == 2);
+    d.ui.run_steps(5);
+    assert!(d.ui.query_by_label("It will print as a box").is_some());
+    d.press("Remove it");
+    d.until("the white is gone", |a| a.item().layers[1].file == "art/Badge cut out.png");
+    d.ui.run_steps(3);
+    assert!(d.ui.query_by_label("It will print as a box").is_none());
+    let (at, _) = d.outline();
+
+    // Mirrored, what is drawn stays put, though it sits off the middle of its file.
+    d.press("More");
+    d.press("Mirror "); // the space keeps what is in the menu to the left
+    let l = d.ui.state().item().layers[1].clone();
+    assert!(l.flip && d.outline().0.distance(at) < 1e-3, "{} {at}", d.outline().0);
+
+    d.ui.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    d.ui.run_steps(3);
+    assert!((d.outline().0 - at).abs_diff_eq(glam::vec2(2.0, -2.0), 1e-3), "a little beside the first");
+    d.press("More");
+    d.press("Also on the back ");
+    let a = d.ui.state();
+    let l = &a.item().layers[3];
+    assert_eq!((a.item().layers.len(), l.area.as_str(), a.area), (4, "Back", "Back"));
+    assert!(l.flip && l.file == "art/Badge cut out.png");
+    let found = platen::study::check(&a.known(&l.file).unwrap().study, l, a.item(), &a.item().color);
+    assert!(found.iter().all(|f| f.title != "Outside the print area"));
+}
+
+#[test]
 fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
     let mut d = Desk::new("drop");
     let file = d.dir.join("My logo.png");

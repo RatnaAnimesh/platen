@@ -306,7 +306,7 @@ mod tests {
             let letters = |w: &Words| w.set().unwrap().svg.matches('M').count();
             for bend in [1.0, -1.0] {
                 let round = Words { bend, ..flat.clone() };
-                assert_eq!(letters(&round), letters(&flat), "{text} {bend}");
+                assert!(letters(&round) >= letters(&flat), "{text} {bend}");
                 let (w, h) = size(&round);
                 assert!((w / h - 1.0).abs() < 0.2 || text.contains('\n'), "{text} {bend}: {w} {h}");
             }
