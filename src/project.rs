@@ -8,9 +8,12 @@ use crate::render::{Camera, Decal, Scene};
 use crate::seams::{self, Piece};
 use crate::sew::design::Design;
 use crate::study::Study;
+use crate::words::Words;
 use glam::{Vec2, vec2};
+use image::RgbaImage;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -48,6 +51,9 @@ pub struct Layer {
     pub aspect: f32,
     #[serde(default)]
     pub angle: f32,
+    /// Seen in a mirror.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
     pub method: Method,
     #[serde(default)]
     pub hidden: bool,
@@ -79,6 +85,9 @@ pub struct Project {
     pub items: Vec<Item>,
     pub current: usize,
     pub backdrop: [u8; 3],
+    /// Artwork that is words, by its file. The file has them as outlines, so nobody else needs the font.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub words: BTreeMap<String, Words>,
 }
 
 /// Art that ships inside the app, for the first project.
@@ -269,6 +278,7 @@ impl Item {
             width,
             aspect,
             angle: 0.0,
+            flip: false,
             method: product.methods[0],
             hidden: false,
             prep: Prep::default(),
@@ -327,9 +337,23 @@ impl Layer {
         self.width * self.aspect
     }
 
+    /// Show it in a mirror, with what is drawn staying where it is.
+    pub fn mirror(&mut self, v: [f32; 4]) {
+        let before = self.inner(v);
+        self.flip = !self.flip;
+        let after = self.inner(v);
+        (self.x, self.y) = (self.x + before.x - after.x, self.y + before.y - after.y);
+    }
+
+    /// The file's picture the way round it is printed.
+    pub fn facing(&self, img: RgbaImage) -> RgbaImage {
+        if self.flip { image::imageops::flip_horizontal(&img) } else { img }
+    }
+
     /// Centre of the drawn part, relative to the centre of the file, y down.
     fn inner(&self, v: [f32; 4]) -> Vec2 {
-        let off = vec2((v[0] + v[2]) / 2.0 - 0.5, (v[1] + v[3]) / 2.0 - 0.5) * vec2(self.width, self.height());
+        let side = if self.flip { -self.width } else { self.width };
+        let off = vec2((v[0] + v[2]) / 2.0 - 0.5, (v[1] + v[3]) / 2.0 - 0.5) * vec2(side, self.height());
         Vec2::from_angle(self.angle.to_radians()).rotate(off)
     }
 
@@ -380,7 +404,7 @@ impl Project {
             method: Method::Dtf,
             ..item.place(SAMPLE.0, 1400.0 / 1200.0, [0.13, 0.08, 0.87, 0.93], area)
         });
-        Self { version: VERSION, name: "High Tide".into(), items: vec![item], current: 0, backdrop: [0xC3, 0xD1, 0xD2] }
+        Self { version: VERSION, name: "High Tide".into(), items: vec![item], current: 0, backdrop: [0xC3, 0xD1, 0xD2], words: BTreeMap::new() }
     }
 
     pub fn blank(name: &str) -> Self {
@@ -394,6 +418,24 @@ impl Project {
 
     pub fn item_mut(&mut self) -> &mut Item {
         &mut self.items[self.current]
+    }
+
+    /// Change what some words say or how they look. Wherever they are printed, the letters stay as large as they were
+    /// and the first line where it was, unless they would no longer fit.
+    pub fn reword(&mut self, file: &str, new: Words) {
+        let old = self.words.insert(file.into(), new.clone());
+        let (Some(a), Some(b)) = (old.and_then(|o| o.set()), new.set()) else { return };
+        for item in &mut self.items {
+            let (product, large) = (item.product(), item.large);
+            for l in item.layers.iter_mut().filter(|l| l.file == file) {
+                let room = product.area(&l.area).map_or(WIDEST, |a| a.size(large).x);
+                let most = if l.width > room { WIDEST } else { room };
+                let before = l.height();
+                (l.width, l.aspect) = ((l.width * b.width / a.width).min(most), b.height / b.width);
+                let down = Vec2::from_angle(l.angle.to_radians()).rotate(vec2(0.0, (l.height() - before) / 2.0));
+                (l.x, l.y) = (l.x + down.x, l.y + down.y);
+            }
+        }
     }
 
     /// Switch product, carrying the main artwork over the first time a product is opened.
@@ -519,6 +561,7 @@ impl History {
         };
         a.name == b.name
             && a.backdrop == b.backdrop
+            && a.words == b.words
             && a.items.len() == b.items.len()
             && a.items.iter().zip(&b.items).all(|(a, b)| same(a, b))
     }

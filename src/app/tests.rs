@@ -265,6 +265,60 @@ fn a_design_is_asked_for_put_on_and_taken_off_again() {
 }
 
 #[test]
+fn words_are_typed_on_the_garment_changed_and_taken_back() {
+    let mut d = Desk::new("words");
+    d.press("Hoodie");
+    d.press("Back");
+    d.ui.run_steps(90);
+    let before = d.ui.state().item().layers.len();
+    d.press("Write words…");
+    let shows = |a: &App| {
+        let l = a.item().layers.last().unwrap();
+        let set = a.case.set.get(&l.file).map(|s| &s.0);
+        set.is_some()
+            && set == a.project.words.get(&l.file)
+            && a.known(&l.file).is_some_and(|k| (k.study.height as f32 / k.study.width as f32 / l.aspect - 1.0).abs() < 0.02)
+    };
+    d.until("they are there", shows);
+    let l = d.ui.state().item().layers.last().unwrap().clone();
+    assert_eq!((d.ui.state().item().layers.len(), l.area.as_str()), (before + 1, "Back"));
+
+    // The keyboard is already theirs, and the letters keep their size however many there are.
+    d.ui.run_steps(2);
+    d.ui.input_mut().events.push(egui::Event::Text("NIGHT".into()));
+    d.ui.run_steps(2);
+    d.until("the new ones are there", shows);
+    let night = d.ui.state().item().layers.last().unwrap().clone();
+    assert!(d.ui.state().project.words[&l.file].text == "NIGHT" && night.file == l.file);
+    d.ui.input_mut().events.push(egui::Event::Text("\nSWIM".into()));
+    d.ui.run_steps(2);
+    d.until("both lines are there", shows);
+    let both = d.ui.state().item().layers.last().unwrap().clone();
+    assert!((both.width / night.width - 1.0).abs() < 0.05 && both.aspect > night.aspect * 1.8, "{night:?} {both:?}");
+    assert!((both.y - both.height() / 2.0 - (night.y - night.height() / 2.0)).abs() < 1e-3, "down from the same line");
+    d.press("Block");
+    d.press("Outline");
+    d.until("they are dressed", shows);
+    let file = d.ui.state().dir.join(&l.file);
+    let svg = std::fs::read_to_string(&file).unwrap();
+    assert!(svg.contains("stroke") && !svg.contains("<text"), "anyone can open it");
+
+    // Back to plain, in the file too.
+    d.ui.ctx.memory_mut(|m| m.stop_text_input());
+    d.ui.run_steps(3);
+    d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    d.ui.run_steps(3);
+    d.until("that is undone", shows);
+    assert!(std::fs::read_to_string(&file).unwrap() != svg);
+    d.until("it is saved", |a| a.project == a.saved);
+    assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+
+    // Whoever draws in the file makes it a drawing.
+    std::fs::write(&file, &svg).unwrap();
+    d.until("it is noticed", |a| !a.project.words.contains_key(&l.file));
+}
+
+#[test]
 fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
     let mut d = Desk::new("drop");
     let file = d.dir.join("My logo.png");

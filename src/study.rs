@@ -1,5 +1,6 @@
 //! Looking at artwork once, closely, so that every question about printing it is then instant.
 
+use crate::cutout;
 use crate::own::STRETCHED;
 use crate::prep::{Edges, Histogram, distance_to};
 use crate::products::{INCH, Method, Product};
@@ -17,6 +18,8 @@ pub struct Study {
     pub visible: [f32; 4],
     pub histogram: Histogram,
     pub inks_needed: usize,
+    /// The colour of a plain background that would print as a box.
+    pub plain: Option<[u8; 3]>,
     /// Fonts the file asks for that this computer lacks.
     pub missing_fonts: Vec<String>,
     /// Share of the drawn area that is see-through, not counting smoothed outlines.
@@ -66,6 +69,7 @@ impl Study {
             height,
             vector,
             missing_fonts: vec![],
+            plain: if vector { None } else { cutout::ground(img) },
             visible,
             inks_needed: histogram.inks_needed(8),
             histogram,

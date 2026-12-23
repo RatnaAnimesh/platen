@@ -3,6 +3,7 @@
 mod bars;
 mod desk;
 pub mod home;
+mod lettering;
 mod look;
 mod own;
 mod pattern;
@@ -157,6 +158,10 @@ enum Msg {
         own: Result<platen::own::Own, String>,
         project: PathBuf,
     },
+    /// The fonts that have every letter of a text.
+    Fonts(String, Vec<platen::words::Font>),
+    /// A font's name written in it.
+    Sample(String, egui::ColorImage),
     /// What the designer thought of, and which time it was asked.
     Sketched(u32, sketch::Sketch, Vec<Texture>),
     OpenProject(PathBuf),
@@ -279,6 +284,7 @@ pub struct App {
     recipes: own::Recipes,
     table: pattern::Table,
     book: sketch::Book,
+    case: lettering::Case,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors open inside the window.
     rooms: HashMap<&'static str, desk::Room>,
@@ -344,6 +350,7 @@ impl App {
             recipes: own::Recipes::default(),
             table: pattern::Table::default(),
             book: sketch::Book::default(),
+            case: lettering::Case::default(),
             links: HashMap::new(),
             rooms: HashMap::new(),
             getting: HashSet::new(),
@@ -438,6 +445,7 @@ impl App {
         self.rooms.clear();
         self.table.clear();
         self.table.export = false;
+        self.open_case();
         self.selected = None;
         self.setup = false;
         self.view = View::Worn;
@@ -658,7 +666,7 @@ impl App {
             return;
         }
         // A change to a file that is already open arrives while it is still being written.
-        let wait = if slot.art.is_some() { 60 } else { 0 };
+        let wait = if slot.art.is_some() && !self.project.words.contains_key(file) { 60 } else { 0 };
         (slot.loading, slot.again) = (true, false);
         let file = file.to_string();
         self.post.later(move || {
@@ -997,7 +1005,7 @@ impl App {
                         let now = art_path(&self.dir, &file).map(|p| shelf::stamp(&p));
                         s.draft.is_none() && s.art.as_ref().map(|a| a.stamp) != now
                     });
-                    if stale {
+                    if stale && self.redrawn(&file) {
                         self.load(&file);
                     }
                 }
@@ -1008,6 +1016,8 @@ impl App {
                 Msg::GotSculta(done) => self.got_sculta(done),
                 Msg::Worn(n, look) => self.worn(n, look),
                 Msg::Sewn(old, done) => self.sewn(old, done),
+                Msg::Fonts(text, fonts) => self.got_fonts(text, fonts),
+                Msg::Sample(name, picture) => self.got_sample(name, picture),
                 Msg::Sketched(round, sketch, seen) => self.sketched(round, sketch, &seen),
                 Msg::OpenProject(dir) if self.may_leave() => self.open_project(home::open(&dir)),
                 Msg::OpenProject(_) => {}
@@ -1164,6 +1174,7 @@ impl eframe::App for App {
     /// unsaved changes do not wait.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.listen();
+        self.letter();
         self.rest(ctx);
         if let Some(t) = self.bench {
             self.measure(t);

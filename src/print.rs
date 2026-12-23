@@ -104,9 +104,9 @@ fn original(layer: &Layer, shelf: &Shelf, px: f32) -> Result<RgbaImage, String> 
     let want = ((layer.width * px).round() as u32).clamp(1, 20_000);
     let img = link::read(&shelf.path(&layer.file)?, want)?;
     if img.width() <= want {
-        return Ok(img);
+        return Ok(layer.facing(img));
     }
-    Ok(art::resize(&img, want, ((want as f32 * layer.aspect).round() as u32).max(1)))
+    Ok(layer.facing(art::resize(&img, want, ((want as f32 * layer.aspect).round() as u32).max(1))))
 }
 
 fn prepared(

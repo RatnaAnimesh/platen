@@ -94,7 +94,7 @@ impl App {
         for n in &here {
             let layer = self.item().layers[*n].clone();
             let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-            let name = stem(&layer.file);
+            let name = self.called(&layer.file);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Edit {name}")));
             let hot = r.hovered() || r.has_focus();
             ui.painter().rect_filled(rect, CornerRadius::same(6), if hot { look.line } else { look.wash });
@@ -113,6 +113,9 @@ impl App {
         }
         if solid(ui, &look, "Add artwork…").clicked() {
             self.pick("Add artwork", self.spot());
+        }
+        if ui.button("Write words…").clicked() {
+            self.write();
         }
         if designer::suits(self.item()) && ui.button("Design one for me…").clicked() {
             self.open_designer();
@@ -196,6 +199,13 @@ impl App {
                     let wide = |t: &str| {
                         Button::new(t.to_string()).frame_when_inactive(false).min_size(vec2(190.0, 28.0)).right_text("")
                     };
+                    if self.project.words.contains_key(&layer.file) {
+                        let r = ui.add(wide("Turn into a drawing"));
+                        if r.on_hover_text("To change its letters one by one. They can no longer be typed").clicked() {
+                            self.project.words.remove(&layer.file);
+                            ui.close();
+                        }
+                    }
                     if ui.add(wide("Replace file…")).clicked() {
                         let spot = super::Spot { replace: Some(n), ..self.spot() };
                         self.pick("Replace artwork", spot);
@@ -223,34 +233,13 @@ impl App {
             return; // just removed or moved
         }
 
-        let state = editors.iter().find_map(|e| self.links.get(e.name)).map(|l| l.1);
-        let draft = self.art.get(&layer.file).is_some_and(|s| s.draft.is_some());
-        ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
-            self.thumb(ui, &layer, rect);
-            ui.vertical(|ui| {
-                ui.add_space(3.0);
-                ui.add(egui::Label::new(RichText::new(stem(&layer.file)).font(strong(17.0))).truncate());
-                for e in &editors {
-                    if ui.button(format!("Edit in {}", e.name)).clicked() {
-                        self.edit(e, &layer.file);
-                    }
-                }
-            });
-        });
-        if editors.is_empty() {
-            self.missing(ui, link::editor_for(path));
+        let words = self.project.words.contains_key(&layer.file);
+        if words {
+            self.lettering(ui, &layer.file);
+        } else {
+            self.source(ui, &layer, &editors);
         }
-        let note = match state {
-            Some(LinkState::Opening) => Some("Opening…"),
-            Some(LinkState::Live) if draft => Some("Showing your unsaved changes."),
-            Some(LinkState::Live) => Some("Linked. Changes show here as you make them."),
-            Some(LinkState::OnSave) => Some("Changes show here when you save."),
-            None => None,
-        };
-        if let Some(t) = note {
-            ui.label(small(&look, t));
-        }
+        let layer = self.item().layers[n].clone(); // typing changes how wide it is
         if let Some(e) = self.art.get(&layer.file).and_then(|s| s.error.clone()) {
             ui.horizontal_top(|ui| {
                 mark(ui, &look, Level::Stop);
@@ -278,6 +267,45 @@ impl App {
             self.project.item_mut().wrap(n, known.study.visible);
             self.looks.clear(); // it may have gained a layer, and they are known by their number
         }
+    }
+
+    /// What a drawing is and where it can be changed.
+    fn source(&mut self, ui: &mut Ui, layer: &Layer, editors: &[&'static Editor]) {
+        let look = self.look.on_tag();
+        let path = Path::new(&layer.file);
+        let state = editors.iter().find_map(|e| self.links.get(e.name)).map(|l| l.1);
+        let draft = self.art.get(&layer.file).is_some_and(|s| s.draft.is_some());
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
+            self.thumb(ui, layer, rect);
+            ui.vertical(|ui| {
+                ui.add_space(3.0);
+                ui.add(egui::Label::new(RichText::new(stem(&layer.file)).font(strong(17.0))).truncate());
+                for e in editors {
+                    if ui.button(format!("Edit in {}", e.name)).clicked() {
+                        self.edit(e, &layer.file);
+                    }
+                }
+            });
+        });
+        if editors.is_empty() {
+            self.missing(ui, link::editor_for(path));
+        }
+        let note = match state {
+            Some(LinkState::Opening) => Some("Opening…"),
+            Some(LinkState::Live) if draft => Some("Showing your unsaved changes."),
+            Some(LinkState::Live) => Some("Linked. Changes show here as you make them."),
+            Some(LinkState::OnSave) => Some("Changes show here when you save."),
+            None => None,
+        };
+        if let Some(t) = note {
+            ui.label(small(&look, t));
+        }
+    }
+
+    /// Words go by what they say, and everything else by the name of its file.
+    fn called(&self, file: &str) -> String {
+        self.project.words.get(file).map_or_else(|| stem(file), |w| w.title().into())
     }
 
     /// Returns whether to print it over the whole garment, which takes more than this layer.

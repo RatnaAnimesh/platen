@@ -72,7 +72,7 @@ pub fn sticker_cut(item: &Item, art: impl Fn(&Layer) -> Option<std::sync::Arc<Ar
         let w = ((l.width * PX).round() as u32).clamp(1, 4096);
         let img = art::resize(&known.image, w, ((w as f32 * l.aspect).round() as u32).clamp(1, 4096));
         let moved = Layer { y: l.y + SIDE / 2.0 - area.top.y, ..l.clone() };
-        print::over(&mut sheet, &print::stamp(&img, &moved, (1024, 1024), PX));
+        print::over(&mut sheet, &print::stamp(&l.facing(img), &moved, (1024, 1024), PX));
     }
     prep::die_cut(&sheet, 0.25 * PX)
 }
@@ -425,6 +425,9 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
             page.text(columns[2].0, mid, 9.0, false, INK, &format!("{} × {} cm", cm(size.x), cm(size.y)));
             page.text(columns[2].0, mid + 0.45, 8.0, false, GREY, &format!("{} × {} in", inch(size.x), inch(size.y)));
             page.text(columns[3].0, mid, 9.0, false, INK, &position(item, l, seen));
+            if l.flip {
+                page.text(columns[1].0, mid + 0.45, 8.0, false, GREY, "mirrored");
+            }
             if l.angle.abs() > 0.05 {
                 page.text(columns[3].0, mid + 0.45, 8.0, false, GREY, &format!("turned {:.1}°", l.angle));
             }
