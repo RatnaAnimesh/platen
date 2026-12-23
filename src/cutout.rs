@@ -43,19 +43,17 @@ pub fn cut(mut img: RgbaImage, ground: [u8; 3], inside: bool) -> RgbaImage {
     let near: Vec<bool> =
         img.as_raw().par_chunks_exact(4).map(|p| oklab([p[0], p[1], p[2]]).distance(lab) < NEAR).collect();
     let mut gone = vec![false; w * h];
-    let mut stack = vec![];
-    let mut fill = |gone: &mut [bool], from: usize| {
-        let mut all = vec![from];
-        stack.push(from);
+    let fill = |gone: &mut [bool], from: usize| {
+        let (mut all, mut at) = (vec![from as u32], 0);
         gone[from] = true;
-        while let Some(i) = stack.pop() {
+        while let Some(i) = all.get(at).map(|i| *i as usize) {
+            at += 1;
             let (x, y) = (i % w, i / w);
             let next = [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (y > 0, i.wrapping_sub(w)), (y + 1 < h, i + w)];
             for (_, n) in next.into_iter().filter(|n| n.0) {
                 if near[n] && !gone[n] {
                     gone[n] = true;
-                    all.push(n);
-                    stack.push(n);
+                    all.push(n as u32);
                 }
             }
         }
@@ -77,7 +75,7 @@ pub fn cut(mut img: RgbaImage, ground: [u8; 3], inside: bool) -> RgbaImage {
                 }
             }
         }
-        specks.into_iter().for_each(|i| gone[i] = false);
+        specks.into_iter().for_each(|i| gone[i as usize] = false);
     }
 
     // Along the cut, pixels are part drawing and part background: find how much of each, and keep the drawing's part.

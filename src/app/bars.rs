@@ -3,8 +3,8 @@
 use super::look::{self, PAPERS, chip, choose, small, solid, strong, tick, word};
 use super::{App, Drag, View, home, wheel};
 use eframe::egui::{
-    self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
-    UiBuilder, pos2, vec2,
+    self, Align, Button, Color32, DragValue, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response,
+    RichText, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use platen::export::Want;
 use platen::link::{EDITORS, PHOTO, PHOTOSHOP, SITE};
@@ -154,6 +154,9 @@ impl App {
             let text = self.export.as_ref().map_or("Export".to_string(), |e| format!("Exporting {:.0}%", e.0 * 100.0));
             let r = solid(ui, &look, &text);
             panel(&r, RectAlign::BOTTOM_END, 300.0, |ui| self.export_panel(ui));
+            let order = word(ui, &look, "Order", FontId::proportional(14.5), false);
+            let wide = 150.0 + self.product().sizes.len() as f32 * 47.0;
+            panel(&order, RectAlign::BOTTOM_END, wide.max(300.0), |ui| self.order_panel(ui));
             let paper = word(ui, &look, "Backdrop", FontId::proportional(14.5), false);
             panel(&paper, RectAlign::BOTTOM_END, 226.0, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -338,6 +341,82 @@ impl App {
                 });
             }
         }
+    }
+
+    /// How many to have made, and what it comes to.
+    fn order_panel(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        let item = self.project.item_mut();
+        let sizes = item.product().sizes;
+        ui.label(RichText::new(format!("How many, {}", item.product().name.to_lowercase())).font(strong(15.0)));
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            egui::Grid::new("order").num_columns(sizes.len() + 1).spacing([5.0, 5.0]).show(ui, |ui| {
+                ui.label("");
+                for s in sizes {
+                    ui.label(small(&look, s.name));
+                }
+                ui.end_row();
+                for d in &item.lineup {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        let [r, g, b] = d.rgb;
+                        ui.painter().rect(rect, 4, Color32::from_rgb(r, g, b), (1.0, look.line), StrokeKind::Inside);
+                        ui.add_sized([90.0, 20.0], egui::Label::new(&d.name).truncate().halign(Align::Min));
+                    });
+                    for s in sizes {
+                        let mut n = item.order.of(&d.name, s.name);
+                        let what = format!("{}, {}", d.name, s.name);
+                        let r = ui.add_sized([42.0, 26.0], DragValue::new(&mut n).range(0..=99_999).speed(0.1));
+                        ui.ctx().accesskit_node_builder(r.id, |b| b.set_label(what.clone()));
+                        if r.on_hover_text(what).changed() {
+                            item.order.set(&d.name, s.name, n);
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.separator();
+        ui.label(RichText::new("What it costs").font(strong(15.0)));
+        ui.label(small(&look, "Type what your shop asks, in your own money."));
+        let o = &mut item.order;
+        egui::Grid::new("costs").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+            let fields = [
+                (&mut o.blank, "Blank", "One garment with nothing on it"),
+                (&mut o.print, "Printing", "Printing one"),
+                (&mut o.once, "Once", "However many there are: screens, setting up, delivery"),
+                (&mut o.price, "You sell at", "What somebody pays for one"),
+            ];
+            for (n, (value, name, about)) in fields.into_iter().enumerate() {
+                ui.label(name).on_hover_text(about);
+                let r = ui.add_sized([74.0, 28.0], DragValue::new(value).range(0.0..=1e7).speed(0.1).max_decimals(2));
+                ui.ctx().accesskit_node_builder(r.id, |b| b.set_label(name));
+                r.on_hover_text(about);
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        let pieces = platen::order::pieces(item);
+        let s = item.order.sums(pieces);
+        ui.add_space(4.0);
+        if pieces == 0 {
+            ui.label(small(&look, "Say how many you want and the sum appears here."));
+            return;
+        }
+        let many = if pieces == 1 { "1 piece".into() } else { format!("{pieces} pieces") };
+        let cost = if s.cost > 0.0 { format!(" for {:.2}, or {:.2} each", s.cost, s.each) } else { String::new() };
+        ui.label(RichText::new(many + &cost).font(strong(15.0)));
+        if item.order.price > 0.0 {
+            let end = if s.left < 0.0 {
+                format!("Sold out, you are {:.2} short.", -s.left)
+            } else {
+                format!("Sold out, {:.2} is left over.", s.left)
+            };
+            let even = s.even.filter(|_| s.cost > 0.0).map(|n| format!(" It has paid for itself after {n}."));
+            ui.label(end + &even.unwrap_or_default());
+        }
+        ui.label(small(&look, "The numbers of pieces go on the spec sheet for the shop. The money does not."));
     }
 
     fn export_panel(&mut self, ui: &mut Ui) {

@@ -38,6 +38,9 @@ On the product:
 | Resize it | Drag a corner |
 | Turn it | Drag just outside a corner |
 | Nudge it | Arrow keys for 1 mm, with Shift for 1 cm |
+| Make another | Cmd D (Ctrl D on Windows and Linux), or **More**, then **Duplicate** |
+| Put it on another side as well | **More**, then for example **Also on the back** |
+| Turn it to face the other way | **More**, then **Mirror** |
 | Remove it | Delete |
 | Turn the product | Drag the background, or bare cloth |
 | Slide the view | Hold Shift and drag, or use the right button |
@@ -46,6 +49,24 @@ On the product:
 | Undo, redo | Cmd Z, Shift Cmd Z (Ctrl on Windows and Linux) |
 | Switch view | Cmd 1 to Cmd 6 |
 | Open a project, export | Cmd O, Cmd E |
+
+### Words
+
+Press **Write words…** and type. They land on the side you are looking at, below what is there already if there is room. In the tag:
+
+- **Font**: every font on your computer that has the letters you typed, each shown in itself. Barlow comes with Platen.
+- **Look**: plain, with an outline, hollow, or with a shadow, in any colour.
+- **Shape**: bend them into an arch, a smile or a full circle, and set the room between letters and lines. With more than one line you
+  can line them up left, centred or right, or make every line as wide as the others.
+
+You can change words at any time. They are saved as outlines, so a print shop or a friend does not need the font. **More**, then
+**Turn into a drawing** ends the typing and leaves an SVG file for your editor. Check that a font’s licence allows what you sell.
+
+### Pictures with a plain background
+
+A logo with white around it prints as a white box. Platen says so in the tag. **Remove it** clears the background up to the edge
+of the drawing, and **Holes too** also clears it inside, as in the middle of an O. The result is a new file next to the original, just
+as large. It works on backgrounds of one colour, not on photographs of rooms or streets.
 
 ### Covering the whole garment
 
@@ -72,7 +93,8 @@ ink and one deep colour, sometimes with a small sewn-on patch or two.
 
 On the right you say what you would like, or leave it open:
 
-- **About**: hills, a mountain, the sea, a map, wind, reeds, the moon, a branch, peonies, koi, a moth, a snake or cranes.
+- **About**: hills, a mountain, the sea, a map, wind, reeds, the moon, a branch, peonies, koi, a moth, a snake, cranes, a
+  lily, a swallow, planets or a garland.
 - **Cloth**: dark, faded or pale.
 - **Patches**: with or without.
 
@@ -163,7 +185,6 @@ draw where it is sewn, and the thin line outside is where it is cut.
 | **Show: Stretch** | How much longer the cloth is than it was cut, up to 20% |
 | **Show: Tightness** | The same, against what this cloth can take |
 | **Show: Room** | How far it is from the body, up to 8 cm |
-
 | **Show: Pressure** | How hard it is held against the body |
 | **Walk**, **Wind** | Sets the wearer walking, and blows at them from the front |
 | **Cut open** | Takes away the cloth in front of a line that you move back through the body |
@@ -307,7 +328,11 @@ The same wheel is under **Backdrop**, and behind every ink of a screen print.
 
 Press **Export** and tick what you need. Everything goes to a new folder under `Exports`, so nothing is overwritten.
 
-- **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. “No background” makes transparent PNGs.
+- **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. Square,
+  or taller for a post or a story. “No background” makes transparent PNGs.
+- **To share**: for each product, a page that anyone can open in a browser to turn it round and try its colours, and a moving picture for chats and
+  posts. The page is one file and works without a connection. Some phones show attached pages as a still picture; there, send the
+  moving one.
 - **Print files**: transparent PNGs at the true size of the print area, 300 DPI. This is what Printful,
   Printify, Gelato and most shops ask for. For Merch by Amazon (4500 × 5400 px), tick “Printer takes oversize
   prints” on a T-shirt first.

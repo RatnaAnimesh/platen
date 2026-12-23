@@ -358,6 +358,21 @@ fn a_piece_is_repeated_mirrored_and_loses_its_background() {
 }
 
 #[test]
+fn an_order_is_counted_priced_and_can_be_taken_back() {
+    let mut d = Desk::new("order");
+    d.press("Order");
+    let colour = d.ui.state().item().lineup[0].name.clone();
+    d.type_into(&format!("{colour}, M"), "12");
+    d.type_into("Blank", "10");
+    d.type_into("Once", "30");
+    d.type_into("You sell at", "25");
+    d.ui.run_steps(3);
+    assert_eq!(d.ui.state().item().order.of(&colour, "M"), 12);
+    assert!(d.ui.query_by_label("12 pieces for 150.00, or 12.50 each").is_some());
+    assert!(d.ui.query_by_label_contains("150.00 is left over. It has paid for itself after 6.").is_some());
+}
+
+#[test]
 fn a_dropped_file_is_copied_into_the_project_and_placed_where_it_fell() {
     let mut d = Desk::new("drop");
     let file = d.dir.join("My logo.png");

@@ -4,6 +4,7 @@ use crate::art;
 use crate::dxf;
 use crate::mesh::Panel;
 use crate::model;
+use crate::order;
 use crate::paper;
 use crate::pdf::{Page, Pdf};
 use crate::prep;
@@ -488,6 +489,36 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
             page.line((L, y - 0.12), (R, y - 0.12), 0.3, RULE);
         }
         pdf.page(page);
+        if order::pieces(item) > 0 {
+            let mut page = Page::new(29.7, 21.0);
+            head(&mut page, ", how many");
+            let sizes = product.sizes;
+            // Sizes first, then the sum of each colour.
+            let at = |n: usize| 8.0 + n as f32 * (19.0 / (sizes.len() + 1) as f32).min(2.6);
+            let row = |p: &mut Page, y: f32, name: &str, bold: bool, cell: &dyn Fn(usize) -> String| {
+                p.text(L, y, 9.0, bold, INK, name);
+                (0..=sizes.len()).for_each(|n| p.text(at(n), y, 9.0, bold, INK, &cell(n)));
+                p.line((L, y + 0.2), (R, y + 0.2), 0.3, RULE);
+            };
+            row(&mut page, 3.8, "Garment colour", true, &|n| sizes.get(n).map_or("Total", |s| s.name).into());
+            let ordered = |d: &Dye, n: usize| match sizes.get(n) {
+                Some(s) => item.order.of(&d.name, s.name),
+                None => sizes.iter().map(|s| item.order.of(&d.name, s.name)).sum(),
+            };
+            let mut y = 4.5;
+            let wanted: Vec<&Dye> = item.lineup.iter().filter(|d| ordered(d, sizes.len()) > 0).collect();
+            for d in &wanted {
+                if y > 18.8 {
+                    pdf.page(std::mem::replace(&mut page, Page::new(29.7, 21.0)));
+                    head(&mut page, ", how many, continued");
+                    y = 3.8;
+                }
+                row(&mut page, y, &d.name, false, &|n| ordered(d, n).to_string());
+                y += 0.6;
+            }
+            row(&mut page, y + 0.1, "Total", true, &|n| wanted.iter().map(|d| ordered(d, n)).sum::<u32>().to_string());
+            pdf.page(page);
+        }
     }
     Ok(pdf.finish())
 }

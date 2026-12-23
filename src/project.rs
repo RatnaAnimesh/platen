@@ -1,6 +1,7 @@
 //! A project is a folder: `project.json` beside an `art` folder, and a `products` folder when it has
 //! products of its own. Everything else is derived.
 
+use crate::order::Order;
 use crate::own::{self, Own};
 use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
@@ -73,6 +74,9 @@ pub struct Item {
     #[serde(default)]
     pub large: bool,
     pub layers: Vec<Layer>,
+    /// How many are to be made.
+    #[serde(default, skip_serializing_if = "Order::is_empty")]
+    pub order: Order,
     /// A product added to this project. `product` is then the file its solid is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<Own>,
@@ -103,6 +107,7 @@ impl Item {
             color,
             large: false,
             layers: vec![],
+            order: Order::default(),
             own: None,
         }
     }
@@ -564,7 +569,8 @@ impl History {
     /// Looking at another product, size or colour is not a change to the work.
     fn same_work(a: &Project, b: &Project) -> bool {
         let same = |a: &Item, b: &Item| {
-            (&a.product, &a.own, &a.lineup, a.large, &a.layers) == (&b.product, &b.own, &b.lineup, b.large, &b.layers)
+            (&a.product, &a.own, &a.lineup, a.large, &a.layers, &a.order)
+                == (&b.product, &b.own, &b.lineup, b.large, &b.layers, &b.order)
         };
         a.name == b.name
             && a.backdrop == b.backdrop
