@@ -20,8 +20,9 @@ your own.
   you go. Add darts, pleats, zips and buttons, wear one garment over another, and let it walk. See where it is tight, grade it into
   sizes, and export the pattern: DXF for a cutting machine, pages to print at home, cutting layouts and a 3D model. [What it can and cannot do](docs/garments.md).
 - **Designs one for you.** Say what it should be about, or nothing at all, and Platen draws six pieces on your
-  garment: cranes on a rust sun, a snowy peak, a peony in gold. One strong picture on plain cloth, some with a sewn-on patch. It works on your computer, with no
-  AI service behind it. [How it learned](docs/designer.md).
+  garment: cranes on a rust sun, a snowy peak, a peony in gold. One strong picture on plain cloth, some with a sewn-on patch. Drop a folder of pictures you like
+  on it, screenshots and all, and it designs to your taste. It works on your computer, with no AI service behind it, and your pictures stay there.
+  [How it learned](docs/designer.md).
 - **Writes words.** Type them on the garment in any font you have, bend them into an arch or a circle, outline them or give them a shadow. They stay
   words until you say otherwise, and print shops never need the font.
 - **Tidies your artwork.** One button takes the plain background off a logo, so it does not print as a box. Duplicate a piece, mirror it, or
@@ -127,7 +128,7 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 - [How it works](docs/how-it-works.md), including how to add a garment
 - [Sewing garments](docs/garments.md): what is covered, what is not, and where it comes from
 - [A tailor that learns by sewing](docs/tailor.md): an experiment, not in the app yet
-- [How the designer works, and how to teach it your own taste](docs/designer.md)
+- [How the designer works, and how it learns your taste](docs/designer.md)
 - [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
 - [Take part](CONTRIBUTING.md)
 

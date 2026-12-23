@@ -265,6 +265,63 @@ fn a_design_is_asked_for_put_on_and_taken_off_again() {
 }
 
 #[test]
+fn pictures_somebody_likes_are_dropped_looked_at_and_gone_by() {
+    use platen::taste::Say;
+    let mut d = Desk::new("taste");
+    d.press("Hoodie");
+    d.press("Design one for me…");
+    let ready = |a: &App| a.view == View::Designer && !a.shelf.open && !a.shelf.looking() && a.book.ready();
+    d.until("it has thought of some", ready);
+    let before = d.ui.state().item().layers.len();
+
+    // Its own drawings of koi do for pictures: they are what it can draw.
+    let likes = home::root().join("Koi I like");
+    std::fs::create_dir_all(&likes).unwrap();
+    let print = |n: u64| {
+        let work = platen::designer::draw(&platen::designer::think([Some(9), None, Some(0)], n), n);
+        let p = work.prints.iter().max_by(|a, b| a.size.x.total_cmp(&b.size.x)).unwrap();
+        platen::art::read_svg(p.svg.as_bytes(), None, 600).unwrap()
+    };
+    (0..5).for_each(|n| print(n).save(likes.join(format!("{n}.png"))).unwrap());
+    std::fs::write(likes.join("torn.jpg"), "not a picture").unwrap();
+    d.ui.input_mut().dropped_files.push(dropped(&likes));
+    d.until("it is looking", |a| a.shelf.open);
+    d.until("it has looked, and drawn others", ready);
+    let a = d.ui.state();
+    assert_eq!((a.shelf.album().liked(), a.shelf.album().files.len()), (5, 6));
+    assert_eq!(a.item().layers.len(), before, "they are not artwork");
+    let said = &a.toast.as_ref().unwrap().text;
+    assert!(said.contains("5 pictures") && said.contains("koi") && said.contains("1 picture could not"), "{said}");
+    assert!(d.ui.query_by_label_contains("From 5 pictures you like: koi").is_some());
+
+    // The same folder again has nothing new in it.
+    d.ui.input_mut().dropped_files.push(dropped(&likes));
+    d.until("it says so", |a| a.toast.as_ref().is_some_and(|t| t.text.starts_with("Nothing new")));
+    d.press("Picture 2: you like it");
+    d.press("Picture 3: you like it");
+    d.press("Picture 3: never");
+    d.press("Design from these");
+    d.until("it has drawn others", ready);
+    let says = |a: &App| a.shelf.album().pictures.iter().map(|p| p.say).collect::<Vec<_>>();
+    assert_eq!(says(d.ui.state()), [Say::Like, Say::Never, Say::Skip, Say::Like, Say::Like]);
+
+    // It is there the next time Platen is opened, whatever the project.
+    let kept = platen::taste::Album::open(&home::root().join("taste.json"));
+    assert_eq!(kept.pictures.iter().map(|p| p.say).collect::<Vec<_>>(), says(d.ui.state()));
+
+    d.press("Anybody's");
+    assert!(d.ui.state().shelf.taste.is_none() && d.ui.state().shelf.album().liked() == 3);
+    d.press("Mine");
+    assert!(d.ui.state().shelf.taste.is_some());
+    d.press("See or add pictures…");
+    d.press("Forget them all…");
+    assert_eq!(d.ui.state().shelf.album().liked(), 3, "not at the first press");
+    d.press("Yes, forget them all");
+    assert!(d.ui.state().shelf.album().pictures.is_empty() && d.ui.state().shelf.taste.is_none());
+    assert_eq!(std::fs::read_dir(&likes).unwrap().count(), 6, "the files themselves are nobody's business");
+}
+
+#[test]
 fn words_are_typed_on_the_garment_changed_and_taken_back() {
     let mut d = Desk::new("words");
     d.press("Hoodie");
@@ -1303,7 +1360,7 @@ fn the_buttons_open_a_real_editor() {
 }
 
 /// `SHOT=file.png cargo test --bin platen shot -- --ignored` draws the window to a file.
-/// `SHOT_DIR` opens another project; `SHOT_PRESS` presses things first: "Sizes|XL|600,300|wait 5".
+/// `SHOT_DIR` opens another project; `SHOT_PRESS` does things first: "Sizes|XL|600,300|wait 5|drop picture.png".
 #[test]
 #[ignore = "draws pictures for people"]
 fn shot() {
@@ -1337,6 +1394,8 @@ fn shot() {
             }
         } else if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
             d.click(egui::pos2(x, y));
+        } else if let Some(path) = what.strip_prefix("drop ") {
+            d.ui.input_mut().dropped_files.push(dropped(Path::new(path)));
         } else {
             d.button(what).click();
         }

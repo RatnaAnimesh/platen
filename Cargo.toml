@@ -13,7 +13,7 @@ exclude = ["docs/images"]
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links", "wgpu_no_default_features", "wayland", "x11", "system_fonts"] }
 base64 = "0.23"
-bytemuck = { version = "1.25", features = ["derive"] }
+bytemuck = { version = "1.25", features = ["derive", "extern_crate_alloc"] }
 flate2 = { version = "1", features = ["zlib-rs"] } # also speeds up every PNG
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "gif"] }
@@ -37,6 +37,10 @@ wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+
+# Large matrices, which a Mac has a library of its own for.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+matrixmultiply = "0.3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

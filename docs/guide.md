@@ -107,6 +107,26 @@ editor.
 
 It draws on your computer, without a connection. [How it works](designer.md).
 
+### Show it what you like
+
+With the Designer open, drop pictures you like on the window, or a whole folder of them. **Choose a folder…** and **Choose pictures…** under
+**Your taste** do the same. Photos of clothes, art, posters and flowers are all fine, and so are screenshots of a page full of
+pictures: each picture on it is cut out and looked at by itself. PNG, JPEG, WebP, TIFF and GIF work everywhere, and on a Mac HEIC and AVIF as well.
+
+The first time, Platen fetches what it looks with. That is 50 MB, once. After that it needs no connection, and your pictures never leave your
+computer. You can go on working while it looks. **Stop** keeps what it has seen so far.
+
+Then it draws six hoodies to your taste, and the tag says what you lean to. What you ask for under **About**, **Cloth** and **Patches** still counts.
+
+- **Mine** and **Anybody’s** switch between your taste and none in particular.
+- **See or add pictures…** shows them all. Press one if you would never wear it, and again to leave it out. What was not clothes or art,
+  such as a screenshot of an app, is left out already.
+- Pictures in a folder called `no`, `never`, `dislike` or `hate` count as what you would never wear.
+- Give it the same folder again when there is more in it. Only what is new is looked at.
+- **Forget them all…** forgets them. Your own files stay where they are.
+
+Your taste goes with you and not with a project. It is one file, `~/Platen/taste.json`, with a small copy of each picture in it.
+
 ## Working with an editor
 
 ### Inside Platen

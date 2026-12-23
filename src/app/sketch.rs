@@ -5,7 +5,7 @@ use super::stage::Rack;
 use super::{App, Msg, View, free_name, scene};
 use eframe::egui::{Align2, FontId, Rect, RichText, Ui};
 use platen::art;
-use platen::designer::{self, ASKED, IDEAS, TONES, Wish, Work};
+use platen::designer::{self, ASKED, IDEAS, Plan, TONES, Wish, Work};
 use platen::products::Method;
 use platen::render::{Camera, Texture};
 use std::f32::consts::PI;
@@ -48,11 +48,10 @@ impl Book {
     }
 }
 
-/// Think of one and draw it, as large as it shows on a screen.
-fn sketch(wish: Wish, seed: u64) -> Result<(Sketch, Vec<Texture>), String> {
+/// Draw one, as large as it shows on a screen.
+fn sketch(plan: &Plan, seed: u64) -> Result<(Sketch, Vec<Texture>), String> {
     static FILMS: AtomicU64 = AtomicU64::new(1);
-    let plan = designer::think(wish, seed);
-    let work = designer::draw(&plan, seed);
+    let work = designer::draw(plan, seed);
     let film = |p: &designer::Print| {
         // About 9 dots a centimetre: a hoodie is some 110 cm across, in a picture of up to 920.
         let wide = (p.size.x * 9.0).clamp(64.0, 1800.0) as u32;
@@ -75,23 +74,40 @@ impl App {
             let now = std::time::UNIX_EPOCH.elapsed().map_or(1, |t| t.as_millis() as u64);
             self.book.seed = now;
         }
+        self.open_album();
         if self.book.sketches.is_empty() {
             self.think();
         }
     }
 
+    /// Six more.
+    pub fn others(&mut self) {
+        self.book.seed += MANY as u64;
+        self.think();
+    }
+
     fn think(&mut self) {
         self.book.round += 1;
         self.book.sketches.clear();
-        let (round, wish) = (self.book.round, self.book.wish);
-        for n in 0..MANY {
-            let seed = self.book.seed + n as u64;
-            // About anything means a little of everything.
-            let idea = wish[0].or(Some((seed * STRIDE % IDEAS.len() as u64) as u8));
-            let wish = [idea, wish[1], wish[2]];
-            self.post
-                .later(move || sketch(wish, seed).map_or_else(Msg::Failed, |(s, seen)| Msg::Sketched(round, s, seen)));
-        }
+        let (round, wish, first) = (self.book.round, self.book.wish, self.book.seed);
+        let (post, taste) = (self.post.clone(), self.shelf.taste.clone());
+        rayon::spawn(move || {
+            let plans: Vec<(Plan, u64)> = if let Some(t) = taste {
+                t.choose(wish, first, MANY)
+            } else {
+                // Anybody's taste, about anything, means a little of everything.
+                let one = |seed: u64| {
+                    let idea = wish[0].or(Some((seed * STRIDE % IDEAS.len() as u64) as u8));
+                    (designer::think([idea, wish[1], wish[2]], seed), seed)
+                };
+                (first..first + MANY as u64).map(one).collect()
+            };
+            for (plan, seed) in plans {
+                post.later(move || {
+                    sketch(&plan, seed).map_or_else(Msg::Failed, |(s, seen)| Msg::Sketched(round, s, seen))
+                });
+            }
+        });
     }
 
     pub fn sketched(&mut self, round: u32, s: Sketch, seen: &[Texture]) {
@@ -162,11 +178,19 @@ impl App {
     pub fn designer_tag(&mut self, ui: &mut Ui) {
         let look = self.look.on_tag();
         ui.label(RichText::new("Designer").font(strong(22.0)));
+        let what = self.product().name.to_lowercase().replace("t-shirt", "T-shirt");
         ui.label(small(
             &look,
-            "Draws on this computer, and never the same thing twice. Point at one to see its other side.",
+            format!(
+                "Draws on this computer, and never the same thing twice. Point at one to see its other side. Press it to \
+                 put it on your {what}, in place of what is there now."
+            ),
         ));
         ui.add_space(6.0);
+        let other = solid(ui, &look, "Show me others").clicked();
+        ui.add_space(8.0);
+        self.taste_tag(ui);
+        ui.add_space(8.0);
         let mut wish = self.book.wish;
         let any = |word: &'static str, more: &[&'static str]| -> Vec<(Option<u8>, &'static str)> {
             std::iter::once((None, word)).chain((0..).map(Some).zip(more.iter().copied())).collect()
@@ -181,14 +205,9 @@ impl App {
             choose(ui, &look, w, &options);
             ui.add_space(4.0);
         }
-        let other = solid(ui, &look, "Show me others").clicked();
         if other || wish != self.book.wish {
             self.book.wish = wish;
-            self.book.seed += MANY as u64;
-            self.think();
+            self.others();
         }
-        ui.add_space(4.0);
-        let what = self.product().name.to_lowercase().replace("t-shirt", "T-shirt");
-        ui.label(small(&look, format!("Press one to put it on your {what}, in place of what is there now.")));
     }
 }

@@ -59,6 +59,7 @@ impl App {
                 ui.set_width(TAG - 42.0);
                 match self.selected.filter(|i| *i < self.item().layers.len()) {
                     _ if self.view == View::Pattern => self.pattern_tag(ui),
+                    _ if self.view == View::Designer && self.shelf.open => self.album_tag(ui),
                     _ if self.view == View::Designer => self.designer_tag(ui),
                     Some(n) => self.artwork(ui, n),
                     None if self.setup && self.item().own.is_some() => self.set_up(ui),

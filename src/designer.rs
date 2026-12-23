@@ -9,7 +9,8 @@ use crate::products::Method;
 use crate::project::{Dye, Item, Layer};
 use glam::{Vec2, Vec3, vec2};
 use kit::{Inks, Kit, Manner, Place, Rgb, mix};
-use pen::{Pen, Rng};
+use pen::Pen;
+pub(crate) use pen::Rng;
 use std::sync::LazyLock;
 
 /// What a hoodie can be about. The first [`SCENES`] go all the way round; the rest are single things.
@@ -100,7 +101,7 @@ const CLOTHS: [[(&str, Rgb); 6]; 3] = [
     ],
 ];
 /// Deep, but colours all the same: rust, old gold, blood, verdigris, ink blue, dried rose and cobalt.
-const ACCENTS: [Rgb; 7] = [
+pub(crate) const ACCENTS: [Rgb; 7] = [
     [0xA2, 0x47, 0x2E],
     [0xB4, 0x89, 0x46],
     [0x98, 0x2E, 0x2B],
@@ -435,9 +436,10 @@ pub fn suits(item: &Item) -> bool {
 // --- What it learned ---------------------------------------------------------------------------
 
 /// Everything decided so far, one place for each option, and which decision is next.
-const INPUT: usize = STARTS[FIELDS.len()] + FIELDS.len();
+pub(crate) const INPUTS: usize = STARTS[FIELDS.len()];
+const INPUT: usize = INPUTS + FIELDS.len();
 const HIDDEN: usize = 96;
-const STARTS: [usize; FIELDS.len() + 1] = {
+pub(crate) const STARTS: [usize; FIELDS.len() + 1] = {
     let mut out = [0; FIELDS.len() + 1];
     let mut i = 0;
     while i < FIELDS.len() {
@@ -456,21 +458,38 @@ static LEARNED: LazyLock<Vec<f32>> = LazyLock::new(|| {
 
 /// How much each option appeals to it for decision `next`, given those before it.
 fn appeal(plan: &Plan, next: usize) -> Vec<f32> {
-    let mut x = vec![0.0; INPUT];
-    for i in 0..next {
-        x[STARTS[i] + usize::from(plan[i])] = 1.0;
-    }
-    x[STARTS[FIELDS.len()] + next] = 1.0;
     let mut rest = &LEARNED[..];
-    for (n, (from, to)) in LAYERS.into_iter().enumerate() {
+    let [first, second, last] = LAYERS.map(|(from, to)| {
         let (weights, more) = rest.split_at(from * to);
         let (add, more) = more.split_at(to);
         rest = more;
-        let one = |(row, b): (&[f32], &f32)| b + row.iter().zip(&x).map(|(w, v)| w * v).sum::<f32>();
-        let y: Vec<f32> = weights.chunks_exact(from).zip(add).map(one).collect();
-        x = if n < 2 { y.iter().map(|v| v / (1.0 + (-v).exp())).collect() } else { y };
+        (weights, add)
+    });
+    let bend = |v: f32| v / (1.0 + (-v).exp());
+    // What goes in is all 0 but for a few 1s, so the first layer only adds up those; and of what comes out only what is
+    // asked for is worked out. Hundreds of designs are thought of for each that is drawn.
+    let ones: [usize; FIELDS.len()] = std::array::from_fn(|i| STARTS[i] + usize::from(plan[i]));
+    let x: [f32; HIDDEN] = std::array::from_fn(|i| {
+        let row = &first.0[i * INPUT..][..INPUT];
+        bend(first.1[i] + row[INPUTS + next] + ones[..next].iter().map(|o| row[*o]).sum::<f32>())
+    });
+    let through = |(weights, add): (&[f32], &[f32]), x: &[f32; HIDDEN], i: usize| {
+        dot(&weights[i * HIDDEN..][..HIDDEN], x) + add[i]
+    };
+    let y: [f32; HIDDEN] = std::array::from_fn(|i| bend(through(second, &x, i)));
+    (STARTS[next]..STARTS[next + 1]).map(|i| through(last, &y, i)).collect()
+}
+
+/// Sixteen at a time, as a processor likes it. All that is multiplied like this is as long as a few times sixteen.
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert!(a.len() == b.len() && a.len().is_multiple_of(16));
+    let mut sums = [0.0; 16];
+    for (a, b) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
+        for i in 0..16 {
+            sums[i] += a[i] * b[i];
+        }
     }
-    x[STARTS[next]..STARTS[next + 1]].to_vec()
+    sums.iter().sum()
 }
 
 /// Think of a design for a wish, and the seed to draw it with.

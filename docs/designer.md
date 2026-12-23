@@ -1,9 +1,10 @@
 # The designer
 
 Press **Designer** in Platen and it draws six pieces for the garment in front of you. This page is about how it does that, how well,
-and how to teach it your own taste. How to use it is in the [guide](guide.md#have-one-designed-for-you).
+and how it learns your taste. How to use it is in the [guide](guide.md#have-one-designed-for-you).
 
-There is no language model in it, and nothing is sent anywhere. It runs on your computer, and all it has learned is 100 kB.
+There is no language model in it, and nothing is sent anywhere. It runs on your computer. What it has learned about designing is
+120 kB, and what it needs to foresee what you will like is 180 kB. Only looking at your pictures takes more: 50 MB, fetched the first time you show it some.
 
 ![Six hoodies it designed, front and back](images/designer.jpg)
 
@@ -24,12 +25,63 @@ There is no language model in it, and nothing is sent anywhere. It runs on your 
 - **A network** of 29,000 weights, in `assets/designer.bin`. You say what it is about, how light the cloth is, and whether there are patches.
   It decides the rest, one thing after another: the cloth, the ink, front or back, what is behind it, how large, how fine, how
   heavy, and solid or in dots.
-- **A judge** ([`training/taste.py`](../training/taste.py)), needed only for practice and not part of the app.
+- **A judge** ([`training/taste.py`](../training/taste.py)), needed only for practice.
   [Marqo-FashionSigLIP](https://huggingface.co/Marqo/marqo-fashionSigLIP) (Apache 2.0) is a small picture-and-words model trained on fashion, used as
   published. It marks how much a hoodie is like a folder of pictures you like, whatever its colours; whether it is over the top; how
   much it looks like art and not a blank; and how good it looks. A fifth mark is measured without it: how far the art is from the
   colour of the cloth when the picture is too small to see lines, as from across a room. The model cannot be asked that. It called
   faint drawings striking.
+
+## Your taste
+
+Show it pictures you like ([how](guide.md#show-it-what-you-like)) and it designs for you instead of for anybody.
+
+1. **Cutting out.** A screenshot of a page is taken apart into the pictures on it. What the page itself is made of, text and buttons, is left behind.
+2. **Looking.** The seeing half of the judge below turns each picture into 768 numbers, without its colours. Clothes are looked at twice: all of them, and the part
+   with the print. It also tells clothes and art from anything else, and leaves that out.
+3. **Foreseeing.** Comparing a design with your pictures would mean drawing it and looking at it, which takes some two tenths of a second. For hundreds that is far too
+   slow, so it was done beforehand: 4,096 hoodies were drawn and looked at once, and a small network learned to tell from the decisions behind
+   a design what it will look like. On hoodies it had not met, it gets 72% of what tells them apart.
+4. **Choosing.** For six hoodies it thinks of 384, and foresees them all. Each of the six is chosen with one of your pictures in mind, on top of how
+   well it suits the rest. So what you have many of comes up often, and nothing comes up every time.
+
+**Does it work?** Six made-up people like one thing each: flowers, faces, birds, mountains, butterflies or the sea. Each showed the app about ten pictures. The
+full judge then marked what it chose, on the finished drawings, by ten other pictures of theirs that the app never saw.
+
+| Designed for | Better than what anybody gets | Marks above anybody’s |
+| --- | --- | --- |
+| Flowers | 88% | +1.55 |
+| Faces | 86% | +1.58 |
+| Birds | 86% | +1.72 |
+| Mountains | 92% | +2.21 |
+| Butterflies | 80% | +1.57 |
+| The sea | 84% | +1.46 |
+
+All six liked their own hoodies best, more than those made for any of the others. The people are made up, though, and the same judge sorted their pictures and gave the marks.
+
+### Why it is quick
+
+People who run large models for a living agree on a few things, and they hold for a small one on a laptop:
+
+- **Do the slow part before anybody waits.** The techniques that last
+  [move work from running a model into training it](https://ai.engineer/talks/75ckHC2LU_0-whats-new-in-inference-engineering). Hence the foreseeing.
+- **Make it smaller, and measure what that costs.** The eye was 372 MB. Each weight is now a whole number of steps, rounded so that the errors
+  cancel out ([GPTQ](https://arxiv.org/abs/2210.17323)), with steps of its own for each matrix. What it sees is still 99.4% the same on pictures it was not tuned to, and
+  98.1% at worst. [The rule of thumb](https://www.baseten.co/inference-engineering/book/06-modalities/embedding-models/) is 99%. Leaving out whole layers ruined it.
+- **Run it where it runs well everywhere.** Fast code for one graphics chip
+  [is often slow on another](https://arxiv.org/abs/2610.17321). So it runs on the processor: with Apple’s own library on a Mac, and a Rust one elsewhere, which took 2.6 times as long on the same Mac.
+- **Look at each picture once.** What was seen is kept.
+- **Measure what a person notices.** It uses half of the processor, on threads of its own, so the window stays free.
+
+| On a base M3 MacBook | |
+| --- | --- |
+| 53 screenshots with some 300 pictures on them, in the background | 20 s |
+| The longest the window took over a frame meanwhile | 8 ms, and once 21 ms as it finished |
+| Opening a taste of 300 pictures | 14 ms |
+| Thinking of 384 designs and choosing six | 8 ms |
+| After that, until the first of them is drawn, and the sixth | 6 ms, 58 ms |
+
+`training/shrink.py` packs the eye and `training/foresee.py` teaches the foreseeing.
 
 ## How it practises
 
@@ -63,9 +115,9 @@ What to know before relying on it:
 - It practised on hoodies only. T-shirts, long sleeves and sweatshirts get the same designs, fitted to them.
 - Nothing has been printed yet.
 
-## Teach it your own taste
+## Teach it to design differently
 
-You need Python with `torch`, `timm`, `tokenizers`, `safetensors` and `pillow`, the judge from the link above, and a folder of pictures of
+Showing it pictures changes what it chooses. To change how it designs in the first place, let it practise again. You need Python with `torch`, `timm`, `tokenizers`, `safetensors` and `pillow`, the judge from the link above, and a folder of pictures of
 clothes you like. Crop screenshots to the clothes first. Posters, paintings and other art you like can go in as well: begin their names with
 `art`, so that they are compared with what is on a hoodie and not with the whole of it.
 
@@ -78,4 +130,4 @@ cd .. && cargo build --release --example gym --config profile.release.panic='"un
 python design.py show --model path/to/marqo-fashionSigLIP --liked path/to/pictures --out out
 ```
 
-`show` prints the marks and leaves pictures of the best in `out`. Then build Platen as usual, and the Designer tab has your taste.
+`show` prints the marks and leaves pictures of the best in `out`. Then let `training/foresee.py` look at what it designs now, and build Platen as usual.

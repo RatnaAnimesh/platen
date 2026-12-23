@@ -1,5 +1,6 @@
 //! The window. Anything slower than a frame happens on another thread and reports back as a `Msg`.
 
+mod album;
 mod bars;
 mod desk;
 pub mod home;
@@ -173,6 +174,11 @@ enum Msg {
     Sample(String, egui::ColorImage),
     /// What the designer thought of, and which time it was asked.
     Sketched(u32, sketch::Sketch, Vec<Texture>),
+    /// Pictures and folders of them that somebody likes.
+    Liked(Vec<PathBuf>),
+    /// How many files there are to look at, and what was seen in some of them.
+    Seen(usize, platen::taste::Seen),
+    Looked(Result<(), String>),
     OpenProject(PathBuf),
     Located(&'static Editor, PathBuf),
     Link(&'static str, Event),
@@ -293,6 +299,7 @@ pub struct App {
     recipes: own::Recipes,
     table: pattern::Table,
     book: sketch::Book,
+    shelf: album::Shelf,
     case: lettering::Case,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors open inside the window.
@@ -361,6 +368,7 @@ impl App {
             recipes: own::Recipes::default(),
             table: pattern::Table::default(),
             book: sketch::Book::default(),
+            shelf: album::Shelf::default(),
             case: lettering::Case::default(),
             links: HashMap::new(),
             rooms: HashMap::new(),
@@ -1094,6 +1102,9 @@ impl App {
                 Msg::Fonts(text, fonts) => self.got_fonts(text, fonts),
                 Msg::Sample(name, picture) => self.got_sample(name, picture),
                 Msg::Sketched(round, sketch, seen) => self.sketched(round, sketch, &seen),
+                Msg::Liked(paths) => self.show_pictures(paths),
+                Msg::Seen(of, seen) => self.saw_some(of, seen),
+                Msg::Looked(done) => self.looked(done),
                 Msg::OpenProject(dir) if self.may_leave() => self.open_project(home::open(&dir)),
                 Msg::OpenProject(_) => {}
                 Msg::Located(editor, path) => {
@@ -1309,6 +1320,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.save();
+        if self.shelf.open {
+            self.keep_album();
+        }
     }
 }
 

@@ -83,6 +83,10 @@ impl App {
         self.moving(ui);
         match self.view {
             View::Colours | View::Sizes => self.grid(ui, full, room),
+            View::Designer if self.shelf.open => {
+                ui.painter().rect_filled(full, 0.0, self.look.paper);
+                self.album(ui, room);
+            }
             View::Designer => self.sketches(ui, full, room),
             _ => {
                 let window = {
@@ -388,6 +392,11 @@ impl App {
         if files.is_empty() {
             return;
         }
+        let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
+        // The Designer has nowhere to put a picture, but can learn from it.
+        if self.view == View::Designer {
+            return self.show_pictures(paths);
+        }
         let mut spot = self.spot();
         // Where it lands says where it goes, when the system tells us where that was.
         let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| room.contains(*p));
@@ -403,7 +412,6 @@ impl App {
                 spot.at = Some(Vec2::new(h.at.x - top.x, top.y - h.at.y));
             }
         }
-        let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
         self.post.send(Msg::Picked { paths, spot });
     }
 
