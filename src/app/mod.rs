@@ -136,6 +136,7 @@ enum Msg {
         from: String,
         file: String,
         art: Art,
+        inside: bool,
     },
     Made {
         editor: &'static Editor,
@@ -627,7 +628,7 @@ impl App {
                 Ok::<_, String>((file, Art::open(&to)?))
             };
             match cut() {
-                Ok((file, art)) => Msg::CutOut { project: project.clone(), from: from.clone(), file, art },
+                Ok((file, art)) => Msg::CutOut { project: project.clone(), from: from.clone(), file, art, inside },
                 Err(e) => Msg::Failed(e),
             }
         });
@@ -1054,12 +1055,17 @@ impl App {
                     self.cut = (0, Some(key));
                 }
                 Msg::Added { file, art, spot } => self.place(file, art, &spot, false),
-                Msg::CutOut { project, from, file, art } => {
+                Msg::CutOut { project, from, file, art, inside } => {
                     if project == self.dir {
                         self.took(file.clone(), art, None);
                         let all = self.project.items.iter_mut().flat_map(|i| &mut i.layers);
                         all.filter(|l| l.file == from).for_each(|l| l.file.clone_from(&file));
-                        self.say("Background removed. Undo brings it back.".into(), None);
+                        let more = if inside {
+                            "Undo brings it back."
+                        } else {
+                            "Is some left in the letters? Undo, then “Holes too”."
+                        };
+                        self.say(format!("Background removed. {more}"), None);
                     }
                 }
                 Msg::Made { editor, file, art, spot } => {

@@ -32,8 +32,10 @@ pub fn ground(img: &RgbaImage) -> Option<[u8; 3]> {
     let ground = [middle(0), middle(1), middle(2)];
     let lab = oklab(ground);
     // Somebody's shoulders may well run off the bottom of the picture.
-    let same = edge.iter().filter(|p| oklab([p[0], p[1], p[2]]).distance(lab) < NEAR).count();
-    (same * 10 >= edge.len() * 7).then_some(ground)
+    let near = |p: &[u8]| oklab([p[0], p[1], p[2]]).distance(lab) < NEAR;
+    let same = edge.iter().filter(|p| near(*p)).count();
+    // If there is nothing else in it, the plain colour is the picture.
+    (same * 10 >= edge.len() * 7 && !img.as_raw().par_chunks_exact(4).all(near)).then_some(ground)
 }
 
 /// Clear everything of that colour that can be reached from the edge, and holes in the drawing too if `inside`.
@@ -149,6 +151,7 @@ mod tests {
     fn pictures_that_fill_their_frame_are_not_offered_it() {
         let photo = RgbaImage::from_fn(90, 60, |x, y| Rgba([(x * 2) as u8, (y * 4) as u8, 90, 255]));
         assert_eq!(ground(&photo), None);
+        assert_eq!(ground(&RgbaImage::from_pixel(50, 50, Rgba([255; 4]))), None, "it would leave nothing");
         assert_eq!(ground(&cut(ring(), [255; 3], false)), None, "it is gone already");
         // Something may run off one side.
         let mut bust = ring();
