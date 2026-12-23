@@ -10,8 +10,8 @@ There is no language model in it, and nothing is sent anywhere. It runs on your 
 ## Its parts
 
 - **A drawing kit** ([`src/designer/kit.rs`](../src/designer/kit.rs)). Six scenes that can run all the way round a garment and on
-  over the seams: hills, a mountain, the sea, a map, wind and reeds. Seven subjects that stand by themselves: the moon, a
-  branch, peonies, koi, a moth, a snake and cranes. All of it is worked out by rule, so nobody else’s picture is in it. It draws lines
+  over the seams: hills, a mountain, the sea, a map, wind and reeds. Eleven subjects that stand by themselves: the moon, a
+  branch, peonies, koi, a moth, a snake, cranes, a lily, a swallow, planets and a garland. All of it is worked out by rule, so nobody else’s picture is in it. It draws lines
   and shapes, so it is sharp at any size and every part can be opened in an editor.
 - **Rules that make it stand out without shouting** ([`src/designer.rs`](../src/designer.rs)). One idea on a garment, in solid shapes, with plain cloth
   around it. One ink, bone or coal, whichever shows, and at most one more colour: rust, old gold, blood, verdigris, ink blue or dried

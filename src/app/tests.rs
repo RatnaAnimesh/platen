@@ -362,10 +362,10 @@ fn an_order_is_counted_priced_and_can_be_taken_back() {
     let mut d = Desk::new("order");
     d.press("Order");
     let colour = d.ui.state().item().lineup[0].name.clone();
-    d.type_into(&format!("{colour}, M"), "12");
-    d.type_into("Blank", "10");
-    d.type_into("Once", "30");
-    d.type_into("You sell at", "25");
+    type_into(&mut d, &format!("{colour}, M"), "12");
+    type_into(&mut d, "Blank", "10");
+    type_into(&mut d, "Once", "30");
+    type_into(&mut d, "You sell at", "25");
     d.ui.run_steps(3);
     assert_eq!(d.ui.state().item().order.of(&colour, "M"), 12);
     assert!(d.ui.query_by_label("12 pieces for 150.00, or 12.50 each").is_some());
