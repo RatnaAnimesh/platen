@@ -1258,6 +1258,23 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     d.ui.state_mut().toast = None;
     d.button("Export it walking").scroll_to_me();
     d.ui.run_steps(40);
+    // What the tape says changes while the cloth swings. The buttons below it stay where they are.
+    let places = [[None; 3], [Some(99.9); 3], [Some(188.8); 3]].map(|girths| {
+        let was = look(&d);
+        let (design, mesh) = (was.design.clone(), was.mesh.clone());
+        let now = platen::sew::live::Look {
+            design,
+            mesh,
+            frame: was.frame,
+            middle: was.middle,
+            girths,
+            ..Default::default()
+        };
+        d.ui.state_mut().table.look = Some(now.into());
+        d.ui.step();
+        d.button("Export it walking").rect().min
+    });
+    assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
     d.press("Export it walking");
     assert!(d.ui.state().toast.is_some(), "it says that this takes a while");
     d.until("it has walked", |a| a.toast.as_ref().is_some_and(|t| t.show.is_some() || t.bad));
