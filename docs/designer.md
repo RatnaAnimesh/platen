@@ -36,16 +36,15 @@ The pictures are only used to give marks. Nothing is copied from them, and they 
 
 ## How well it does
 
-The app was asked for 234 hoodies, three for every subject, lightness and use of patches. As many were drawn by chance, with the
+The app was asked for 306 hoodies, three for every subject, lightness and use of patches. As many were drawn by chance, with the
 same kit and the same rules, for the same requests. Marks are in standard deviations above chance.
 
-| Like the pictures | Calm | Art | Looks good | Better than the one by chance |
-| --- | --- | --- | --- | --- |
-| +0.37 | +0.50 | +0.74 | +0.14 | 80% |
+| Like the pictures | Calm | Art | Looks good | Stands out | Better than the one by chance |
+| --- | --- | --- | --- | --- | --- |
+| +0.18 | +0.18 | +0.56 | +0.53 | +0.65 | 85% |
 
-Practice was 3,168 hoodies in 18 minutes on a base M3 MacBook. The pictures above are six of the twelve it put forward, chosen by eye.
-After practice two of its colours were made greyer, some inks on pale cloth deeper, and the moon was kept off the side seams. The
-marks are from after that.
+Practice was 3,168 hoodies on a base M3 MacBook. The pictures above are six of the twelve it put forward, chosen by eye. An
+earlier one was calmer (+0.50) and too quiet for the person whose pictures it learned from, so this one is marked more for standing out.
 
 A test draws every subject on dark, faded and pale cloth, with and without patches, and puts each on all four garments. Platen’s own
 check for printing must find nothing that would ruin it.
@@ -53,7 +52,7 @@ check for printing must find nothing that would ruin it.
 What to know before relying on it:
 
 - Much of the calm comes from the rules, and all the marks are its own judge’s opinion. Nobody has been asked yet which they would wear.
-- The judge went by fifteen pictures of one person. It knows what they like and not what they dislike.
+- The judge went by forty cuttings from the pictures of one person. It knows what they like and not what they dislike.
 - It practised on hoodies only. T-shirts, long sleeves and sweatshirts get the same designs, fitted to them.
 - Nothing has been printed yet.
 
