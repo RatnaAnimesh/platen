@@ -1,6 +1,7 @@
 //! What the designer can draw: one thing at a time in solid shapes, with one ink and one other colour. It stands out because
 //! nothing around it does.
 
+use super::face::Head;
 use super::pen::{Grid, Noise, Pen, Rng, brush, circle, polar, sharp, through, ways};
 use crate::print::hex;
 use glam::{Vec2, vec2};
@@ -47,6 +48,8 @@ pub struct Kit {
     pub how: Manner,
     /// A plain line, cm.
     pub wide: f32,
+    /// In how many tones to paint what has light and shade.
+    pub tones: usize,
     noise: Noise,
 }
 
@@ -75,7 +78,7 @@ pub fn block(lo: Vec2, hi: Vec2) -> Vec<Vec2> {
 
 impl Kit {
     pub fn new(pen: Pen, mut rng: Rng, inks: Inks, how: Manner, wide: f32) -> Self {
-        Self { pen, noise: Noise::new(&mut rng), rng, inks, how, wide }
+        Self { pen, noise: Noise::new(&mut rng), rng, inks, how, wide, tones: 3 }
     }
 
     /// From the cloth, at 0, to the ink, at 1.
@@ -85,6 +88,11 @@ impl Kit {
 
     fn tone(&self, t: f32) -> String {
         hex(self.shade(t))
+    }
+
+    /// Whether the ink is darker than the cloth, so that it has to stand for shade and not for light.
+    fn pale(&self) -> bool {
+        self.inks.line[1] < self.inks.cloth[1]
     }
 
     fn body(&self, t: f32) -> Rgb {
@@ -1250,6 +1258,15 @@ impl Kit {
         self.flower(spot(-0.08, -0.12), size * 0.31, aim(2.5));
     }
 
+    /// Along a line, blunt at its end, with the cloth itself for its edge and its shaft.
+    fn feather(&mut self, line: &[Vec2], wide: f32, paint: &str) {
+        let (w, edge) = (self.wide, hex(self.inks.cloth));
+        let shape = brush(line, |d| wide * (1.0 - (2.0 * d - 1.0).max(0.0).powi(3)).powf(0.7).max(0.1));
+        self.pen.fill(std::slice::from_ref(&shape), paint);
+        self.pen.lines(&[shut(&shape)], w * 0.8, &edge);
+        self.pen.strokes(&[brush(&line[1..line.len() - 2], |t| w * (0.8 - 0.4 * t))], &edge);
+    }
+
     /// A swallow with its wings wide open, from below.
     pub fn swallow(&mut self, at: Vec2, size: f32) {
         let (w, side) = (self.wide, self.rng.sign());
@@ -1259,10 +1276,7 @@ impl Kit {
         let edge = hex(self.inks.cloth);
         let feather = |k: &mut Self, from: Vec2, a: f32, long: f32, wide: f32, bend: f32, paint: &str| {
             let line: Vec<Vec2> = along(0.0, 1.0, 0.1).map(|d| spot(from + polar(a + bend * d, long * d))).collect();
-            let shape = brush(&line, |d| size * wide * (1.0 - (2.0 * d - 1.0).max(0.0).powi(3)).powf(0.7).max(0.1));
-            k.pen.fill(std::slice::from_ref(&shape), paint);
-            k.pen.lines(&[shut(&shape)], w * 0.8, &edge);
-            k.pen.strokes(&[brush(&line[1..9], |t| w * (0.8 - 0.4 * t))], &edge);
+            k.feather(&line, size * wide, paint);
         };
         // The tail first, its outer feathers long and thin.
         for i in [0, 1, 2, 3, 4] {
@@ -1475,6 +1489,542 @@ impl Kit {
         }
     }
 
+    /// A lotus in flower over one of its leaves, with a bud beside it.
+    pub fn lotus(&mut self, at: Vec2, size: f32) {
+        let side = self.rng.sign();
+        let spot = |x: f32, y: f32| at + vec2(x * side, y) * size;
+        let bark = self.tone(0.7);
+        let stems = [
+            (through(&[spot(0.0, -0.1), spot(0.03, 0.12), spot(-0.01, 0.34), spot(0.02, 0.52)]), 0.017),
+            (through(&[spot(0.3, -0.12), spot(0.25, 0.08), spot(0.12, 0.3), spot(0.03, 0.5)]), 0.01),
+        ];
+        self.pen.strokes(&stems.map(|(line, wide)| brush(&line, |_| size * wide)), &bark);
+        // The leaf is round, seen from low down, with a rim that waves.
+        let (middle, odd) = (spot(-0.1, 0.33), self.rng.part() * 50.0);
+        let pad = |a: f32, far: f32| {
+            let wave = 1.0 + 0.1 * self.noise.at(vec2(a.cos(), a.sin()) * 1.6 + odd, 2);
+            middle
+                + polar(a, size * 0.3 * far * wave) * vec2(1.0, 0.36)
+                + vec2(0.0, size * 0.03 * (3.0 * a + odd).sin() * far)
+        };
+        let rim: Vec<Vec2> = along(0.0, TAU - 0.05, 0.05).map(|a| pad(a, 1.0)).collect();
+        let ribs = along(0.0, TAU, TAU / 19.0).map(|a| (a, 0.97)).chain(along(0.1, TAU, TAU / 19.0).map(|a| (a, 0.55)));
+        let ribs: Vec<_> = ribs
+            .map(|(a, to)| {
+                let line: Vec<Vec2> = along(1.0 - to + 0.04, 0.97, 0.08).map(|d| pad(a + 0.05 * d, d)).collect();
+                brush(&line, |t| self.wide * (1.5 - t))
+            })
+            .collect();
+        let (deep, edge) = (hex(self.shade(0.5)), hex(self.inks.cloth));
+        self.pen.fill(&[rim], &deep);
+        self.pen.strokes(&ribs, &edge);
+        let bud = [self.body(0.45), self.body(0.9)];
+        for (a, fat) in [(-0.16, 0.2), (0.16, 0.2), (0.0, 0.21)] {
+            self.blade(spot(0.3, -0.1), a - FRAC_PI_2, size * 0.2, fat, -a * 1.6, bud);
+        }
+        // Petals from the back to the front: each row shorter, wider and more upright than the one behind.
+        let heart = spot(0.0, -0.1);
+        let rows: [(i32, f32, f32, f32, f32); 4] = [
+            (9, 0.31, 1.5, 0.17, 0.36),
+            (7, 0.34, 1.02, 0.19, 0.6),
+            (6, 0.31, 0.78, 0.22, 0.8),
+            (5, 0.24, 1.18, 0.27, 1.0),
+        ];
+        for (row, (n, long, spread, fat, lit)) in rows.into_iter().enumerate() {
+            let paints = [self.body(lit * 0.42), self.body(lit)];
+            // The outermost first, so that the middle one lies on top.
+            let mut order: Vec<f32> = (0..n).map(|i| i as f32 / (n - 1) as f32 * 2.0 - 1.0).collect();
+            order.sort_by(|a, b| b.abs().total_cmp(&a.abs()));
+            for s in order {
+                let a = s * spread + 0.05 * self.rng.about();
+                let from = heart + vec2(s * 0.045, 0.012 * row as f32) * size;
+                let far = size * long * (1.0 - 0.12 * s * s) * self.rng.within(0.94, 1.05);
+                self.blade(from, a - FRAC_PI_2, far, fat, -0.5 * a, paints);
+            }
+        }
+        let mark = hex(self.inks.mark);
+        let grains: Vec<_> = (0..11)
+            .map(|i| heart + polar(-FRAC_PI_2 + (i as f32 - 5.0) * 0.2, size * self.rng.within(0.25, 0.28)))
+            .map(|p| circle(p - vec2(0.0, size * 0.01), size * 0.006))
+            .collect();
+        self.pen.strokes(&grains, &mark);
+    }
+
+    /// An iris: three petals that stand, and three that fall.
+    fn bloom(&mut self, at: Vec2, r: f32, side: f32) {
+        let (up, down) = ([self.body(0.35), self.body(0.8)], [self.body(0.5), self.body(1.0)]);
+        for (a, long, bend) in [(-0.62, 0.9, 1.1), (0.62, 0.92, -1.1), (0.04, 1.0, 0.3)] {
+            self.blade(at + vec2(a * 0.12 * r, 0.0), a * side - FRAC_PI_2, r * long, 0.34, bend * side, up);
+        }
+        let mark = hex(self.inks.mark);
+        for (a, long, bend) in [(1.35, 1.0, 1.2), (-1.3, 0.96, -1.25), (0.1, 1.06, -0.2)] {
+            let turn = FRAC_PI_2 - a * side;
+            self.blade(at, turn, r * long, 0.33, bend * side, down);
+            // The beard, which is what bees look for.
+            let hairs: Vec<_> = (0..16)
+                .map(|i| {
+                    let d = 0.08 + 0.022 * i as f32;
+                    let p = at + polar(turn + bend * side * 0.55 * d.powf(1.4), r * long * d);
+                    let out = turn + if i % 2 == 0 { 0.9 } else { -0.9 };
+                    brush(&[p, p + polar(out, r * 0.045), p + polar(out - 0.2, r * 0.085)], |t| r * 0.022 * (1.2 - t))
+                })
+                .collect();
+            self.pen.strokes(&hairs, &mark);
+        }
+        for a in [-0.7, 0.7] {
+            self.blade(at - vec2(0.0, r * 0.04), a - FRAC_PI_2, r * 0.36, 0.2, a, down);
+        }
+    }
+
+    /// Irises among leaves like swords.
+    pub fn iris(&mut self, at: Vec2, size: f32) {
+        let side = self.rng.sign();
+        let spot = |x: f32, y: f32| at + vec2(x * side, y) * size;
+        let green = [self.shade(0.28), self.shade(0.62)];
+        for (x, a, long, bend) in [
+            (-0.02, -0.34, 0.62, -0.5),
+            (0.1, 0.4, 0.56, 0.6),
+            (0.04, 0.16, 0.7, 0.35),
+            (0.0, -0.12, 0.52, -0.9),
+            (0.08, 0.62, 0.36, 0.9),
+        ] {
+            self.blade(spot(x, 0.53), a * side - FRAC_PI_2, size * long, 0.045, bend * side, green);
+        }
+        let stems = [
+            (through(&[spot(0.03, 0.53), spot(0.0, 0.2), spot(-0.05, -0.1)]), 0.02),
+            (through(&[spot(0.05, 0.53), spot(0.12, 0.35), spot(0.2, 0.2)]), 0.014),
+            (through(&[spot(0.0, 0.16), spot(-0.12, 0.05), spot(-0.23, -0.05)]), 0.011),
+        ];
+        let bark = self.tone(0.7);
+        self.pen.strokes(&stems.map(|(line, wide)| brush(&line, |t| size * wide * (1.0 - 0.3 * t))), &bark);
+        let bud = [self.body(0.45), self.body(0.9)];
+        self.blade(spot(-0.22, -0.03), -FRAC_PI_2 - 0.35 * side, size * 0.17, 0.15, 0.3 * side, bud);
+        self.bloom(spot(0.2, 0.17), size * 0.185, side);
+        self.bloom(spot(-0.05, -0.2), size * 0.3, -side);
+    }
+
+    /// One butterfly. `fold` is how far its wings are open, from 0 to 1.
+    fn butterfly(&mut self, at: Vec2, r: f32, turn: f32, fold: f32) {
+        let w = self.wide.min(r * 0.03);
+        let turn = Vec2::from_angle(turn);
+        let fore = [
+            (0.03, -0.04),
+            (0.24, -0.4),
+            (0.6, -0.74),
+            (0.94, -0.84),
+            (0.93, -0.6),
+            (0.78, -0.3),
+            (0.62, -0.06),
+            (0.3, 0.03),
+        ];
+        let hind = [
+            (0.03, 0.0),
+            (0.38, 0.03),
+            (0.62, 0.16),
+            (0.68, 0.4),
+            (0.55, 0.62),
+            (0.46, 0.7),
+            (0.41, 0.95),
+            (0.33, 0.7),
+            (0.16, 0.42),
+        ];
+        let (rim, pane, edge) = (hex(self.body(0.5)), hex(self.body(1.0)), hex(self.inks.cloth));
+        let mark = hex(self.inks.mark);
+        for (shape, dots) in [(&hind[..], 5), (&fore[..], 6)] {
+            for (side, open) in [(-1.0, fold), (1.0, 1.0)] {
+                let spot = |p: Vec2| at + turn.rotate(vec2(p.x * side * open, p.y - 0.06 * p.x * (1.0 - open))) * r;
+                let points: Vec<Vec2> = shape.iter().chain(&shape[..1]).map(|(x, y)| vec2(*x, *y)).collect();
+                let (line, root) = (through(&points), points[0]);
+                let outline: Vec<Vec2> = line.iter().map(|p| spot(*p)).collect();
+                self.pen.fill(std::slice::from_ref(&outline), &rim);
+                // Panes of colour between the veins, each a little short of the rim.
+                let n = line.len();
+                let from = n / 9;
+                let panes = 6;
+                let step = (n - 2 * from) as f32 / panes as f32;
+                let mut out = vec![];
+                for k in 0..panes {
+                    let (a, b) = (from as f32 + step * (k as f32 + 0.09), from as f32 + step * (k as f32 + 0.91));
+                    let on = |t: f32, d: f32| spot(root.lerp(line[(lerp(a, b, t) as usize).min(n - 1)], d));
+                    let reach = 0.84 - 0.05 * (k % 2) as f32;
+                    let mut pane = sharp(&[on(0.0, 0.2)]);
+                    pane.extend(along(0.0, 1.0, 0.14).map(|t| on(t, reach)));
+                    pane.extend(sharp(&[on(1.0, 0.2)]));
+                    out.push(pane);
+                }
+                self.pen.fill(&out, &pane);
+                let spots: Vec<_> = (0..dots)
+                    .map(|k| line[(from as f32 + (n - 2 * from) as f32 * (k as f32 + 0.5) / dots as f32) as usize])
+                    .map(|p| circle(spot(root.lerp(p, 0.92)), r * 0.022))
+                    .collect();
+                self.pen.strokes(&spots, &mark);
+                self.pen.lines(&[shut(&outline)], w, &edge);
+            }
+        }
+        let place = |x: f32, y: f32| at + turn.rotate(vec2(x, y)) * r;
+        let body = through(&[place(0.0, -0.2), place(0.0, 0.0), place(0.0, 0.2), place(0.0, 0.44)]);
+        let dark = self.tone(0.85);
+        self.pen.strokes(&[brush(&body, |t| r * 0.085 * (PI * (0.12 + 0.8 * t)).sin().powf(0.6))], &dark);
+        let feelers = [-1.0, 1.0].map(|s| through(&[place(0.0, -0.18), place(s * 0.09, -0.4), place(s * 0.22, -0.56)]));
+        self.pen.lines(&feelers, w * 0.9, &dark);
+    }
+
+    /// One large butterfly, and those that follow it up to a shoulder.
+    pub fn butterflies(&mut self, at: Vec2, size: f32) {
+        let side = self.rng.sign();
+        let way = [
+            (-0.3, 0.46),
+            (-0.1, 0.4),
+            (-0.34, 0.2),
+            (0.27, 0.27),
+            (0.33, -0.12),
+            (-0.02, -0.27),
+            (0.24, -0.36),
+            (0.4, -0.47),
+        ];
+        let sizes = [0.07, 0.115, 0.1, 0.09, 0.12, 0.09, 0.075, 0.05];
+        for ((x, y), r) in way.into_iter().zip(sizes) {
+            let p = at + vec2(x * side + 0.012 * self.rng.about(), y + 0.012 * self.rng.about()) * size;
+            let turn = side * self.rng.within(-0.2, 1.0);
+            let open = self.rng.within(0.3, 0.95);
+            self.butterfly(p, size * r, turn, open);
+        }
+        let (open, turn) = (self.rng.within(0.72, 1.0), side * self.rng.within(0.12, 0.5));
+        self.butterfly(at + vec2(-0.05 * side, 0.02) * size, size * 0.3, turn, open);
+    }
+
+    /// Birds going up through a bank of cloud.
+    pub fn flock(&mut self, at: Vec2, size: f32) {
+        let odd = self.rng.part() * 90.0;
+        let side = self.rng.sign();
+        // Heaps of round heads, large in the middle of each bank and small at its ends.
+        let mut heads = vec![];
+        for (x, y, wide, high, n) in
+            [(-0.08, 0.4, 0.43, 0.17, 17), (0.2, 0.13, 0.27, 0.12, 13), (-0.25, -0.14, 0.17, 0.07, 9)]
+        {
+            for i in 0..n {
+                let t = (i as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+                let r = high * (0.38 + 0.5 * (1.0 - t * t)) * self.rng.within(0.65, 1.1);
+                let up = high * 0.75 * (1.0 - t * t) * self.rng.part();
+                heads.push((vec2(side * (x + wide * t), y - up), r));
+                heads.push((vec2(side * (x + wide * t * 0.9), y + high * 0.1), high * 0.42 * (1.0 - 0.6 * t * t)));
+            }
+        }
+        let noise = &self.noise;
+        let step = size / 190.0;
+        let (lo, hi) = (at - vec2(0.56, 0.42) * size, at + vec2(0.56, 0.56) * size);
+        // How far within the nearest head, and how much that head is turned to the light.
+        let cloud = |p: Vec2| {
+            let q = (p - at) / size;
+            let q = q + 0.011 * vec2(noise.at(q * 17.0 + odd, 3), noise.at(q * 17.0 - odd, 3));
+            let of = |(c, r): &(Vec2, f32)| (*r - q.distance(*c), (q - *c).dot(vec2(-0.45 * side, -0.9)) / *r);
+            heads.iter().map(of).fold((-1.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
+        };
+        let whole = Grid::new(lo, hi, step, |p| cloud(p).0 * 30.0).shapes();
+        // On pale cloth it is the shade that is printed.
+        let pale = self.pale();
+        let ink = |t: f32| if pale { 1.1 - t } else { t };
+        let (deep, edge) = (self.tone(ink(0.42)), hex(self.inks.cloth));
+        self.pen.fill(&whole, &deep);
+        for (t, least) in [(0.72, -0.1), (1.0, 0.3)] {
+            let lit = |p: Vec2| {
+                let (d, turned) = cloud(p);
+                (d * 30.0).min(turned - least)
+            };
+            let paint = self.tone(ink(t));
+            let shapes = Grid::new(lo, hi, step, lit).shapes();
+            self.pen.fill(&shapes.into_iter().filter(|s| s.len() > 7).collect::<Vec<_>>(), &paint);
+        }
+        // Their way up bends from one side to the other, and the near ones are large.
+        let paints = [hex(self.inks.accent), hex(self.inks.mark)];
+        let paint = &paints[usize::from(self.inks.accent == self.inks.line)];
+        for i in 0..15 {
+            let t = i as f32 / 14.0;
+            let path = vec2(side * (0.42 * (4.4 * t + 0.35).sin() - 0.06), lerp(0.27, -0.5, t));
+            let p = at + (path + vec2(0.03 * self.rng.about(), 0.015 * self.rng.about())) * size;
+            let span = size * lerp(0.27, 0.07, t.powf(0.6)) * self.rng.within(0.85, 1.1);
+            let bird = self.bird(p, span, side);
+            // A gap around each, so that it stands clear of the cloud.
+            self.pen.lines(&bird.iter().map(|b| shut(b)).collect::<Vec<_>>(), self.wide * 2.6, &edge);
+            self.pen.strokes(&bird, paint);
+        }
+    }
+
+    /// A pair of wings, folded down the back.
+    pub fn wings(&mut self, at: Vec2, size: f32) {
+        let [pale, half, dark] = [1.0, 0.82, 0.62].map(|t| hex(self.body(t)));
+        let accent = hex(self.inks.mark);
+        let lift = self.rng.within(-0.03, 0.04);
+        for s in [-1.0, 1.0] {
+            let spot = |p: Vec2| at + vec2(p.x * s, p.y) * size;
+            let bone = [(0.035, -0.12), (0.12, -0.3 - lift), (0.27, -0.42 - lift), (0.4, -0.36 - lift), (0.45, -0.22)];
+            let bone = through(&bone.map(|(x, y)| vec2(x, y)));
+            let on = |t: f32| bone[(t * (bone.len() - 1) as f32) as usize];
+            // Four rows, from the long ones below to the small ones that cover them.
+            for (row, n, far, more, wide) in [
+                (0, 15, 0.24, 0.5, 0.047),
+                (1, 15, 0.2, 0.26, 0.043),
+                (2, 14, 0.13, 0.12, 0.038),
+                (3, 13, 0.075, 0.05, 0.033),
+            ] {
+                for i in 0..n {
+                    let t = i as f32 / (n - 1) as f32;
+                    let a = lerp(1.95, 1.42, t.powf(0.8)) + 0.03 * self.rng.about();
+                    let long = far + more * (t * 1.15).min(1.0).powf(1.3) * (1.0 - 0.25 * ((t - 0.8) / 0.2).max(0.0));
+                    let from = on(t);
+                    let bend = lerp(0.1, 0.42, t);
+                    let line: Vec<Vec2> =
+                        along(0.0, 1.0, 0.1).map(|d| spot(from + polar(a + bend * d * d, long * d))).collect();
+                    let paint = match row {
+                        0 if i % 5 == 3 => &accent,
+                        0 => &dark,
+                        1 | 2 => &half,
+                        _ => &pale,
+                    };
+                    self.feather(&line, size * wide, paint);
+                }
+            }
+            let line: Vec<Vec2> = bone.iter().map(|p| spot(*p)).collect();
+            let shape = brush(&line, |t| size * 0.05 * (1.0 - 0.45 * t) * (t * 9.0).min(1.0).powf(0.5));
+            self.pen.strokes(&[shape], &pale);
+            // Down along it, too short to be feathers.
+            let mut down = vec![];
+            for i in (6..line.len() - 2).step_by(2) {
+                let p = line[i] + vec2(s * self.rng.about(), self.rng.about()) * size * 0.007;
+                down.push(self.drop(p, vec2(s * 0.1, 1.0).normalize(), size * 0.02, size * 0.006));
+            }
+            self.pen.strokes(&down, &hex(self.inks.cloth));
+        }
+    }
+
+    /// Strips cut from a picture, with nothing on them but eyes.
+    pub fn eyes(&mut self, at: Vec2, size: f32) {
+        let side = self.rng.sign();
+        let rows = 2 + self.rng.below(2);
+        let (tall, gap) = ((1.0 - 0.045 * (rows - 1) as f32) / rows as f32 * 0.94, 0.045);
+        let look = self.rng.within(-0.22, 0.22);
+        let first = self.rng.below(2);
+        for row in 0..rows {
+            let y = -0.47 + tall * (row as f32 + 0.5) + gap * row as f32;
+            let half = vec2(0.4, tall * 0.5) * size;
+            let c = at + vec2(side * if row % 2 == 0 { -0.035 } else { 0.035 }, y) * size;
+            // Its edges are cut by hand.
+            let corner =
+                |x: f32, y: f32, r: &mut Rng| c + half * vec2(x, y) + vec2(r.about(), r.about()) * size * 0.004;
+            let strip = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y, &mut self.rng));
+            let other = if self.inks.accent == self.inks.line { self.inks.mark } else { self.inks.accent };
+            let (paper, ink) = match ((row + first).is_multiple_of(2), self.pale()) {
+                (true, false) => (self.inks.line, self.inks.cloth),
+                (false, false) => (other, self.inks.cloth),
+                (true, true) => (self.inks.cloth, self.inks.line),
+                (false, true) => (mix(other, self.inks.cloth, 0.4), self.inks.line),
+            };
+            let strip = sharp(&strip);
+            self.pen.fill(std::slice::from_ref(&strip), &hex(paper));
+            let frame = strip.clone();
+            self.pen.within(&[strip]);
+            let r = half.x * 0.36;
+            for s in [-1.0, 1.0] {
+                self.eye(
+                    c + vec2(s * half.x * 0.5, half.y * if rows == 2 { 0.2 } else { 0.25 }),
+                    r,
+                    s,
+                    look,
+                    [paper, ink],
+                );
+            }
+            // The bridge of the nose, in a few strokes.
+            let nose: Vec<_> = (0..7)
+                .map(|i| {
+                    let x = side * (0.02 + 0.028 * i as f32) * half.x;
+                    let line = [(x, 0.1 + 0.1 * i as f32), (x * 1.15, 0.55), (x * 1.5, 1.1)]
+                        .map(|(x, y)| c + vec2(x, y * half.y));
+                    brush(&through(&line), |t| self.wide * 1.5 * (0.3 + t))
+                })
+                .collect();
+            self.pen.strokes(&nose, &hex(ink));
+            self.pen.free();
+            if self.pale() {
+                self.pen.lines(&[shut(&frame)], self.wide * 3.0, &hex(ink));
+            }
+        }
+    }
+
+    /// One eye and its brow. `s` is the side of the face it is on, and `r` half its width.
+    fn eye(&mut self, at: Vec2, r: f32, s: f32, look: f32, [paper, ink]: [Rgb; 2]) {
+        let spot = |x: f32, y: f32| at + vec2(x * s, y) * r;
+        let (dark, white) = (hex(ink), hex(mix(paper, ink, 0.0)));
+        let upper =
+            through(&[spot(-1.0, 0.16), spot(-0.55, -0.28), spot(0.05, -0.46), spot(0.6, -0.3), spot(1.02, 0.02)]);
+        let lower = through(&[spot(1.02, 0.02), spot(0.6, 0.3), spot(0.05, 0.38), spot(-0.6, 0.27), spot(-1.0, 0.16)]);
+        let almond: Vec<Vec2> = upper.iter().chain(&lower).copied().collect();
+        self.pen.fill(std::slice::from_ref(&almond), &white);
+        self.pen.within(std::slice::from_ref(&almond));
+        let heart = at + vec2(look, -0.06) * r;
+        self.pen.fill(&[circle(heart, r * 0.44)], &dark);
+        // Its threads run in from the rim, and leave the light in it alone.
+        let threads: Vec<_> = (0..46)
+            .map(|i| {
+                let a = i as f32 * TAU / 46.0;
+                let (from, to) = (self.rng.within(0.38, 0.41), self.rng.within(0.21, 0.31));
+                brush(
+                    &[
+                        heart + polar(a, r * from),
+                        heart + polar(a + 0.03, r * (from + to) / 2.0),
+                        heart + polar(a, r * to),
+                    ],
+                    |t| r * 0.036 * (1.0 - 0.7 * t),
+                )
+            })
+            .collect();
+        self.pen.strokes(&threads, &hex(mix(ink, paper, 0.75)));
+        self.pen.fill(&[circle(heart + vec2(-0.13, -0.15) * r, r * 0.085)], &white);
+        // The lid's shadow.
+        self.pen.strokes(&[brush(&upper, |t| r * 0.22 * (PI * t).sin())], &dark);
+        self.pen.free();
+        self.pen.strokes(&[brush(&upper, |t| r * (0.035 + 0.13 * (PI * t.powf(1.3)).sin()))], &dark);
+        self.pen.strokes(&[brush(&lower, |t| r * 0.045 * (1.0 - 0.75 * t) + self.wide * 0.4)], &dark);
+        let n = upper.len();
+        let mut hairs = vec![];
+        for i in 0..19 {
+            let t = 0.16 + 0.82 * i as f32 / 18.0;
+            let p = upper[(t * (n - 1) as f32) as usize];
+            let out = lerp(-2.0, -0.32, t.powf(1.3)) + 0.05 * self.rng.about();
+            let long = r * (0.12 + 0.27 * t * t) * self.rng.within(0.85, 1.15);
+            let to = |d: f32| p + polar(out - 0.55 * d, long * d) * vec2(s, 1.0);
+            hairs.push(brush(&[to(0.0), to(0.35), to(0.7), to(1.0)], |d| r * 0.045 * (1.0 - 0.85 * d)));
+        }
+        for i in 0..9 {
+            let p = lower[((0.06 + 0.055 * i as f32) * (n - 1) as f32) as usize];
+            let to = p + vec2(s * (0.13 - 0.02 * i as f32), 0.13) * r;
+            hairs.push(brush(&[p, p.lerp(to, 0.5), to], |d| r * 0.026 * (1.0 - 0.8 * d)));
+        }
+        let crease =
+            through(&[spot(-0.86, -0.12), spot(-0.45, -0.5), spot(0.1, -0.66), spot(0.7, -0.5), spot(1.08, -0.2)]);
+        hairs.push(brush(&crease, |t| r * 0.05 * (PI * t).sin()));
+        // The brow, hair by hair.
+        let brow = through(&[spot(-1.05, -0.8), spot(-0.4, -1.05), spot(0.4, -1.12), spot(1.25, -0.74)]);
+        let m = brow.len();
+        for i in 0..58 {
+            let t = i as f32 / 57.0;
+            let p = brow[(t * (m - 1) as f32) as usize] + vec2(0.0, 0.055 * self.rng.about()) * r * (1.0 - 0.75 * t);
+            let a = lerp(-1.0, 0.42, t.powf(0.7)) + 0.09 * self.rng.about();
+            let to = p + polar(a, r * lerp(0.27, 0.2, t)) * vec2(s, 1.0);
+            hairs.push(brush(&[p, p.lerp(to, 0.5), to], |d| r * 0.048 * (1.0 - 0.8 * d)));
+        }
+        self.pen.strokes(&hairs, &dark);
+    }
+
+    /// What light falls on, in `n` flat tones, and its features cut into it.
+    fn sculpt(&mut self, head: &Head, at: Vec2, unit: f32, n: usize, ink: Rgb) {
+        let (lo, hi) =
+            if head.disc { (vec2(-1.1, -1.1), vec2(1.1, 1.1)) } else { (vec2(-1.25, -1.2), vec2(1.25, 1.62)) };
+        let (odd, pale) = (self.rng.part() * 40.0, self.pale());
+        let noise = &self.noise;
+        let light = Grid::new(at + lo * unit, at + hi * unit, unit / 58.0, |p| {
+            let q = (p - at) / unit;
+            // Torn off below the neck.
+            let ends =
+                if head.disc { 1.0 } else { ((1.33 + 0.2 * noise.at(q * 2.6 + odd, 4) - q.y) * 9.0).clamp(-1.0, 1.0) };
+            head.lit(q).map_or(-0.2, |v| if pale { 1.06 - v } else { v }.min(ends))
+        });
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32;
+            // In a few tones the darkest are left to the cloth.
+            let from = if n < 5 { [0.2, 0.36, 0.56, 0.8][i] } else { 0.12 + 0.8 * i as f32 / n as f32 };
+            let paint = hex(mix(self.inks.cloth, ink, if n < 5 { [0.22, 0.6, 1.0, 1.0][i] } else { t }));
+            let shapes: Vec<_> = light.level(from).into_iter().filter(|l| l.len() > 7).collect();
+            self.pen.fill(&shapes, &paint);
+        }
+        let cut = hex(if pale { ink } else { self.inks.cloth });
+        let lines = head.features().into_iter().map(|(line, wide)| {
+            let line: Vec<Vec2> = line.iter().map(|p| at + *p * unit).collect();
+            brush(&line, |t| unit * wide * (PI * (0.08 + 0.84 * t)).sin())
+        });
+        self.pen.strokes(&lines.collect::<Vec<_>>(), &cut);
+    }
+
+    /// The sun with a sleeping face.
+    pub fn day(&mut self, at: Vec2, size: f32, tones: usize) {
+        let r = size * 0.27;
+        let turn = self.rng.part() * 0.2;
+        let (ray, flame, edge) = (hex(self.inks.accent), self.tone(0.95), hex(self.inks.cloth));
+        let n = 12 + 2 * self.rng.below(3);
+        for i in 0..2 * n {
+            let a = turn + i as f32 * PI / n as f32;
+            let (from, wide) = (r * 1.1, r * 7.4 / n as f32 * 0.42);
+            let shape = if i % 2 == 0 {
+                let far = size * 0.5;
+                let line: Vec<Vec2> = along(0.0, 1.0, 0.05).map(|t| at + polar(a, lerp(from, far, t))).collect();
+                brush(&line, |t| wide * (1.0 - t))
+            } else {
+                let far = size * 0.46;
+                let line: Vec<Vec2> = along(0.0, 1.0, 0.04)
+                    .map(|t| at + polar(a + 0.075 * (t * TAU).sin() * (0.4 + t), lerp(from, far, t)))
+                    .collect();
+                brush(&line, |t| wide * 1.15 * (1.0 - t).powf(0.8))
+            };
+            let paint = if i % 2 == 0 { &ray } else { &flame };
+            self.pen.fill(std::slice::from_ref(&shape), paint);
+            // A line down the middle of each.
+            let mid: Vec<Vec2> = (0..shape.len() / 2).map(|k| (shape[k] + shape[shape.len() - 1 - k]) / 2.0).collect();
+            self.pen.strokes(&[brush(&mid[..mid.len() * 2 / 3], |t| self.wide * 1.4 * (1.0 - t))], &edge);
+        }
+        self.pen.fill(&[circle(at, r * 1.06)], &edge);
+        let head = Head::new(self.rng.sign() * 0.02, 0.0, 0.0, true);
+        let ink = self.inks.line;
+        self.sculpt(&head, at, r / 1.06, tones, ink);
+    }
+
+    /// A face with flowers where its hair would be.
+    pub fn face(&mut self, at: Vec2, size: f32, tones: usize) {
+        let side = self.rng.sign();
+        let head = Head::new(side * self.rng.within(0.28, 0.5), self.rng.within(-0.06, 0.1), side * 0.1, false);
+        let unit = size / 2.75;
+        let c = at + vec2(0.0, 0.02 * size);
+        let skin = self.inks.line;
+        // The other colour is for the flowers.
+        if self.inks.body == skin {
+            std::mem::swap(&mut self.inks.body, &mut self.inks.mark);
+        }
+        let top = c + head.spot(glam::vec3(0.0, 0.5, -0.05)) * unit;
+        for i in 0..9 {
+            let a = PI + 0.1 + i as f32 * (PI - 0.2) / 8.0 + 0.1 * self.rng.about();
+            let long = unit * self.rng.within(0.5, 0.72);
+            self.leaf(top + polar(a, unit * 0.5), a, long);
+        }
+        self.sculpt(&head, c, unit, tones, skin);
+        // From the outside in, so that the ones nearest to the brow come to lie on top.
+        let spots = [
+            (-0.72, -0.02, 0.25, 1),
+            (0.74, 0.0, 0.25, 0),
+            (-0.6, -0.36, 0.3, 0),
+            (0.62, -0.36, 0.31, 1),
+            (-0.24, -0.62, 0.33, 1),
+            (0.27, -0.62, 0.3, 0),
+            (-0.44, 0.0, 0.24, 0),
+            (0.45, 0.0, 0.25, 1),
+            (0.02, -0.17, 0.37, 0),
+        ];
+        for (x, y, r, kind) in spots {
+            let p = top + vec2(x + 0.02 * self.rng.about(), y + 0.02 * self.rng.about()) * unit;
+            if kind == 0 {
+                self.peony(p, r * unit);
+            } else {
+                self.flower(p, r * unit * 1.25, (p - top).to_angle());
+            }
+        }
+        let petals: Vec<_> = (0..6)
+            .map(|_| {
+                let p = c + vec2(self.rng.within(-1.05, 1.05), self.rng.within(0.35, 1.2)) * unit;
+                let way = polar(self.rng.part() * TAU, 1.0);
+                self.drop(p, way, unit * 0.12, unit * 0.065)
+            })
+            .collect();
+        let paint = hex(self.body(0.95));
+        self.pen.fill(&petals, &paint);
+    }
+
     /// What flies over a scene: a crane, a swallow, or a flock far off. `aside` keeps it clear of the middle.
     pub fn aloft(&mut self, which: usize, top: f32, aside: bool) {
         let side = self.rng.sign();
@@ -1526,6 +2076,18 @@ impl Kit {
             top: at.y - half.y * lerp(0.0, 0.6, self.how.rise),
             low: at.y + half.y,
             unit: 0.42 * size / 40.0,
+        }
+    }
+
+    /// Whether two inks are too much alike for one to show on the other.
+    fn alike(a: Rgb, b: Rgb) -> bool {
+        (0..3).map(|i| i32::from(a[i].abs_diff(b[i])).pow(2)).sum::<i32>() < 160 * 160
+    }
+
+    /// Have what comes behind a face be quieter, if it would melt into it.
+    pub fn hush(&mut self) {
+        if Self::alike(self.inks.ground, self.inks.line) {
+            self.inks.ground = mix(self.inks.cloth, self.inks.ground, 0.3);
         }
     }
 

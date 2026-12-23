@@ -90,12 +90,13 @@ to change between centimetres and inches.
 
 Press **Design one for me…** in the tag, or the **Designer** tab. It works on T-shirts, long sleeves, sweatshirts and hoodies.
 Platen draws six at a time, on the garment you have in front of you. Each is one strong picture on plain cloth, in one
-ink and one deep colour, sometimes with a small sewn-on patch or two.
+ink and one deep colour, sometimes with a small sewn-on patch or two. What is on the back may be solid, or printed in dots or
+in squares.
 
 On the right you say what you would like, or leave it open:
 
 - **About**: hills, a mountain, the sea, a map, wind, reeds, the moon, a branch, peonies, koi, a moth, a snake, cranes, a
-  lily, a swallow, planets or a garland.
+  lily, a swallow, planets, a garland, a lotus, irises, butterflies, a flock, wings, eyes, the sun or a face.
 - **Cloth**: dark, faded or pale.
 - **Patches**: with or without.
 

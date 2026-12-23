@@ -302,6 +302,25 @@ impl Pen {
         }
     }
 
+    /// Round or square spots, all of one size. Written as the shortest of strokes, or there would be no end to the file.
+    pub fn dots(&mut self, at: &[Vec2], size: f32, square: bool, paint: &str) {
+        let (size, half) = ((size * UNIT).round() as i32, Vec2::splat(size / 2.0));
+        let Some(first) = at.first() else { return };
+        let old = self.drawn.get_or_insert((*first - half, *first + half));
+        *old = at.iter().fold(*old, |a, p| (a.0.min(*p - half), a.1.max(*p + half)));
+        let mut d = String::new();
+        for p in at {
+            let p = (*p * UNIT).round().as_ivec2();
+            let _ =
+                if square { write!(d, "M{} {}h{size}", p.x - size / 2, p.y) } else { write!(d, "M{} {}h1", p.x, p.y) };
+        }
+        let ends = if square { "butt" } else { "round" };
+        let _ = writeln!(
+            self.body,
+            r#"<path fill="none" stroke="{paint}" stroke-width="{size}" stroke-linecap="{ends}" d="{d}"/>"#
+        );
+    }
+
     /// Only what falls inside the shapes is drawn, until [`Self::free`].
     pub fn within(&mut self, shapes: &[Vec<Vec2>]) {
         let all = || shapes.iter().flatten();
@@ -395,6 +414,19 @@ mod tests {
             let img = crate::art::read_svg(svg.as_bytes(), None, 200).unwrap();
             let ink = img.pixels().map(|p| f32::from(p[3]) / 255.0).sum::<f32>() / 2500.0;
             assert!((ink - 4.0 * std::f32::consts::PI).abs() < 0.2, "{ink} cm²");
+        }
+    }
+
+    #[test]
+    fn dots_are_as_large_as_they_should_be() {
+        for (square, area) in [(false, std::f32::consts::PI / 4.0), (true, 1.0)] {
+            let mut pen = Pen::new(Vec2::ZERO, vec2(20.0, 20.0));
+            pen.dots(&[vec2(2.0, 3.0), vec2(6.0, 3.0), vec2(6.0, 9.0)], 1.0, square, "#ff0000");
+            let (svg, lo, hi) = pen.done(false).unwrap();
+            assert!((lo - vec2(1.5, 2.5)).length() < 0.01 && (hi - vec2(6.5, 9.5)).length() < 0.01, "{lo} {hi}");
+            let img = crate::art::read_svg(svg.as_bytes(), None, 250).unwrap();
+            let ink = img.pixels().map(|p| f32::from(p[3]) / 255.0).sum::<f32>() / 2500.0;
+            assert!((ink - 3.0 * area).abs() < 0.03, "{ink} cm²");
         }
     }
 

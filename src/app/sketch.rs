@@ -63,6 +63,11 @@ fn sketch(wish: Wish, seed: u64) -> Result<(Sketch, Vec<Texture>), String> {
     Ok((Sketch { idea: plan[0].into(), work, films }, seen))
 }
 
+/// So many ideas on each time, which comes past every one of them before any returns.
+const STRIDE: u64 = 7;
+const _: () =
+    assert!(!(IDEAS.len() as u64).is_multiple_of(STRIDE), "a prime that goes into it would only ever find some");
+
 impl App {
     pub fn open_designer(&mut self) {
         (self.view, self.selected, self.setup) = (View::Designer, None, false);
@@ -81,8 +86,8 @@ impl App {
         let (round, wish) = (self.book.round, self.book.wish);
         for n in 0..MANY {
             let seed = self.book.seed + n as u64;
-            // About anything means a little of everything: 5 steps on each time comes past every idea before any returns.
-            let idea = wish[0].or(Some((seed * 5 % IDEAS.len() as u64) as u8));
+            // About anything means a little of everything.
+            let idea = wish[0].or(Some((seed * STRIDE % IDEAS.len() as u64) as u8));
             let wish = [idea, wish[1], wish[2]];
             self.post
                 .later(move || sketch(wish, seed).map_or_else(Msg::Failed, |(s, seen)| Msg::Sketched(round, s, seen)));

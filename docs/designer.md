@@ -10,16 +10,20 @@ There is no language model in it, and nothing is sent anywhere. It runs on your 
 ## Its parts
 
 - **A drawing kit** ([`src/designer/kit.rs`](../src/designer/kit.rs)). Six scenes that can run all the way round a garment and on
-  over the seams: hills, a mountain, the sea, a map, wind and reeds. Eleven subjects that stand by themselves: the moon, a
-  branch, peonies, koi, a moth, a snake, cranes, a lily, a swallow, planets and a garland. All of it is worked out by rule, so nobody else’s picture is in it. It draws lines
+  over the seams: hills, a mountain, the sea, a map, wind and reeds. Nineteen subjects that stand by themselves: the moon, a
+  branch, peonies, koi, a moth, a snake, cranes, a lily, a swallow, planets, a garland, a lotus, irises, butterflies, a flock, wings,
+  eyes, the sun and a face. All of it is worked out by rule, so nobody else’s picture is in it. It draws lines
   and shapes, so it is sharp at any size and every part can be opened in an editor.
+- **A face that is nobody’s** ([`src/designer/face.rs`](../src/designer/face.rs)). Some thirty round shapes that run into each other, lit from one side like a statue.
+  The sun has the same one.
+- **Dots and squares.** What is large on a back can be printed solid, in dots that are as large as the ink is strong, or in even squares.
 - **Rules that make it stand out without shouting** ([`src/designer.rs`](../src/designer.rs)). One idea on a garment, in solid shapes, with plain cloth
   around it. One ink, bone or coal, whichever shows, and at most one more colour: rust, old gold, blood, verdigris, ink blue, dried
   rose or cobalt. Backs are bolder than fronts: a subject may stand on a disc or a tall panel, or be cut out of one so that the cloth
   draws it. Eighteen quiet cloths. Patches are one or two small scraps, and never on top of the picture.
-- **A network** of 26,000 weights, in `assets/designer.bin`. You say what it is about, how light the cloth is, and whether there are patches.
-  It decides the rest, one thing after another: the cloth, the ink, front or back, what is behind it, how large, how fine and how
-  heavy.
+- **A network** of 29,000 weights, in `assets/designer.bin`. You say what it is about, how light the cloth is, and whether there are patches.
+  It decides the rest, one thing after another: the cloth, the ink, front or back, what is behind it, how large, how fine, how
+  heavy, and solid or in dots.
 - **A judge** ([`training/taste.py`](../training/taste.py)), needed only for practice and not part of the app.
   [Marqo-FashionSigLIP](https://huggingface.co/Marqo/marqo-fashionSigLIP) (Apache 2.0) is a small picture-and-words model trained on fashion, used as
   published. It marks how much a hoodie is like a folder of pictures you like, whatever its colours; whether it is over the top; how
@@ -36,15 +40,18 @@ The pictures are only used to give marks. Nothing is copied from them, and they 
 
 ## How well it does
 
-The app was asked for 306 hoodies, three for every subject, lightness and use of patches. As many were drawn by chance, with the
+The app was asked for 300 hoodies, two for every subject, lightness and use of patches. As many were drawn by chance, with the
 same kit and the same rules, for the same requests. Marks are in standard deviations above chance.
 
 | Like the pictures | Calm | Art | Looks good | Stands out | Better than the one by chance |
 | --- | --- | --- | --- | --- | --- |
-| +0.18 | +0.18 | +0.56 | +0.53 | +0.65 | 85% |
+| +0.35 | +0.29 | +0.74 | +0.72 | +0.58 | 86% |
 
-Practice was 3,168 hoodies on a base M3 MacBook. The pictures above are six of the twelve it put forward, chosen by eye. An
-earlier one was calmer (+0.50) and too quiet for the person whose pictures it learned from, so this one is marked more for standing out.
+Practice was 4,480 hoodies, 17 minutes on a base M3 MacBook. The pictures above were chosen by eye.
+
+More pictures did not make it choose better by themselves. The one before this learned from 40 pictures and this one from 162. On the
+17 subjects that both know, the new judge prefers this one 51% of the time, which is a draw: it is calmer (+0.21 against +0.12) and
+stands out less (+0.56 against +0.74). What the pictures did show is what it could not draw. The eight newest subjects, and the dots, come from that.
 
 A test draws every subject on dark, faded and pale cloth, with and without patches, and puts each on all four garments. Platen’s own
 check for printing must find nothing that would ruin it.
@@ -52,14 +59,15 @@ check for printing must find nothing that would ruin it.
 What to know before relying on it:
 
 - Much of the calm comes from the rules, and all the marks are its own judge’s opinion. Nobody has been asked yet which they would wear.
-- The judge went by forty pictures that one person likes. It knows what they like and not what they dislike.
+- The judge went by 162 pictures that one person likes, most of them from pages of suggestions rather than picked one by one. It knows what they like and not what they dislike.
 - It practised on hoodies only. T-shirts, long sleeves and sweatshirts get the same designs, fitted to them.
 - Nothing has been printed yet.
 
 ## Teach it your own taste
 
 You need Python with `torch`, `timm`, `tokenizers`, `safetensors` and `pillow`, the judge from the link above, and a folder of pictures of
-clothes you like. Crop screenshots to the clothes first.
+clothes you like. Crop screenshots to the clothes first. Posters, paintings and other art you like can go in as well: begin their names with
+`art`, so that they are compared with what is on a hoodie and not with the whole of it.
 
 ```bash
 cargo build --release --example gym --config profile.release.panic='"unwind"'

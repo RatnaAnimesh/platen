@@ -146,14 +146,24 @@ class Taste:
     }
 
     def __init__(self, model, liked, others=None):
-        """`others` are more photos of the same sort. They only show what a photo looks like, not what is liked."""
+        """`liked` are photos of clothes, and pictures that are not of clothes if their names begin with "art".
+
+        `others` are more photos of clothes. They only show what a photo looks like, not what is liked.
+        """
         self.eye = Eye(model)
         mine, rest = (sorted(p for p in Path(d).iterdir() if p.suffix in (".png", ".jpg")) if d else [] for d in (liked, others))
         photos = [Image.open(p).convert("RGB") for p in mine + rest]
+        art = torch.tensor([p.name.startswith("art") for p in mine + rest], device=DEV)
+        is_liked = torch.arange(len(photos), device=DEV) < len(mine)
         self.liked = []
-        for shots in (photos, [middle(p) for p in photos]):
+        for close in (False, True):
+            shots = [middle(p) if close and not a else p for p, a in zip(photos, art)]
             v = self.look(grey(np.stack([picture(p) for p in shots])))
-            self.liked.append(F.normalize(v - v.mean(0), dim=-1)[: len(mine)])
+            # Each sort against its own kind, or all it would learn is which of them are photos of clothes.
+            for sort in (art, ~art):
+                v[sort] -= v[sort].mean(0)
+            # What is not clothes says nothing about how a whole hoodie should look, only about what is on it.
+            self.liked.append(F.normalize(v, dim=-1)[is_liked & (~art | close)])
         unit = lambda t: F.normalize(self.eye.read([t]).float(), dim=-1)[0]
         self.words = {k: sum(unit(a) - unit(b) for a, b in v) for k, v in self.WORDS.items()}
         self.usual = None

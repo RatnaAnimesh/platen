@@ -1,28 +1,52 @@
 //! Designs hoodies: a small network that has practised decides what to draw, and [`kit`] draws it. See `docs/designer.md`.
 
+mod face;
 mod kit;
 mod pen;
 
 use crate::print::hex;
 use crate::products::Method;
 use crate::project::{Dye, Item, Layer};
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3, vec2};
 use kit::{Inks, Kit, Manner, Place, Rgb, mix};
 use pen::{Pen, Rng};
 use std::sync::LazyLock;
 
 /// What a hoodie can be about. The first [`SCENES`] go all the way round; the rest are single things.
 /// The last ones, from [`BACKS`] on, are only ever large on the back.
-pub const IDEAS: [&str; 17] = [
-    "Hills", "Mountain", "Sea", "Map", "Wind", "Reeds", "Moon", "Branch", "Peonies", "Koi", "Moth", "Snake", "Cranes",
-    "Lily", "Swallow", "Planets", "Garland",
+pub const IDEAS: [&str; 25] = [
+    "Hills",
+    "Mountain",
+    "Sea",
+    "Map",
+    "Wind",
+    "Reeds",
+    "Moon",
+    "Branch",
+    "Peonies",
+    "Koi",
+    "Moth",
+    "Snake",
+    "Cranes",
+    "Lily",
+    "Swallow",
+    "Planets",
+    "Garland",
+    "Lotus",
+    "Iris",
+    "Butterflies",
+    "Flock",
+    "Wings",
+    "Eyes",
+    "Sun",
+    "Face",
 ];
 const SCENES: u8 = 6;
 const BACKS: u8 = 13;
 pub const TONES: [&str; 3] = ["Dark", "Faded", "Pale"];
 
 /// Everything there is to decide, and between how many options. The first [`ASKED`] are for the person to say.
-pub const FIELDS: [(&str, usize); 13] = [
+pub const FIELDS: [(&str, usize); 14] = [
     ("idea", IDEAS.len()),
     ("tone", TONES.len()),
     ("patches", 2),
@@ -36,10 +60,13 @@ pub const FIELDS: [(&str, usize); 13] = [
     ("fine", BINS),
     ("heavy", BINS),
     ("big", BINS),
+    ("dots", 3),
 ];
 pub const ASKED: usize = 3;
 /// Amounts are decided in steps, and are anywhere within them.
 const BINS: usize = 8;
+/// How many sizes of dot there are.
+const STEPS: usize = 12;
 
 pub type Plan = [u8; FIELDS.len()];
 /// What someone asks for. What is left open is anyone's guess.
@@ -156,8 +183,12 @@ pub fn draw(plan: &Plan, seed: u64) -> Work {
         let size = if front { 23.0 + 6.0 * big } else { 36.0 + 14.0 * big };
         let mut k = fresh(&mut rng, heavy * (0.1 + size * 0.001 - 0.03 * how.fine));
         let on = if front { behind.min(2) } else { behind };
+        // On the back it may be in dots, or in squares, instead of solid.
+        let dots = if front { 0 } else { of("dots") };
+        k.tones = if dots == 0 { 3 } else { 14 };
         single(&mut k, idea, on, vec2(0.0, if front { 9.0 } else { 7.0 } + size * 0.5), size);
-        prints.push(film(&k, if front { "Front" } else { "Back" }, false));
+        let large = film(&k, if front { "Front" } else { "Back" }, false);
+        prints.push(if dots == 0 { large } else { large.and_then(|p| screen(p, &inks(), dots == 2, how.fine)) });
         // The same again, small: over the heart, or below the neck if the large one is on the front.
         let small = if idea == 16 { 8 } else { idea };
         if front {
@@ -198,7 +229,14 @@ fn single(k: &mut Kit, idea: u8, behind: usize, at: Vec2, size: f32) {
         return k.pen.free();
     }
     match behind {
-        _ if [6, 15, 16].contains(&idea) => {}
+        _ if [6, 15, 16, 22, 23].contains(&idea) => {}
+        // A panel would swallow them.
+        3 if idea == 21 => {}
+        // Cut out of a panel, light and dark would change places on a face.
+        1.. if idea == 24 => {
+            k.hush();
+            k.backing(at, size, behind == 1);
+        }
         0 => {}
         3 => return cut(k, idea, at, size),
         _ => k.backing(at, size, behind == 1),
@@ -236,8 +274,74 @@ fn subject(k: &mut Kit, idea: u8, at: Vec2, size: f32) {
         13 => k.lily(at, size),
         14 => k.swallow(at, size),
         15 => k.planets(at, size),
-        _ => k.garland(size),
+        16 => k.garland(size),
+        17 => k.lotus(at, size),
+        18 => k.iris(at, size),
+        19 => k.butterflies(at, size),
+        20 => k.flock(at, size),
+        21 => k.wings(at, size),
+        22 => k.eyes(at, size),
+        23 => k.day(at, size, k.tones),
+        _ => k.face(at, size, k.tones),
     }
+}
+
+/// The same picture in dots, each as large as its ink is strong there, or in squares of an even size.
+fn screen(from: Print, inks: &Inks, square: bool, fine: f32) -> Option<Print> {
+    const ACROSS: usize = 6;
+    let pitch = if square { 0.85 - 0.3 * fine } else { 0.6 - 0.2 * fine };
+    let (lo, scale) = (from.at - from.size / 2.0, ACROSS as f32 / pitch);
+    let img = crate::art::read_svg(from.svg.as_bytes(), None, (from.size.x * scale).round() as u32).ok()?;
+    let (w, h) = img.dimensions();
+    let paper = Vec3::from(inks.cloth.map(f32::from));
+    let mut pots: Vec<Rgb> = vec![inks.line, inks.body, inks.mark, inks.accent, inks.ground];
+    pots.sort_unstable();
+    pots.dedup();
+    pots.retain(|c| paper.distance(Vec3::from(c.map(f32::from))) > 30.0);
+    let mut pen = Pen::new(SHEET.0, SHEET.1);
+    // By ink and by size, so that each pair is written down once.
+    let mut marks = vec![vec![]; pots.len() * STEPS];
+    let across = if square { Vec2::X } else { Vec2::splat(std::f32::consts::FRAC_1_SQRT_2) };
+    let far = (from.size.length() / pitch) as i32 + 2;
+    for (i, j) in (-far..=far).flat_map(|i| (-far..=far).map(move |j| (i, j))) {
+        let p = from.size / 2.0 + (across * i as f32 + across.perp() * j as f32) * pitch;
+        if p.cmplt(Vec2::ZERO).any() || p.cmpgt(from.size).any() {
+            continue;
+        }
+        // What is there on the average, on the cloth.
+        let (mut sum, half) = (Vec3::ZERO, ACROSS as i32 / 2);
+        for (dx, dy) in (-half..half).flat_map(|x| (-half..half).map(move |y| (x, y))) {
+            let (x, y) = ((p.x * scale) as i32 + dx, (p.y * scale) as i32 + dy);
+            if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                let c = img.get_pixel(x as u32, y as u32).0;
+                sum += (Vec3::new(c[0].into(), c[1].into(), c[2].into()) - paper) * (f32::from(c[3]) / 255.0);
+            }
+        }
+        let seen = sum / (ACROSS * ACROSS) as f32;
+        let fit = |c: &Rgb| {
+            let way = Vec3::from(c.map(f32::from)) - paper;
+            let t = (seen.dot(way) / way.length_squared()).clamp(0.0, 1.0);
+            (seen.distance(way * t), t)
+        };
+        let best = pots.iter().map(fit).enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        if let Some((pot, (_, t))) = best {
+            let step = (t * STEPS as f32) as usize;
+            if step > 0 {
+                marks[pot * STEPS + step.min(STEPS) - 1].push(lo + p);
+            }
+        }
+    }
+    for (i, spots) in marks.iter().enumerate() {
+        let (ink, t) = (pots[i / STEPS], (i % STEPS + 1) as f32 / STEPS as f32);
+        if square {
+            pen.dots(spots, pitch * 0.86, true, &hex(mix(inks.cloth, ink, t.powf(0.8))));
+        } else {
+            // Neighbours meet where the ink is solid.
+            pen.dots(spots, pitch * 1.22 * t.sqrt(), false, &hex(ink));
+        }
+    }
+    let (svg, lo, hi) = pen.done(false)?;
+    Some(Print { svg, at: (lo + hi) / 2.0, size: hi - lo, ..from })
 }
 
 /// A few scraps of quiet cloth: one on a sleeve, and two on the front, unless there is something `front` cm wide there that
@@ -428,6 +532,29 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn dots_cover_what_the_picture_did_and_leave_the_front_alone() {
+        let place = FIELDS.iter().position(|f| f.0 == "dots").unwrap();
+        for idea in [8, 24] {
+            let mut plan = guess([Some(idea), Some(0), Some(0)], 3);
+            (plan[6], plan[7]) = (0, 0);
+            let mut of = |dots: u8| {
+                plan[place] = dots;
+                let work = draw(&plan, 3);
+                let back = work.prints.iter().find(|p| p.area == "Back").unwrap();
+                let front = work.prints.iter().find(|p| p.area == "Front").unwrap();
+                assert!(back.svg.len() < 1_500_000, "{} bytes", back.svg.len());
+                (back.at, back.size, front.svg.clone())
+            };
+            let solid = of(0);
+            for dots in [1, 2] {
+                let (at, size, front) = of(dots);
+                assert!((at - solid.0).length() < 1.5 && (size - solid.1).length() < 2.5, "{size} from {}", solid.1);
+                assert!(front == solid.2);
+            }
+        }
     }
 
     #[test]
