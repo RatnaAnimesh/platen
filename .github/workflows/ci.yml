@@ -19,10 +19,12 @@ jobs:
           # The name is the one that main asks for.
           - { os: macos-26-intel, name: macos-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45 # a test that hangs says nothing until the run ends
+    timeout-minutes: 90 # a test that hangs says nothing until the run ends
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true # an Intel Mac compiles for half an hour
       - name: Software Vulkan, since the runner has no graphics card
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers

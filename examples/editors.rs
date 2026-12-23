@@ -74,7 +74,8 @@ mod real {
                 self.hear(said, e);
             }
             let name = BUILDS[self.which.min(1)].editor.name;
-            assert!(self.since.elapsed() < Duration::from_secs(90), "{name} took too long");
+            // Ten seconds on a Mac with an Apple chip, minutes on the Intel ones that GitHub has.
+            assert!(self.since.elapsed() < Duration::from_secs(300), "{name} took too long");
             e.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30)));
         }
     }
