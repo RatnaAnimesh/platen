@@ -360,7 +360,7 @@ fn a_piece_is_repeated_mirrored_and_loses_its_background() {
 #[test]
 fn an_order_is_counted_priced_and_can_be_taken_back() {
     let mut d = Desk::new("order");
-    d.press("Order");
+    d.press("Order…");
     let colour = d.ui.state().item().lineup[0].name.clone();
     type_into(&mut d, &format!("{colour}, M"), "12");
     type_into(&mut d, "Blank", "10");
@@ -370,6 +370,11 @@ fn an_order_is_counted_priced_and_can_be_taken_back() {
     assert_eq!(d.ui.state().item().order.of(&colour, "M"), 12);
     assert!(d.ui.query_by_label("12 pieces for 150.00, or 12.50 each").is_some());
     assert!(d.ui.query_by_label_contains("150.00 is left over. It has paid for itself after 6.").is_some());
+    d.ui.key_press(Key::Escape);
+    d.ui.run_steps(3);
+    assert!(d.ui.query_by_label("Order: 12").is_some());
+    (0..4).for_each(|_| d.press("Undo"));
+    assert!(d.ui.state().item().order.is_empty());
 }
 
 #[test]

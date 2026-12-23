@@ -154,9 +154,6 @@ impl App {
             let text = self.export.as_ref().map_or("Export".to_string(), |e| format!("Exporting {:.0}%", e.0 * 100.0));
             let r = solid(ui, &look, &text);
             panel(&r, RectAlign::BOTTOM_END, 300.0, |ui| self.export_panel(ui));
-            let order = word(ui, &look, "Order", FontId::proportional(14.5), false);
-            let wide = 150.0 + self.product().sizes.len() as f32 * 47.0;
-            panel(&order, RectAlign::BOTTOM_END, wide.max(300.0), |ui| self.order_panel(ui));
             let paper = word(ui, &look, "Backdrop", FontId::proportional(14.5), false);
             panel(&paper, RectAlign::BOTTOM_END, 226.0, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -348,12 +345,14 @@ impl App {
         let look = self.look.on_tag();
         let item = self.project.item_mut();
         let sizes = item.product().sizes;
+        // In a panel, what can be pressed has no box until you point at it. These are to be typed in.
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = look.wash;
         ui.label(RichText::new(format!("How many, {}", item.product().name.to_lowercase())).font(strong(15.0)));
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             egui::Grid::new("order").num_columns(sizes.len() + 1).spacing([5.0, 5.0]).show(ui, |ui| {
                 ui.label("");
                 for s in sizes {
-                    ui.label(small(&look, s.name));
+                    ui.add_sized([42.0, 18.0], egui::Label::new(small(&look, s.name)));
                 }
                 ui.end_row();
                 for d in &item.lineup {
@@ -361,7 +360,10 @@ impl App {
                         let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                         let [r, g, b] = d.rgb;
                         ui.painter().rect(rect, 4, Color32::from_rgb(r, g, b), (1.0, look.line), StrokeKind::Inside);
-                        ui.add_sized([90.0, 20.0], egui::Label::new(&d.name).truncate().halign(Align::Min));
+                        ui.scope(|ui| {
+                            ui.set_width(84.0);
+                            ui.add(egui::Label::new(&d.name).truncate());
+                        });
                     });
                     for s in sizes {
                         let mut n = item.order.of(&d.name, s.name);
@@ -554,15 +556,16 @@ impl App {
                 panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
             });
         }
-        if product.sizes.len() > 1 {
-            let width: f32 = product.sizes.iter().map(|s| s.name.len() as f32 * 9.0 + 14.0).sum();
+        {
+            let sizes = if product.sizes.len() > 1 { product.sizes } else { &[] };
+            let width: f32 = sizes.iter().map(|s| s.name.len() as f32 * 9.0 + 14.0).sum();
             let at = Rect::from_min_max(
-                pos2(room.max.x - width - 10.0, full.max.y - 58.0),
+                pos2(room.max.x - width - 100.0, full.max.y - 58.0),
                 pos2(room.max.x, full.max.y - 14.0),
             );
             ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for s in product.sizes.iter().rev() {
+                for s in sizes.iter().rev() {
                     let on = self.item().size == s.name;
                     let r = word(ui, &look, s.name, if on { strong(15.0) } else { FontId::proportional(15.0) }, on);
                     let l = self.settings.length();
@@ -571,6 +574,12 @@ impl App {
                         self.project.item_mut().size = s.name.into();
                     }
                 }
+                ui.add_space(14.0);
+                let n = platen::order::pieces(self.item());
+                let text = if n > 0 { format!("Order: {n}") } else { "Order…".into() };
+                let r = word(ui, &look, &text, FontId::proportional(15.0), n > 0);
+                let wide = 128.0 + product.sizes.len() as f32 * 47.0;
+                panel(&r, RectAlign::TOP_END, wide.max(330.0), |ui| self.order_panel(ui));
             });
         }
     }

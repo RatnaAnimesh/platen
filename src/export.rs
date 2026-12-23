@@ -186,7 +186,9 @@ pub fn run(
             }
             tick(&format!("{} to turn round", product.name))?;
             let dir = folder("To share")?;
-            let title = format!("{}, {}", project.name, product.name.to_lowercase());
+            let what = product.name.to_lowercase();
+            let said = project.name.to_lowercase().contains(&what);
+            let title = if said { project.name.clone() } else { format!("{}, {what}", project.name) };
             let page = spin::page(&title, project.backdrop, &colours);
             files.push(write_file(&dir.join(file_name(product.name, "html")), page.into_bytes())?);
             let shown = colours.iter().find(|c| *c.0 == item.color).or(colours.first());

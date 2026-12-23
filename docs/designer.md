@@ -14,8 +14,9 @@ There is no language model in it, and nothing is sent anywhere. It runs on your 
   branch, peonies, koi, a moth, a snake, cranes, a lily, a swallow, planets and a garland. All of it is worked out by rule, so nobody else’s picture is in it. It draws lines
   and shapes, so it is sharp at any size and every part can be opened in an editor.
 - **Rules that make it stand out without shouting** ([`src/designer.rs`](../src/designer.rs)). One idea on a garment, in solid shapes, with plain cloth
-  around it. One ink, bone or coal, whichever shows, and at most one more colour: rust, old gold, blood, verdigris, ink blue or dried
-  rose. Eighteen quiet cloths. Patches are one or two small scraps, and never on top of the picture.
+  around it. One ink, bone or coal, whichever shows, and at most one more colour: rust, old gold, blood, verdigris, ink blue, dried
+  rose or cobalt. Backs are bolder than fronts: a subject may stand on a disc or a tall panel, or be cut out of one so that the cloth
+  draws it. Eighteen quiet cloths. Patches are one or two small scraps, and never on top of the picture.
 - **A network** of 26,000 weights, in `assets/designer.bin`. You say what it is about, how light the cloth is, and whether there are patches.
   It decides the rest, one thing after another: the cloth, the ink, front or back, what is behind it, how large, how fine and how
   heavy.

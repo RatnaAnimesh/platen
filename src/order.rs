@@ -70,6 +70,7 @@ mod tests {
     #[test]
     fn a_run_is_added_up_from_what_is_still_on_offer() {
         let mut item = Item::new(find("hoodie").unwrap());
+        item.lineup = item.product().colors[..2].iter().map(Into::into).collect();
         let (a, b) = (item.lineup[0].name.clone(), item.lineup[1].name.clone());
         item.order = Order { blank: 14.0, print: 6.0, once: 50.0, price: 40.0, ..Order::default() };
         item.order.set(&a, "M", 6);

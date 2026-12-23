@@ -326,7 +326,7 @@ The same wheel is under **Backdrop**, and behind every ink of a screen print.
 
 ## Orders
 
-Press **Order** and type how many you want of each colour and size. Put in what your shop asks for a blank garment, for printing one, and
+Press **Order…**, next to the sizes, and type how many you want of each colour and size. Put in what your shop asks for a blank garment, for printing one, and
 once for the whole run (screens, setting up, delivery), and Platen says what it comes to, what each one costs you, and, if you
 sell them, after how many it has paid for itself. The numbers of pieces go on the spec sheet for the shop. The money does not.
 
