@@ -144,7 +144,6 @@ draw where it is sewn, and the thin line outside is where it is cut.
 | **Show: Stretch** | How much longer the cloth is than it was cut, up to 20% |
 | **Show: Tightness** | The same, against what this cloth can take |
 | **Show: Room** | How far it is from the body, up to 8 cm |
-
 | **Show: Pressure** | How hard it is held against the body |
 | **Walk**, **Wind** | Sets the wearer walking, and blows at them from the front |
 | **Cut open** | Takes away the cloth in front of a line that you move back through the body |

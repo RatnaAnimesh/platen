@@ -1267,4 +1267,18 @@ fn film() {
     press!("Mug", 26);
     press!("Cap", 26);
     press!("T-shirt", 20);
+    // To the cutting table. Nobody needs to see it being dressed.
+    press!("Change its pattern…", 0);
+    d.hangs();
+    hold(&mut d, 30, &mut frame);
+    // The cloth keeps its own time, so from here on the film is drawn no faster than life.
+    let mut live = |d: &mut Desk| {
+        let began = Instant::now();
+        frame(d);
+        std::thread::sleep(Duration::from_millis(40).saturating_sub(began.elapsed()));
+    };
+    let walk = d.button("Walk").rect().center();
+    go(&mut d, walk, 11, &mut live);
+    d.click(walk);
+    hold(&mut d, 75, &mut live);
 }
