@@ -14,29 +14,44 @@ use crate::render::{Camera, Renderer, Scene};
 use crate::sew::body::Form;
 use crate::sew::live;
 use crate::shelf::{Art, Shelf, id};
+use crate::spin;
 use glam::vec2;
 use image::{RgbImage, RgbaImage};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Want {
     pub mockups: bool,
     pub prints: bool,
     pub films: bool,
     pub spec: bool,
+    /// Every product to turn round, for people without Platen.
+    pub spin: bool,
     /// What it takes to cut and sew the garments that have a pattern.
     pub patterns: bool,
     /// Pixels a side for mockups.
     pub size: u32,
+    /// How tall mockups are for their width: 1 is square, 1.25 suits a post and 16/9 a phone.
+    pub tall: f32,
     /// Mockups on transparency instead of the backdrop.
     pub clear: bool,
 }
 
 impl Default for Want {
     fn default() -> Self {
-        Self { mockups: true, prints: true, films: true, spec: true, patterns: true, size: 2000, clear: false }
+        Self {
+            mockups: true,
+            prints: true,
+            films: true,
+            spec: true,
+            spin: true,
+            patterns: true,
+            size: 2000,
+            tall: 1.0,
+            clear: false,
+        }
     }
 }
 
@@ -114,6 +129,7 @@ pub fn run(
     for i in &items {
         let areas = i.product().areas.iter().filter(|a| print::layers(i, a).next().is_some()).count();
         total += i.lineup.len() * shots(i).len() * usize::from(want.mockups);
+        total += (i.lineup.len() + 1) * usize::from(want.spin);
         total += areas * (usize::from(want.prints) + usize::from(want.films));
         total += i.lineup.len() * usize::from(want.prints && print::all_over(i).next().is_some());
     }
@@ -145,7 +161,7 @@ pub fn run(
                     let mut s = dressed(r, shelf, item, dye, camera)?;
                     s.backdrop = (!want.clear).then_some(project.backdrop);
                     let path = dir.join(file_name(&title, "png"));
-                    drawn.push((path.clone(), r.image(&s, want.size, want.size)?));
+                    drawn.push((path.clone(), r.image(&s, want.size, (want.size as f32 * want.tall).round() as u32)?));
                     files.push(path);
                     if drawn.len() >= 8 {
                         write(&mut drawn)?;
@@ -160,6 +176,23 @@ pub fn run(
             files.push(path);
         }
         write(&mut drawn)?;
+        if want.spin {
+            let mut colours = vec![];
+            for dye in &item.lineup {
+                tick(&format!("{} in {}, all the way round", product.name, dye.name))?;
+                r.keep_art(|_| false);
+                colours.push((dye, spin::round(r, shelf, item, dye, project.backdrop)?));
+            }
+            tick(&format!("{} to turn round", product.name))?;
+            let dir = folder("To share")?;
+            let title = format!("{}, {}", project.name, product.name.to_lowercase());
+            let page = spin::page(&title, project.backdrop, &colours);
+            files.push(write_file(&dir.join(file_name(product.name, "html")), page.into_bytes())?);
+            let shown = colours.iter().find(|c| *c.0 == item.color).or(colours.first());
+            if let Some((_, shots)) = shown {
+                files.push(write_file(&dir.join(file_name(product.name, "gif")), spin::moving(shots)?)?);
+            }
+        }
         if want.prints && print::all_over(item).next().is_some() {
             let dir = folder("Print files")?;
             let title = format!("{} {}", product.name, item.size);
@@ -276,10 +309,10 @@ pub fn pattern(item: &Item, out: &Path) -> Result<Vec<PathBuf>, String> {
         files.push((stem, "svg", paper::svg(design, &cut).into_bytes()));
     }
     std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
-    files.into_iter().map(|(stem, ext, data)| write(&out.join(file_name(&stem, ext)), data)).collect()
+    files.into_iter().map(|(stem, ext, data)| write_file(&out.join(file_name(&stem, ext)), data)).collect()
 }
 
-fn write(path: &Path, data: Vec<u8>) -> Result<PathBuf, String> {
+fn write_file(path: &Path, data: Vec<u8>) -> Result<PathBuf, String> {
     std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path.into())
 }
@@ -295,7 +328,7 @@ pub fn walk(item: &Item, out: &Path) -> Result<PathBuf, String> {
     let walk = live::walk(&sized, STRIDE.0, STRIDE.1)?;
     let mesh = model::glb(&walk.mesh, |p| product.tint(p.name).unwrap_or(item.color.rgb), Some(&walk));
     std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
-    write(&out.join(file_name(&format!("{} walking", product.name), "glb")), mesh)
+    write_file(&out.join(file_name(&format!("{} walking", product.name), "glb")), mesh)
 }
 
 /// How finely a walk is sewn, cm, and how many shapes one round of it takes.

@@ -23,6 +23,7 @@ pub mod seams;
 pub mod sew;
 pub mod shade;
 pub mod shelf;
+pub mod spin;
 pub mod study;
 pub mod update;
 pub mod words;

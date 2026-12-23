@@ -350,8 +350,9 @@ impl App {
             }
             return;
         }
-        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 5] = [
+        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 6] = [
             (|w| &mut w.mockups, "Mockups", "Every product, colour and side"),
+            (|w| &mut w.spin, "To share", "A page your friends can turn round, and a moving picture"),
             (|w| &mut w.prints, "Print files", "PNG at true size, 300 DPI"),
             (|w| &mut w.films, "Screen-print films", "A PDF with one page per ink"),
             (|w| &mut w.spec, "Spec sheet", "Sizes, positions and inks for the shop"),
@@ -375,11 +376,14 @@ impl App {
                 }
                 if name == "Mockups" && self.want.mockups {
                     choose(ui, &look, &mut self.want.size, &[(1200, "1200 px"), (2000, "2000 px"), (4000, "4000 px")]);
+                    let shapes = [(1.0, "Square"), (1.25, "Post"), (16.0 / 9.0, "Story")];
+                    choose(ui, &look, &mut self.want.tall, &shapes);
                     tick(ui, &look, &mut self.want.clear, "No background");
                 }
             });
         }
-        let any = self.want.mockups || self.want.prints || self.want.films || self.want.spec;
+        let w = &self.want;
+        let any = w.mockups || w.spin || w.prints || w.films || w.spec;
         ui.add_enabled_ui(any, |ui| {
             if solid(ui, &look, "Export everything ticked").clicked() {
                 self.start_export();

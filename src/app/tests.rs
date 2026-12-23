@@ -865,7 +865,7 @@ fn a_window_left_alone_draws_nothing() {
 #[test]
 fn exports_from_the_button() {
     let mut d = Desk::new("export");
-    d.ui.state_mut().want = Want { mockups: false, ..Want::default() };
+    d.ui.state_mut().want = Want { mockups: false, spin: false, ..Want::default() };
     d.press("Export");
     d.press("Export everything ticked");
     d.until("the export is done", |a| a.export.is_none() && a.toast.is_some());
@@ -920,7 +920,7 @@ fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
     d.until("it is sewn again", |a| !a.item().own.as_ref().unwrap().stale());
 
     // It prints and exports as any other product does.
-    d.ui.state_mut().want = Want { mockups: false, films: false, spec: false, ..Want::default() };
+    d.ui.state_mut().want = Want { mockups: false, spin: false, films: false, spec: false, ..Want::default() };
     d.press("Export");
     d.press("Export everything ticked");
     d.until("the export is done", |a| a.export.is_none() && a.toast.is_some());
