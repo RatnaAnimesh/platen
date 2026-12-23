@@ -110,8 +110,15 @@ impl Desk {
             let shown = a.table.look.as_ref().filter(|l| !l.moving).and_then(|l| l.design.as_ref());
             shown.is_some_and(|d| a.table.told.as_ref().is_some_and(|t| t.0 == d.stamp()))
         });
-        let (lo, hi) = self.ui.state().table.look.as_ref().unwrap().frame;
-        hi.y - lo.y
+        // Not the frame of the picture: that has room to spare, and how much depends on how fast the window is.
+        let mesh = &self.ui.state().table.look.as_ref().unwrap().mesh;
+        let cloth = mesh.panels.iter().filter(|p| p.name != platen::sew::live::SKIN);
+        let drawn = cloth.flat_map(|p| &mesh.indices[p.indices.start as usize..p.indices.end as usize]);
+        let (lo, hi) = drawn.fold((f32::MAX, f32::MIN), |(lo, hi), i| {
+            let y = mesh.vertices[*i as usize].pos.y;
+            (lo.min(y), hi.max(y))
+        });
+        hi - lo
     }
 
     fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {

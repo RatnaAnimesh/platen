@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(page.contains("<title>Tom &amp; &quot;Jo&quot; &lt;b> {colours}</title>"));
         assert!(!page.contains("http") && !page.contains("{back}") && page.contains("color:#fff"));
-        let data = page.split("const COLOURS = ").nth(1).unwrap().split(";\n").next().unwrap();
+        let data = page.split("const COLOURS = ").nth(1).unwrap().lines().next().unwrap().trim_end_matches(';');
         let data: serde_json::Value = serde_json::from_str(data).unwrap();
         assert_eq!((data.as_array().unwrap().len(), data[1]["shots"].as_array().unwrap().len()), (2, 2));
         let first = BASE64_STANDARD.decode(data[0]["shots"][0].as_str().unwrap()).unwrap();
