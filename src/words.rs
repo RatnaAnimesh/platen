@@ -100,7 +100,9 @@ fn drawn(tree: &usvg::Tree) -> Option<[f32; 4]> {
 }
 
 fn page([x, y, w, h]: [f32; 4], inside: &str) -> String {
-    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{inside}</svg>"#)
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{inside}</svg>"#
+    )
 }
 
 impl Words {
@@ -194,7 +196,9 @@ impl Words {
             }
             Style::Shadow => {
                 let under = out.replace("line", "under");
-                format!(r#"<g fill="{second}" transform="translate({thick} {thick})">{under}</g><g fill="{ink}">{out}</g>"#)
+                format!(
+                    r#"<g fill="{second}" transform="translate({thick} {thick})">{under}</g><g fill="{ink}">{out}</g>"#
+                )
             }
         };
         let [x, y, w, h] = drawn(&read(&page(SHEET, &all))?)?;

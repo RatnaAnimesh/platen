@@ -277,7 +277,8 @@ fn words_are_typed_on_the_garment_changed_and_taken_back() {
         let set = a.case.set.get(&l.file).map(|s| &s.0);
         set.is_some()
             && set == a.project.words.get(&l.file)
-            && a.known(&l.file).is_some_and(|k| (k.study.height as f32 / k.study.width as f32 / l.aspect - 1.0).abs() < 0.02)
+            && a.known(&l.file)
+                .is_some_and(|k| (k.study.height as f32 / k.study.width as f32 / l.aspect - 1.0).abs() < 0.02)
     };
     d.until("they are there", shows);
     let l = d.ui.state().item().layers.last().unwrap().clone();

@@ -404,7 +404,14 @@ impl Project {
             method: Method::Dtf,
             ..item.place(SAMPLE.0, 1400.0 / 1200.0, [0.13, 0.08, 0.87, 0.93], area)
         });
-        Self { version: VERSION, name: "High Tide".into(), items: vec![item], current: 0, backdrop: [0xC3, 0xD1, 0xD2], words: BTreeMap::new() }
+        Self {
+            version: VERSION,
+            name: "High Tide".into(),
+            items: vec![item],
+            current: 0,
+            backdrop: [0xC3, 0xD1, 0xD2],
+            words: BTreeMap::new(),
+        }
     }
 
     pub fn blank(name: &str) -> Self {

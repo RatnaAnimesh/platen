@@ -8,7 +8,7 @@ use eframe::egui::{
     Ui, pos2, vec2,
 };
 use egui::accesskit::Role;
-use platen::project::{art_path, presets};
+use platen::project::{Layer, art_path, presets};
 use platen::words::{self, Font, Lines, Style, Words};
 use platen::{art, shelf};
 use std::collections::HashMap;
@@ -65,6 +65,14 @@ impl App {
         let mut l = item.place("", set.height / set.width, [0.0, 0.0, 1.0, 1.0], area);
         if let Some(p) = presets(item, area).into_iter().find(|p| ["Centre chest", "Upper back"].contains(&p.0)) {
             l.go_to([0.0, 0.0, 1.0, 1.0], area.size(item.large), p);
+        }
+        // Under what is there already, if there is room.
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        let bottom = |o: &Layer| o.drawn(self.seen(o)).y / 2.0 - o.outline(self.seen(o), glam::Vec2::ZERO).0.y;
+        let here = item.layers.iter().filter(|o| !o.hidden && o.area == area.name && !item.all_over(o));
+        let under = here.map(bottom).fold(f32::MIN, f32::max) + 1.0;
+        if under > 0.0 && under + l.height() <= area.size(item.large).y {
+            l.align(whole, glam::vec2(0.0, under));
         }
         l.file = self.free_words();
         self.project.words.insert(l.file.clone(), words);
@@ -162,13 +170,20 @@ impl App {
                 tick(ui, &look, &mut w.slant, "Slanted");
             }
         } else if !fonts.is_empty() {
-            ui.label(small(&look, "This font is not on this computer. What is written stays as it is until you change it."));
+            ui.label(small(
+                &look,
+                "This font is not on this computer. What is written stays as it is until you change it.",
+            ));
         }
 
         ui.add_space(4.0);
         ui.label(RichText::new("Look").font(strong(15.0)));
-        let styles =
-            [(Style::Plain, "Plain"), (Style::Outline, "Outline"), (Style::Hollow, "Hollow"), (Style::Shadow, "Shadow")];
+        let styles = [
+            (Style::Plain, "Plain"),
+            (Style::Outline, "Outline"),
+            (Style::Hollow, "Hollow"),
+            (Style::Shadow, "Shadow"),
+        ];
         choose(ui, &look, &mut w.style, &styles);
         let two = matches!(w.style, Style::Outline | Style::Shadow);
         ui.horizontal(|ui| {
