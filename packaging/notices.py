@@ -18,5 +18,6 @@ for p in meta["packages"]:
         if f.is_file() and f.name.upper().startswith(("LICEN", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT")):
             texts.setdefault(f.read_text("utf-8", "replace").strip(), []).append(p["name"])
 font = pathlib.Path("assets/fonts/OFL.txt").read_text("utf-8")
-for text, names in [(font, ["Barlow, the typeface"]), *texts.items()]:
+eye = pathlib.Path("assets/eye-1.txt").read_text("utf-8") + "\n" + pathlib.Path("LICENSE-APACHE").read_text("utf-8")
+for text, names in [(font, ["Barlow, the typeface"]), (eye, ["Marqo-FashionSigLIP, what Platen looks at pictures with"]), *texts.items()]:
     print(f"\n{'=' * 80}\n{', '.join(dict.fromkeys(names))}\n{'=' * 80}\n\n{text}")

@@ -262,14 +262,17 @@ fn top(t: &Top) -> Design {
     d.0
 }
 
+/// Half the top of a sleeve that is `w` wide to either side, from under the arm to the shoulder.
+fn cap_of(w: f32, sleeve: f32, cap: f32) -> Curve {
+    let (under, top) = (vec2(w, sleeve - cap), vec2(0.0, sleeve));
+    [under, under + vec2(-w * 0.42, 0.4), top + vec2(w * 0.52, 0.0), top]
+}
+
 fn sleeves(t: &Top, d: &mut Draft) {
     // Raise the cap until its curve is as long as the armhole it is sewn into.
     let armhole = d.0.piece(FRONT).map_or(0.0, |p| p.length(ARM_R));
     let w = t.bicep;
-    let cap_for = |cap: f32| {
-        let (under, top) = (vec2(w, t.sleeve - cap), vec2(0.0, t.sleeve));
-        [under, under + vec2(-w * 0.42, 0.4), top + vec2(w * 0.52, 0.0), top]
-    };
+    let cap_for = |cap: f32| cap_of(w, t.sleeve, cap);
     let (mut lo, mut hi) = (0.5, t.sleeve - 2.0);
     for _ in 0..40 {
         let mid = (lo + hi) / 2.0;
@@ -564,7 +567,7 @@ fn skirt(t: &Skirt) -> Design {
             let q = p.line(*e);
             let way = q[q.len() - 1] - q[0];
             way.y.abs() > 8.0
-                && way.x.abs() < 8.0
+                && way.x.abs() < way.y.abs()
                 && (q[0].x > (lo.x + hi.x) / 2.0) == right
                 && way.y.signum() == if right { 1.0 } else { -1.0 }
         };
@@ -714,9 +717,127 @@ pub fn start(name: &str) -> Option<Design> {
     })
 }
 
+/// One way of making up a garment, and what to measure for it: a name and the least and most of each, cm.
+pub struct Style {
+    pub name: &'static str,
+    pub measures: &'static [(&'static str, f32, f32)],
+}
+
+const BODICE: &[(&str, f32, f32)] = &[
+    ("chest", 48.0, 76.0),
+    ("length", 44.0, 92.0),
+    ("shoulder", 34.0, 66.0),
+    ("shoulder drop", 3.0, 8.0),
+    ("armhole", 20.0, 31.0),
+    ("neck", 16.0, 27.0),
+    ("neck front", 7.0, 22.0),
+    ("collar", 1.5, 7.0),
+    ("sleeve", 12.0, 70.0),
+    ("bicep", 16.0, 28.0),
+    ("wrist", 9.0, 26.0),
+    ("band", 3.0, 10.0),
+];
+const TROUSERS: &[(&str, f32, f32)] =
+    &[("hips", 104.0, 136.0), ("rise", 27.0, 38.0), ("inseam", 8.0, 76.0), ("hem", 28.0, 84.0), ("cuff", 3.0, 10.0)];
+const SKIRTS: &[(&str, f32, f32)] =
+    &[("waist", 78.0, 90.0), ("hips", 100.0, 126.0), ("length", 32.0, 92.0), ("pleats", 1.0, 4.0)];
+
+/// Every style there is. A measurement for something a style goes without is ignored.
+pub const STYLES: &[Style] = &[
+    Style { name: "sleeves", measures: BODICE },
+    Style { name: "sleeves, bands", measures: BODICE },
+    Style { name: "sleeves, hood", measures: BODICE },
+    Style { name: "sleeves, bands, hood", measures: BODICE },
+    Style { name: "sleeveless", measures: BODICE },
+    Style { name: "sleeveless, bands", measures: BODICE },
+    Style { name: "sleeveless, hood", measures: BODICE },
+    Style { name: "sleeveless, bands, hood", measures: BODICE },
+    Style { name: "trousers", measures: TROUSERS },
+    Style { name: "trousers, cuffs", measures: TROUSERS },
+    Style { name: "skirt", measures: SKIRTS },
+    Style { name: "skirt, pleats", measures: SKIRTS },
+];
+
+/// A pattern cut to measure. Measurements are kept in the range of the style, and to what can be sewn.
+pub fn to_measure(style: usize, measures: &[f32]) -> Option<Design> {
+    let s = STYLES.get(style)?;
+    if measures.len() < s.measures.len() || measures.iter().any(|m| !m.is_finite()) {
+        return None;
+    }
+    let m: Vec<f32> = s.measures.iter().zip(measures).map(|((_, lo, hi), m)| m.clamp(*lo, *hi)).collect();
+    let has = |what| s.name.contains(what);
+    Some(if has("skirt") {
+        let pleats = if has("pleats") { m[3].round() as usize } else { 0 };
+        skirt(&Skirt { waist: m[0], hips: m[1], length: m[2], pleats })
+    } else if has("trousers") {
+        let cuff = if has("cuffs") { m[4] } else { 0.0 };
+        // A hem no wider than cloth at the hips allows, and wide enough for the leg at that height.
+        let hem = m[3].max(54.0 - m[2] * 0.4).min(m[0] * 0.7);
+        legs(&Legs { hips: m[0], rise: m[1], inseam: m[2], hem, cuff })
+    } else {
+        let shoulder = m[2].min(m[0] - 3.0);
+        let mut t = Top {
+            chest: m[0],
+            length: m[1],
+            shoulder,
+            shoulder_drop: m[3],
+            armhole: m[4],
+            neck: m[5].min(shoulder - 10.0),
+            neck_front: m[6],
+            neck_back: 2.4,
+            sleeve: 0.0,
+            bicep: m[9],
+            wrist: m[10],
+            neck_rib: m[7],
+            band: if has("bands") { m[11] } else { 0.0 },
+            hood: has("hood"),
+        };
+        if !has("sleeveless") {
+            // A sleeve is no wider than its armhole, and a short one has to be wide to fill it.
+            let armhole = top(&t).piece(FRONT).map_or(0.0, |p| p.length(ARM_R));
+            t.sleeve = m[8];
+            while run(cap_of(t.bicep, t.sleeve, t.sleeve - 2.0)) < armhole {
+                t.bicep += 0.25;
+            }
+            while run(cap_of(t.bicep, t.sleeve, 0.5)) > armhole {
+                t.bicep -= 0.25;
+            }
+            t.wrist = t.wrist.min(t.bicep + 2.0);
+        }
+        top(&t)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both sides of every seam are as long, but for what can be eased in, cm, unless it is gathered.
+    fn sews_up(d: &Design, name: &str, ease: f32) {
+        for s in &d.seams {
+            let (a, b) = (d.run_length(&s.a), d.run_length(&s.b));
+            let [p, q] = [s.a.piece, s.b.piece].map(|i| d.piece(i).unwrap());
+            // Bands are cut short on purpose.
+            let gathered = p.fabric != q.fabric;
+            let fits = (0.96..1.04).contains(&(a / b)) || (a - b).abs() < ease;
+            assert!(fits || gathered, "{name}: {} to {}, {a:.1} and {b:.1} cm", p.name, q.name);
+        }
+    }
+
+    #[test]
+    fn every_style_can_be_cut_at_the_ends_of_its_range() {
+        for (i, s) in STYLES.iter().enumerate() {
+            // Every measurement at its least or its most, in all kinds of mixtures.
+            for mix in 0..64_u32 {
+                let end = |k: usize| mix.wrapping_mul(2_654_435_769).rotate_left(k as u32 * 5) & 1 == 1;
+                let m: Vec<f32> =
+                    (0..).zip(s.measures).map(|(k, (_, lo, hi))| if end(k) { *hi } else { *lo }).collect();
+                let d = to_measure(i, &m).unwrap();
+                sews_up(&d, &format!("{} {m:?}", s.name), 1.2);
+            }
+        }
+        assert!(to_measure(0, &[f32::NAN; 12]).is_none() && to_measure(99, &[0.0; 12]).is_none());
+    }
 
     #[test]
     fn nothing_is_wrong_with_a_pattern_to_start_from() {
@@ -732,20 +853,7 @@ mod tests {
             assert_eq!(d, d.clone().tidied(), "{name} does not survive being opened");
             for size in 0..d.sizes.len() {
                 let d = d.sized(size);
-                for s in &d.seams {
-                    let (a, b) = (d.run_length(&s.a), d.run_length(&s.b));
-                    let [p, q] = [s.a.piece, s.b.piece].map(|i| d.piece(i).unwrap());
-                    // Bands are cut short on purpose.
-                    let gathered = p.fabric != q.fabric;
-                    let fits = (0.96..1.04).contains(&(a / b)) || (a - b).abs() < 0.6;
-                    assert!(
-                        fits || gathered,
-                        "{name} {}: {} to {}, {a:.1} and {b:.1} cm",
-                        d.sizes[size],
-                        p.name,
-                        q.name
-                    );
-                }
+                sews_up(&d, &format!("{name} {}", d.sizes[size]), 0.6);
             }
         }
     }

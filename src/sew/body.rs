@@ -1,7 +1,7 @@
 //! Who wears it: a mannequin as a distance field, in the garment's frame (y = 0 at the top of the shoulder).
 
 use crate::mesh::{EDGE_MAX, Vertex};
-use glam::{IVec3, Quat, Vec2, Vec3, vec2, vec3};
+use glam::{IVec3, Quat, Vec2, Vec3, Vec4, vec2, vec3};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -463,6 +463,47 @@ impl Figure {
     }
 }
 
+/// A figure that keeps still, measured once on a grid: many times quicker to ask than the figure itself.
+pub struct Still {
+    lo: Vec3,
+    n: IVec3,
+    /// The outward direction and the distance at every corner.
+    at: Vec<Vec4>,
+}
+
+impl Still {
+    const CELL: f32 = 1.2;
+
+    pub fn new(figure: &Figure) -> Self {
+        let (lo, hi) = figure.room();
+        let n = ((hi - lo) / Self::CELL).ceil().as_ivec3() + 1;
+        let at = (0..n.x * n.y * n.z).into_par_iter().map(|i| {
+            let c = IVec3::new(i % n.x, i / n.x % n.y, i / (n.x * n.y));
+            let (d, out) = figure.sample(lo + c.as_vec3() * Self::CELL, f32::MAX).unwrap_or((f32::MAX, Vec3::ZERO));
+            out.extend(d)
+        });
+        Self { lo, n, at: at.collect() }
+    }
+
+    /// As [`Figure::sample`]. Off the grid nothing is near.
+    pub fn sample(&self, p: Vec3, reach: f32) -> Option<(f32, Vec3)> {
+        let q = (p - self.lo) / Self::CELL;
+        let c = q.floor().as_ivec3();
+        if c.cmplt(IVec3::ZERO).any() || c.cmpge(self.n - 1).any() {
+            return None;
+        }
+        let (t, i) = (q - c.as_vec3(), (c.x + self.n.x * (c.y + self.n.y * c.z)) as usize);
+        if self.at[i].w > reach + 3.0 * Self::CELL {
+            return None;
+        }
+        let (y, z) = (self.n.x as usize, (self.n.x * self.n.y) as usize);
+        let row = |i: usize| self.at[i].lerp(self.at[i + 1], t.x);
+        let sheet = |i: usize| row(i).lerp(row(i + y), t.y);
+        let all = sheet(i).lerp(sheet(i + z), t.z);
+        Some((all.w, all.truncate().normalize_or_zero()))
+    }
+}
+
 impl Body {
     /// Something to look at: the surface of the field, by the cells it runs through.
     pub fn skin(&self) -> (Vec<Vertex>, Vec<u32>) {
@@ -543,6 +584,28 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_measured_beforehand_is_the_same_body() {
+        for (name, body) in [PEOPLE[2], PEOPLE[6]] {
+            let figure = body.figure();
+            let still = Still::new(&figure);
+            let (mut near, mut worst) = (0, 0.0_f32);
+            for i in 0..40_000 {
+                let r = |k: usize| (i as f32 * [0.754_877_7, 0.569_840_3, 0.438_579][k]).fract();
+                let p = vec3(r(0) * 130.0 - 65.0, r(1) * 170.0 - 145.0, r(2) * 44.0 - 22.0);
+                // Halfway between the legs, which one is nearer is anybody's guess.
+                let between = p.x.abs() < 2.0 && p.y < CROTCH + 5.0;
+                let Some((d, out)) = figure.sample(p, 1.5).filter(|s| s.0.abs() < 1.5 && !between) else { continue };
+                let (e, way) = still.sample(p, 1.5).unwrap_or_else(|| panic!("{name}: nothing at {p}"));
+                near += 1;
+                worst = worst.max((d - e).abs());
+                assert!((d - e).abs() < 0.6 && out.dot(way) > 0.5, "{name} at {p}: {d} {out}, {e} {way}");
+            }
+            assert!(near > 1500, "{near}");
+            assert!(worst < 0.6, "{worst}");
+        }
+    }
 
     /// Round the trunk along its skin at a height.
     fn round(b: &Body, y: f32) -> f32 {

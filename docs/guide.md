@@ -38,14 +38,36 @@ On the product:
 | Resize it | Drag a corner |
 | Turn it | Drag just outside a corner |
 | Nudge it | Arrow keys for 1 mm, with Shift for 1 cm |
+| Make another | Cmd D (Ctrl D on Windows and Linux), or **More**, then **Duplicate** |
+| Put it on another side as well | **More**, then for example **Also on the back** |
+| Turn it to face the other way | **More**, then **Mirror** |
 | Remove it | Delete |
 | Turn the product | Drag the background, or bare cloth |
 | Slide the view | Hold Shift and drag, or use the right button |
 | Zoom | Scroll or pinch |
 | Straighten up again | Double-click |
 | Undo, redo | Cmd Z, Shift Cmd Z (Ctrl on Windows and Linux) |
-| Switch view | Cmd 1 to Cmd 5 |
-| Open a project, export | Cmd O, Cmd E |
+| Switch view | Cmd 1 to Cmd 6 |
+| Add artwork, export | Cmd O, Cmd E |
+| See all of this in Platen | ? |
+
+### Words
+
+Press **Write words…** and type. They land on the side you are looking at, below what is there already if there is room. In the tag:
+
+- **Font**: every font on your computer that has the letters you typed, each shown in itself. Barlow comes with Platen.
+- **Look**: plain, with an outline, hollow, or with a shadow, in any colour.
+- **Shape**: bend them into an arch, a smile or a full circle, and set the room between letters and lines. With more than one line you
+  can line them up left, centred or right, or make every line as wide as the others.
+
+You can change words at any time. They are saved as outlines, so a print shop or a friend does not need the font. **More**, then
+**Turn into a drawing** ends the typing and leaves an SVG file for your editor. Check that a font’s licence allows what you sell.
+
+### Pictures with a plain background
+
+A logo with white around it prints as a white box. Platen says so in the tag. **Remove it** clears the background up to the edge
+of the drawing, and **Holes too** also clears it inside, as in the middle of an O. The result is a new file next to the original, just
+as large. It works on backgrounds of one colour, not on photographs of rooms or streets.
 
 ### Covering the whole garment
 
@@ -63,6 +85,47 @@ Caps cannot be printed this way. Mugs, posters and stickers print to the edge al
 The tag on the right has exact numbers for all of it. Width and height are those of the ink, without empty margins in
 the file. “Below the collar” is measured from the collar seam, the way print shops do it. Press the project’s name
 to change between centimetres and inches.
+
+## Have one designed for you
+
+Press **Design one for me…** in the tag, or the **Designer** tab. It works on T-shirts, long sleeves, sweatshirts and hoodies.
+Platen draws six at a time, on the garment you have in front of you. Each is one strong picture on plain cloth, in one
+ink and one deep colour, sometimes with a small sewn-on patch or two. What is on the back may be solid, or printed in dots or
+in squares.
+
+On the right you say what you would like, or leave it open:
+
+- **About**: hills, a mountain, the sea, a map, wind, reeds, the moon, a branch, peonies, koi, a moth, a snake, cranes, a
+  lily, a swallow, planets, a garland, a lotus, irises, butterflies, a flock, wings, eyes, the sun or a face.
+- **Cloth**: dark, faded or pale.
+- **Patches**: with or without.
+
+Point at one to see its other side. **Show me others** draws six more. Press the one you like and it goes on your garment,
+in place of the artwork and colour that were there; Undo brings those back. From then on it is artwork like any other. Every part is a
+file of its own in the project’s `art` folder, drawn in lines and shapes, so you can move it, resize it or open it in an
+editor.
+
+It draws on your computer, without a connection. [How it works](designer.md).
+
+### Show it what you like
+
+With the Designer open, drop pictures you like on the window, or a whole folder of them. **Choose a folder…** and **Choose pictures…** under
+**Your taste** do the same. Photos of clothes, art, posters and flowers are all fine, and so are screenshots of a page full of
+pictures: each picture on it is cut out and looked at by itself. PNG, JPEG, WebP, TIFF and GIF work everywhere, and on a Mac HEIC and AVIF as well.
+
+The first time, Platen fetches what it looks with. That is 50 MB, once. After that it needs no connection, and your pictures never leave your
+computer. You can go on working while it looks. **Stop** keeps what it has seen so far.
+
+Then it draws six hoodies to your taste, and the tag says what you lean to. What you ask for under **About**, **Cloth** and **Patches** still counts.
+
+- **Mine** and **Anybody’s** switch between your taste and none in particular.
+- **See or add pictures…** shows them all. Press one if you would never wear it, and again to leave it out. What was not clothes or art,
+  such as a screenshot of an app, is left out already.
+- Pictures in a folder called `no`, `never`, `dislike` or `hate` count as what you would never wear.
+- Give it the same folder again when there is more in it. Only what is new is looked at.
+- **Forget them all…** forgets them. Your own files stay where they are.
+
+Your taste goes with you and not with a project. It is one file, `~/Platen/taste.json`, with a small copy of each picture in it.
 
 ## Working with an editor
 
@@ -267,7 +330,9 @@ The choice of method changes how the print looks on screen, and which problems P
 - **Colours**: every garment colour you sell. **Colour wheel** at the bottom left chooses which those are.
 - **Sizes**: every size at one scale. The print stays the same size on all of them, as it will when printed.
 
-Press any picture in Colours or Sizes to continue with that one.
+- **Designer**: designs made for you, see [above](#have-one-designed-for-you).
+
+Press any picture in Colours, Sizes or Designer to continue with that one.
 
 ## Colours
 
@@ -281,11 +346,21 @@ the All-over method, which prints the garment colour too.
 
 The same wheel is under **Backdrop**, and behind every ink of a screen print.
 
+## Orders
+
+Press **Order…**, next to the sizes, and type how many you want of each colour and size. Put in what your shop asks for a blank garment, for printing one, and
+once for the whole run (screens, setting up, delivery), and Platen says what it comes to, what each one costs you, and, if you
+sell them, after how many it has paid for itself. The numbers of pieces go on the spec sheet for the shop. The money does not.
+
 ## Exporting
 
 Press **Export** and tick what you need. Everything goes to a new folder under `Exports`, so nothing is overwritten.
 
-- **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. “No background” makes transparent PNGs.
+- **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. Square,
+  or taller for a post or a story. “No background” makes transparent PNGs.
+- **To share**: for each product, a page that anyone can open in a browser to turn it round and try its colours, and a moving picture for chats and
+  posts. The page is one file and works without a connection. Some phones show attached pages as a still picture; there, send the
+  moving one.
 - **Print files**: transparent PNGs at the true size of the print area, 300 DPI. This is what Printful,
   Printify, Gelato and most shops ask for. For Merch by Amazon (4500 × 5400 px), tick “Printer takes oversize
   prints” on a T-shirt first.

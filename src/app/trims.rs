@@ -320,11 +320,12 @@ impl App {
             let girths = self.table.look.as_ref().map_or([None; 3], |l| l.girths);
             let heights = [("Chest", CHEST, d.body.chest), ("Waist", WAIST, d.body.waist), ("Hips", HIPS, d.body.hips)];
             for ((name, _, round), g) in heights.into_iter().zip(girths) {
-                if let Some(g) = g {
+                // Always one line each: a hem that swings past the hips must not push the buttons below about.
+                let text = g.map_or("no cloth there".into(), |g| {
                     let more = if g < round { "less" } else { "more" };
-                    let by = l.text((g - round).abs());
-                    ui.label(small(&look, format!("{name}: {} round, {by} {more} than the body", l.text(g))));
-                }
+                    format!("{}, {} {more} than the body", l.text(g), l.text((g - round).abs()))
+                });
+                ui.add(egui::Label::new(small(&look, format!("{name}: {text}"))).truncate());
             }
         }
         if body != d.body {

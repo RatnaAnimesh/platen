@@ -19,6 +19,14 @@ unsaved drawing is already on the shirt. And if no blank is quite right, cut and
   on a body as you go. Add darts, pleats, zips and buttons, wear one garment over another, choose a pose, and let it walk.
   See where it is tight and grade it into sizes. Then take the pattern along: DXF for cutting machines, pages to print at
   home, cutting layouts, and a 3D model as GLB, USD or OBJ. [What it can and cannot do](docs/garments.md).
+- **Designs one for you.** Say what it should be about, or nothing at all, and Platen draws six pieces on your
+  garment: cranes on a rust sun, a snowy peak, a peony in gold. One strong picture on plain cloth, some with a sewn-on patch. Drop a folder of pictures you like
+  on it, screenshots and all, and it designs to your taste. It works on your computer, with no AI service behind it, and your pictures stay there.
+  [How it learned](docs/designer.md).
+- **Writes words.** Type them on the garment in any font you have, bend them into an arch or a circle, outline them or give them a shadow. They stay
+  words until you say otherwise, and print shops never need the font.
+- **Tidies your artwork.** One button takes the plain background off a logo, so it does not print as a box. Duplicate a piece, mirror it, or
+  put it on the other side as well.
 - **Takes products of your own.** Drop a 3D model of a bottle, a phone case or a box on the window, measure one side of the
   real thing, and press where the print goes. Platen lays that surface flat, so the print file comes out true to size.
   No model? Describe the product to an AI chat you already use, and paste its answer.
@@ -36,6 +44,8 @@ unsaved drawing is already on the shirt. And if no blank is quite right, cut and
 - **Exports what a print shop asks for.** Mockups up to 4000 px, transparent 300 DPI print files at true size,
   screen-print films with a white underbase and registration marks, and a spec sheet with placements and inks. With
   PhotoCraft or Photoshop, it also fills PSD mockups you already own.
+- **Shows it to your friends.** One file they open in any browser to turn the garment round and try its colours, and a moving picture for chats.
+- **Counts the order.** How many of each colour and size, what the run costs, and after how many it has paid for itself.
 
 ![One design covering a whole T-shirt, hoodie, long sleeve, tote bag and sweatshirt, running across their seams](docs/images/allover.jpg)
 
@@ -117,6 +127,8 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 - [User guide](docs/guide.md)
 - [How it works](docs/how-it-works.md), including how to add a garment
 - [Sewing garments](docs/garments.md): what is covered, what is not, and where it comes from
+- [A tailor that learns by sewing](docs/tailor.md): an experiment, not in the app yet
+- [How the designer works, and how it learns your taste](docs/designer.md)
 - [Give feedback or report a problem](https://github.com/RatnaAnimesh/platen/issues/new?template=feedback.yml)
 - [Take part](CONTRIBUTING.md)
 

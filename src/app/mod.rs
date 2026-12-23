@@ -1,11 +1,14 @@
 //! The window. Anything slower than a frame happens on another thread and reports back as a `Msg`.
 
+mod album;
 mod bars;
 mod desk;
 pub mod home;
+mod lettering;
 mod look;
 mod own;
 mod pattern;
+mod sketch;
 mod stage;
 mod tag;
 #[cfg(test)]
@@ -18,7 +21,7 @@ use eframe::egui_wgpu::RenderState;
 use home::Settings;
 use look::Look;
 use notify::Watcher;
-use platen::craft;
+use platen::art::PREVIEW_MAX;
 use platen::export::{self, Want};
 use platen::link::{self, Editor, Event, Live};
 use platen::products::{Area, Product};
@@ -26,6 +29,7 @@ use platen::project::{Dye, History, Item, Layer, Project, art_path, free_name, s
 use platen::render::{Camera, Canvas, Renderer, Scene, Texture};
 use platen::shelf::{self, Art, Shelf};
 use platen::update;
+use platen::{craft, cutout, designer};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,6 +131,14 @@ enum Msg {
         art: Art,
         spot: Spot,
     },
+    /// A picture without its background, and the file it was made from.
+    CutOut {
+        project: PathBuf,
+        from: String,
+        file: String,
+        art: Art,
+        inside: bool,
+    },
     Made {
         editor: &'static Editor,
         file: String,
@@ -156,6 +168,17 @@ enum Msg {
         own: Result<platen::own::Own, String>,
         project: PathBuf,
     },
+    /// The fonts that have every letter of a text.
+    Fonts(String, Vec<platen::words::Font>),
+    /// A font's name written in it.
+    Sample(String, egui::ColorImage),
+    /// What the designer thought of, and which time it was asked.
+    Sketched(u32, sketch::Sketch, Vec<Texture>),
+    /// Pictures and folders of them that somebody likes.
+    Liked(Vec<PathBuf>),
+    /// How many files there are to look at, and what was seen in some of them.
+    Seen(usize, platen::taste::Seen),
+    Looked(Result<(), String>),
     OpenProject(PathBuf),
     Located(&'static Editor, PathBuf),
     Link(&'static str, Event),
@@ -207,6 +230,8 @@ enum View {
     Photo,
     /// The flat pattern of a garment, and the garment being sewn from it.
     Pattern,
+    /// Hoodies the designer has thought of.
+    Designer,
 }
 
 struct Surface {
@@ -273,6 +298,9 @@ pub struct App {
     bringing: usize,
     recipes: own::Recipes,
     table: pattern::Table,
+    book: sketch::Book,
+    shelf: album::Shelf,
+    case: lettering::Case,
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors open inside the window.
     rooms: HashMap<&'static str, desk::Room>,
@@ -283,6 +311,8 @@ pub struct App {
     /// The editors found on this computer. Looked for again whenever the window is returned to.
     installed: Vec<&'static str>,
     want: Want,
+    /// The card with keys and gestures is up.
+    help: bool,
     export: Option<(f32, String, Arc<AtomicBool>)>,
     toast: Option<Toast>,
     /// A newer version that is already installed, and where: it starts next time.
@@ -337,12 +367,16 @@ impl App {
             bringing: 0,
             recipes: own::Recipes::default(),
             table: pattern::Table::default(),
+            book: sketch::Book::default(),
+            shelf: album::Shelf::default(),
+            case: lettering::Case::default(),
             links: HashMap::new(),
             rooms: HashMap::new(),
             getting: HashSet::new(),
             closing: None,
             installed: vec![],
             want: Want::default(),
+            help: false,
             export: None,
             toast: None,
             newer: None,
@@ -431,6 +465,7 @@ impl App {
         self.rooms.clear();
         self.table.clear();
         self.table.export = false;
+        self.open_case();
         self.selected = None;
         self.setup = false;
         self.view = View::Worn;
@@ -585,6 +620,56 @@ impl App {
         });
     }
 
+    /// Take the plain background off a picture, in a file of its own: the original stays as it is.
+    fn cut_out(&mut self, from: &str, inside: bool) {
+        let Some(path) = art_path(&self.dir, from) else { return };
+        self.say("Removing the background…".into(), None);
+        let (project, from) = (self.dir.clone(), from.to_string());
+        self.post.later(move || {
+            let cut = || {
+                let img = link::read(&path, PREVIEW_MAX)?;
+                let ground = cutout::ground(&img).ok_or("There is no plain background to remove")?;
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let to = free_name(&project.join("art"), &format!("{stem} cut out"), "png");
+                platen::print::write_png(&to, &cutout::cut(img, ground, inside), 300.0)?;
+                let file = format!("art/{}", to.file_name().unwrap_or_default().to_string_lossy());
+                Ok::<_, String>((file, Art::open(&to)?))
+            };
+            match cut() {
+                Ok((file, art)) => Msg::CutOut { project: project.clone(), from: from.clone(), file, art, inside },
+                Err(e) => Msg::Failed(e),
+            }
+        });
+    }
+
+    /// Put another of a piece of artwork on this product, on the same side or on another.
+    fn again(&mut self, n: usize, to: &'static Area) {
+        let mut l = self.item().layers[n].clone();
+        let seen = self.seen(&l);
+        // Words that are typed twice are changed one at a time.
+        if let Some(w) = self.project.words.get(&l.file).cloned() {
+            l.file = self.free_words();
+            self.project.words.insert(l.file.clone(), w);
+        }
+        if l.area == to.name {
+            (l.x, l.y) = (l.x + 2.0, l.y + 2.0);
+        } else {
+            let (room, size) = (to.size(self.item().large), l.drawn(seen));
+            let top = -l.outline(seen, glam::Vec2::ZERO).0.y - size.y / 2.0;
+            let k = (room.x / size.x).min(room.y / size.y).min(1.0);
+            l.width *= k;
+            l.align(seen, glam::vec2(0.0, top.clamp(0.0, (room.y - size.y * k).max(0.0))));
+            l.area = to.name.into();
+        }
+        let item = self.project.item_mut();
+        item.layers.push(l);
+        let last = item.layers.len() - 1;
+        self.select(Some(last));
+        if self.view == View::Worn {
+            self.face(to.name);
+        }
+    }
+
     fn place(&mut self, file: String, art: Art, spot: &Spot, whole: bool) {
         if spot.project != self.dir {
             return; // the person has moved on to another project
@@ -651,7 +736,7 @@ impl App {
             return;
         }
         // A change to a file that is already open arrives while it is still being written.
-        let wait = if slot.art.is_some() { 60 } else { 0 };
+        let wait = if slot.art.is_some() && !self.project.words.contains_key(file) { 60 } else { 0 };
         (slot.loading, slot.again) = (true, false);
         let file = file.to_string();
         self.post.later(move || {
@@ -978,6 +1063,19 @@ impl App {
                     self.cut = (0, Some(key));
                 }
                 Msg::Added { file, art, spot } => self.place(file, art, &spot, false),
+                Msg::CutOut { project, from, file, art, inside } => {
+                    if project == self.dir {
+                        self.took(file.clone(), art, None);
+                        let all = self.project.items.iter_mut().flat_map(|i| &mut i.layers);
+                        all.filter(|l| l.file == from).for_each(|l| l.file.clone_from(&file));
+                        let more = if inside {
+                            "Undo brings it back."
+                        } else {
+                            "Is some left in the letters? Undo, then “Holes too”."
+                        };
+                        self.say(format!("Background removed. {more}"), None);
+                    }
+                }
                 Msg::Made { editor, file, art, spot } => {
                     let here = spot.project == self.dir;
                     self.place(file.clone(), art, &spot, true);
@@ -990,7 +1088,7 @@ impl App {
                         let now = art_path(&self.dir, &file).map(|p| shelf::stamp(&p));
                         s.draft.is_none() && s.art.as_ref().map(|a| a.stamp) != now
                     });
-                    if stale {
+                    if stale && self.redrawn(&file) {
                         self.load(&file);
                     }
                 }
@@ -1001,6 +1099,12 @@ impl App {
                 Msg::GotSculta(done) => self.got_sculta(done),
                 Msg::Worn(n, look) => self.worn(n, look),
                 Msg::Sewn(old, done) => self.sewn(old, done),
+                Msg::Fonts(text, fonts) => self.got_fonts(text, fonts),
+                Msg::Sample(name, picture) => self.got_sample(name, picture),
+                Msg::Sketched(round, sketch, seen) => self.sketched(round, sketch, &seen),
+                Msg::Liked(paths) => self.show_pictures(paths),
+                Msg::Seen(of, seen) => self.saw_some(of, seen),
+                Msg::Looked(done) => self.looked(done),
                 Msg::OpenProject(dir) if self.may_leave() => self.open_project(home::open(&dir)),
                 Msg::OpenProject(_) => {}
                 Msg::Located(editor, path) => {
@@ -1086,13 +1190,25 @@ impl App {
         if hit(cmd, Key::Num5) && self.design().is_some() {
             self.open_pattern();
         }
+        if hit(cmd, Key::Num6) && designer::suits(self.item()) {
+            self.open_designer();
+        }
         if ui.ctx().memory(|m| m.focused().is_some()) {
             return; // the keys below belong to whatever has the focus
+        }
+        if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
+            self.help = !self.help;
         }
         if self.view == View::Pattern {
             return self.table_keys(ui);
         }
+        if self.view == View::Designer && hit(Modifiers::NONE, Key::Escape) {
+            self.view = View::Worn;
+        }
         let Some(n) = self.selected else { return };
+        if hit(cmd, Key::D) {
+            return self.again(n, self.area());
+        }
         if hit(Modifiers::NONE, Key::Escape) {
             self.selected = None;
         } else if hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace) {
@@ -1139,7 +1255,7 @@ impl App {
         }
         // Textures of looks long gone.
         if self.frames.is_multiple_of(240) {
-            let used: HashSet<u64> = self.looks.values().copied().chain(self.cut.1).collect();
+            let used: HashSet<u64> = self.looks.values().copied().chain(self.cut.1).chain(self.book.films()).collect();
             self.r.keep_art(|k| used.contains(&k));
         }
     }
@@ -1150,6 +1266,7 @@ impl eframe::App for App {
     /// unsaved changes do not wait.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.listen();
+        self.letter();
         self.rest(ctx);
         if let Some(t) = self.bench {
             self.measure(t);
@@ -1172,6 +1289,11 @@ impl eframe::App for App {
         if self.view == View::Pattern && self.design().is_none() {
             self.view = View::Worn; // undo may have taken the garment away
         }
+        if self.view != View::Designer {
+            self.book.close();
+        } else if !designer::suits(self.item()) {
+            self.view = View::Worn;
+        }
         if self.view == View::Pattern {
             self.pattern(ui, full);
             self.header(ui, full, room);
@@ -1188,6 +1310,7 @@ impl eframe::App for App {
         }
         self.toast(ui, full);
         self.offer_update(ui);
+        self.show_help(ui);
         self.ask_to_close(ui);
     }
 
@@ -1197,6 +1320,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.save();
+        if self.shelf.open {
+            self.keep_album();
+        }
     }
 }
 

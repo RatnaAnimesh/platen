@@ -3,19 +3,20 @@
 use super::look::{self, PAPERS, chip, choose, small, solid, strong, tick, word};
 use super::{App, Drag, View, home, wheel};
 use eframe::egui::{
-    self, Align, Button, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Sense, Ui,
-    UiBuilder, pos2, vec2,
+    self, Align, Button, Color32, DragValue, FontId, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response,
+    RichText, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
-use platen::craft;
 use platen::export::Want;
 use platen::link::{EDITORS, PHOTO, PHOTOSHOP, SITE};
 use platen::print;
 use platen::products::{PRODUCTS, Product};
 use platen::project::Dye;
 use platen::update;
+use platen::{craft, designer};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
+const GUIDE: &str = "https://github.com/RatnaAnimesh/platen/blob/main/docs/guide.md";
 pub const TAG: f32 = 312.0;
 const LEFT: f32 = 168.0;
 const TOP: f32 = 58.0;
@@ -124,6 +125,9 @@ impl App {
             if self.design().is_some() {
                 product.push((View::Pattern, "Pattern"));
             }
+            if designer::suits(self.item()) {
+                product.push((View::Designer, "Designer"));
+            }
             choose(ui, &look, &mut v, &product);
             // Places to make what goes on it.
             if craft::HERE {
@@ -135,6 +139,8 @@ impl App {
                 self.drag = Drag::None;
                 if v == View::Pattern {
                     self.open_pattern();
+                } else if v == View::Designer {
+                    self.open_designer();
                 } else if v == View::Flat {
                     self.goal = Some(Default::default());
                 } else {
@@ -177,6 +183,49 @@ impl App {
                 }
             }
         });
+    }
+
+    /// What can be done without a button, on one card.
+    pub fn show_help(&mut self, ui: &Ui) {
+        if !self.help {
+            return;
+        }
+        let look = self.look.on_tag();
+        let cmd = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let lines = [
+            ("Turn the product", "Drag the background".to_string()),
+            ("Straighten it up", "Double-click".into()),
+            ("Move closer, or aside", "Scroll, or Shift and drag".into()),
+            ("Move artwork", "Drag it. Alt lets go of the centre line".into()),
+            ("Resize or turn artwork", "Drag a corner, or just outside one".into()),
+            ("Nudge it 1 mm, or 1 cm", "Arrow keys, or with Shift".into()),
+            ("Make another, or remove it", format!("{cmd} D, or Delete")),
+            ("Add artwork", format!("{cmd} O, {cmd} V, or drop a file")),
+            ("Undo, redo", format!("{cmd} Z, Shift {cmd} Z")),
+            ("Switch view", format!("{cmd} 1 to {cmd} 6")),
+            ("Export", format!("{cmd} E")),
+            ("Show this card", "?".into()),
+        ];
+        let frame = egui::Frame::popup(ui.style()).inner_margin(22);
+        let shown = egui::Modal::new(egui::Id::unique("help")).frame(frame).show(ui.ctx(), |ui| {
+            ui.label(RichText::new("Keys and gestures").font(strong(20.0)));
+            ui.add_space(6.0);
+            egui::Grid::new("keys").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                for (what, how) in lines {
+                    ui.label(small(&look, what));
+                    ui.label(how);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let done = solid(ui, &look, "Close").clicked();
+                ui.hyperlink_to(RichText::new("Read the whole guide").underline(), GUIDE);
+                done
+            })
+            .inner
+        });
+        self.help = !(shown.inner || shown.should_close());
     }
 
     /// Asks about a newer version when Platen has just been opened.
@@ -256,7 +305,8 @@ impl App {
         let text = egui::TextEdit::multiline(&mut self.feedback).char_limit(800).desired_rows(5);
         let r = ui.add(text.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Your feedback"));
-        let view = ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft", "Pattern"][self.view as usize];
+        let view =
+            ["3D", "Flat", "Colours", "Sizes", "VectorCraft", "PhotoCraft", "Pattern", "Designer"][self.view as usize];
         let gpu = self.gpu.adapter.get_info().name;
         let (version, os) = (update::VERSION, std::env::consts::OS);
         // What someone calls a product of their own is nobody else's business.
@@ -297,6 +347,10 @@ impl App {
         if row(ui, "Show this project’s files").clicked() {
             reveal(&self.dir);
         }
+        if row(ui, "Keys and gestures").clicked() {
+            self.help = true;
+            ui.close();
+        }
         let others: Vec<_> = home::projects().into_iter().filter(|p| *p != self.dir).take(8).collect();
         if !others.is_empty() {
             ui.add_space(4.0);
@@ -334,6 +388,87 @@ impl App {
         }
     }
 
+    /// How many to have made, and what it comes to.
+    fn order_panel(&mut self, ui: &mut Ui) {
+        let look = self.look.on_tag();
+        let item = self.project.item_mut();
+        let sizes = item.product().sizes;
+        // In a panel, what can be pressed has no box until you point at it. These are to be typed in.
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = look.wash;
+        ui.label(RichText::new(format!("How many, {}", item.product().name.to_lowercase())).font(strong(15.0)));
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            egui::Grid::new("order").num_columns(sizes.len() + 1).spacing([5.0, 5.0]).show(ui, |ui| {
+                ui.label("");
+                for s in sizes {
+                    ui.add_sized([42.0, 18.0], egui::Label::new(small(&look, s.name)));
+                }
+                ui.end_row();
+                for d in &item.lineup {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        let [r, g, b] = d.rgb;
+                        ui.painter().rect(rect, 4, Color32::from_rgb(r, g, b), (1.0, look.line), StrokeKind::Inside);
+                        ui.scope(|ui| {
+                            ui.set_width(84.0);
+                            ui.add(egui::Label::new(&d.name).truncate());
+                        });
+                    });
+                    for s in sizes {
+                        let mut n = item.order.of(&d.name, s.name);
+                        let what = format!("{}, {}", d.name, s.name);
+                        let r = ui.add_sized([42.0, 26.0], DragValue::new(&mut n).range(0..=99_999).speed(0.1));
+                        ui.ctx().accesskit_node_builder(r.id, |b| b.set_label(what.clone()));
+                        if r.on_hover_text(what).changed() {
+                            item.order.set(&d.name, s.name, n);
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.separator();
+        ui.label(RichText::new("What it costs").font(strong(15.0)));
+        ui.label(small(&look, "Type what your shop asks, in your own money."));
+        let o = &mut item.order;
+        egui::Grid::new("costs").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+            let fields = [
+                (&mut o.blank, "Blank", "One garment with nothing on it"),
+                (&mut o.print, "Printing", "Printing one"),
+                (&mut o.once, "Once", "However many there are: screens, setting up, delivery"),
+                (&mut o.price, "You sell at", "What somebody pays for one"),
+            ];
+            for (n, (value, name, about)) in fields.into_iter().enumerate() {
+                ui.label(name).on_hover_text(about);
+                let r = ui.add_sized([74.0, 28.0], DragValue::new(value).range(0.0..=1e7).speed(0.1).max_decimals(2));
+                ui.ctx().accesskit_node_builder(r.id, |b| b.set_label(name));
+                r.on_hover_text(about);
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        let pieces = platen::order::pieces(item);
+        let s = item.order.sums(pieces);
+        ui.add_space(4.0);
+        if pieces == 0 {
+            ui.label(small(&look, "Say how many you want and the sum appears here."));
+            return;
+        }
+        let many = if pieces == 1 { "1 piece".into() } else { format!("{pieces} pieces") };
+        let cost = if s.cost > 0.0 { format!(" for {:.2}, or {:.2} each", s.cost, s.each) } else { String::new() };
+        ui.label(RichText::new(many + &cost).font(strong(15.0)));
+        if item.order.price > 0.0 {
+            let end = if s.left < 0.0 {
+                format!("Sold out, you are {:.2} short.", -s.left)
+            } else {
+                format!("Sold out, {:.2} is left over.", s.left)
+            };
+            let even = s.even.filter(|_| s.cost > 0.0).map(|n| format!(" It has paid for itself after {n}."));
+            ui.label(end + &even.unwrap_or_default());
+        }
+        ui.label(small(&look, "The numbers of pieces go on the spec sheet for the shop. The money does not."));
+    }
+
     fn export_panel(&mut self, ui: &mut Ui) {
         let look = self.look.on_tag();
         if let Some((done, what, stop)) = &self.export {
@@ -344,8 +479,9 @@ impl App {
             }
             return;
         }
-        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 5] = [
+        let lines: [(fn(&mut Want) -> &mut bool, &str, &str); 6] = [
             (|w| &mut w.mockups, "Mockups", "Every product, colour and side"),
+            (|w| &mut w.spin, "To share", "A page your friends can turn round, and a moving picture"),
             (|w| &mut w.prints, "Print files", "PNG at true size, 300 DPI"),
             (|w| &mut w.films, "Screen-print films", "A PDF with one page per ink"),
             (|w| &mut w.spec, "Spec sheet", "Sizes, positions and inks for the shop"),
@@ -369,11 +505,14 @@ impl App {
                 }
                 if name == "Mockups" && self.want.mockups {
                     choose(ui, &look, &mut self.want.size, &[(1200, "1200 px"), (2000, "2000 px"), (4000, "4000 px")]);
+                    let shapes = [(1.0, "Square"), (1.25, "Post"), (16.0 / 9.0, "Story")];
+                    choose(ui, &look, &mut self.want.tall, &shapes);
                     tick(ui, &look, &mut self.want.clear, "No background");
                 }
             });
         }
-        let any = self.want.mockups || self.want.prints || self.want.films || self.want.spec;
+        let w = &self.want;
+        let any = w.mockups || w.spin || w.prints || w.films || w.spec;
         ui.add_enabled_ui(any, |ui| {
             if solid(ui, &look, "Export everything ticked").clicked() {
                 self.start_export();
@@ -444,32 +583,37 @@ impl App {
                 }
             });
         }
-        let at = Rect::from_min_max(pos2(full.min.x + 28.0, full.max.y - 58.0), pos2(room.max.x, full.max.y - 14.0));
-        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 9.0;
-            let item = self.project.item_mut();
-            let fits = ((at.width() * 0.6) / 37.0) as usize;
-            for d in item.lineup.iter().take(fits.max(3)) {
-                if chip(ui, &look, d.rgb, 28.0, *d == item.color, &d.name).clicked() {
-                    item.color = d.clone();
+        // The designer picks the cloth as well.
+        if self.view != View::Designer {
+            let at =
+                Rect::from_min_max(pos2(full.min.x + 28.0, full.max.y - 58.0), pos2(room.max.x, full.max.y - 14.0));
+            ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 9.0;
+                let item = self.project.item_mut();
+                let fits = ((at.width() * 0.44) / 37.0) as usize;
+                for d in item.lineup.iter().take(fits.max(3)) {
+                    if chip(ui, &look, d.rgb, 28.0, *d == item.color, &d.name).clicked() {
+                        item.color = d.clone();
+                    }
                 }
-            }
-            let more = item.lineup.len().saturating_sub(fits.max(3));
-            let text = if more > 0 { format!("+{more} more") } else { "Colour wheel".into() };
-            let mut r = wheel::opener(ui, &look, item.color.rgb, &text);
-            // This moves along when a colour is added. Its panel must not, least of all while you drag in it.
-            (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
-            panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
-        });
-        if product.sizes.len() > 1 {
-            let width: f32 = product.sizes.iter().map(|s| s.name.len() as f32 * 9.0 + 14.0).sum();
+                let more = item.lineup.len().saturating_sub(fits.max(3));
+                let text = if more > 0 { format!("+{more} more") } else { "Colour wheel".into() };
+                let mut r = wheel::opener(ui, &look, item.color.rgb, &text);
+                // This moves along when a colour is added. Its panel must not, least of all while you drag in it.
+                (r.id, r.interact_rect) = (egui::Id::unique("edit colours"), at);
+                panel(&r, RectAlign::TOP_START, 292.0, |ui| self.colours(ui));
+            });
+        }
+        {
+            let sizes = if product.sizes.len() > 1 { product.sizes } else { &[] };
+            let width: f32 = sizes.iter().map(|s| s.name.len() as f32 * 9.0 + 14.0).sum();
             let at = Rect::from_min_max(
-                pos2(room.max.x - width - 10.0, full.max.y - 58.0),
+                pos2(room.max.x - width - 100.0, full.max.y - 58.0),
                 pos2(room.max.x, full.max.y - 14.0),
             );
             ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for s in product.sizes.iter().rev() {
+                for s in sizes.iter().rev() {
                     let on = self.item().size == s.name;
                     let r = word(ui, &look, s.name, if on { strong(15.0) } else { FontId::proportional(15.0) }, on);
                     let l = self.settings.length();
@@ -478,6 +622,12 @@ impl App {
                         self.project.item_mut().size = s.name.into();
                     }
                 }
+                ui.add_space(14.0);
+                let n = platen::order::pieces(self.item());
+                let text = if n > 0 { format!("Order: {n}") } else { "Order…".into() };
+                let r = word(ui, &look, &text, FontId::proportional(15.0), n > 0);
+                let wide = 128.0 + product.sizes.len() as f32 * 47.0;
+                panel(&r, RectAlign::TOP_END, wide.max(330.0), |ui| self.order_panel(ui));
             });
         }
     }

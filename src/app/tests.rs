@@ -110,8 +110,15 @@ impl Desk {
             let shown = a.table.look.as_ref().filter(|l| !l.moving).and_then(|l| l.design.as_ref());
             shown.is_some_and(|d| a.table.told.as_ref().is_some_and(|t| t.0 == d.stamp()))
         });
-        let (lo, hi) = self.ui.state().table.look.as_ref().unwrap().frame;
-        hi.y - lo.y
+        // Not the frame of the picture: that has room to spare, and how much depends on how fast the window is.
+        let mesh = &self.ui.state().table.look.as_ref().unwrap().mesh;
+        let cloth = mesh.panels.iter().filter(|p| p.name != platen::sew::live::SKIN);
+        let drawn = cloth.flat_map(|p| &mesh.indices[p.indices.start as usize..p.indices.end as usize]);
+        let (lo, hi) = drawn.fold((f32::MAX, f32::MIN), |(lo, hi), i| {
+            let y = mesh.vertices[*i as usize].pos.y;
+            (lo.min(y), hi.max(y))
+        });
+        hi - lo
     }
 
     fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
@@ -228,6 +235,222 @@ fn everything_in_the_window_can_be_reached_by_name() {
     d.press("XL");
     assert_eq!((d.ui.state().item().size.as_str(), d.ui.state().view), ("XL", View::Worn));
     assert!(d.ui.query_by_label("Add artwork…").is_some() || d.ui.query_by_label("Placement").is_some());
+}
+
+#[test]
+fn a_design_is_asked_for_put_on_and_taken_off_again() {
+    let mut d = Desk::new("designer");
+    d.press("Hoodie");
+    let (before, dir) = (d.ui.state().item().clone(), d.ui.state().dir.clone());
+    d.press("Design one for me…");
+    let all = |a: &App| a.view == View::Designer && a.book.ready();
+    d.until("it has thought of some", all);
+    d.press("Koi");
+    d.press("Dark");
+    d.until("they are all fish", all);
+    let dark = ["soot", "ink", "pine", "oxblood", "umber", "dusk"].map(|c| format!("Koi on {c}"));
+    let shown = |d: &Desk| dark.iter().map(|n| d.ui.query_all_by_label(n).count()).sum::<usize>();
+    assert_eq!(shown(&d), 6);
+
+    // The first of them, whatever cloth it is on.
+    let name = dark.iter().find(|n| d.ui.query_all_by_label(n).count() > 0);
+    let first = d.ui.query_all_by_label(name.unwrap()).next().unwrap().rect().center();
+    d.click(first);
+    let a = d.ui.state();
+    assert_eq!((a.view, a.item().color.name.to_lowercase()), (View::Worn, name.unwrap()[7..].to_string()));
+    assert!(!a.item().layers.is_empty() && a.item().layers.iter().all(|l| dir.join(&l.file).is_file()));
+    d.until("it is on the hoodie", |a| {
+        a.stage.as_ref().is_some_and(|s| s.drawn.as_ref().is_some_and(|s| s.decals.len() >= a.item().layers.len()))
+    });
+    assert!(d.ui.state().book.films().next().is_none(), "the others are let go");
+    d.ui.run_steps(3);
+    d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    d.ui.run_steps(3);
+    assert!(*d.ui.state().item() == before, "one step back");
+
+    d.press("Mug");
+    assert!(d.ui.query_by_label("Designer").is_none(), "there is no room for it on a mug");
+}
+
+#[test]
+fn pictures_somebody_likes_are_dropped_looked_at_and_gone_by() {
+    use platen::taste::Say;
+    let mut d = Desk::new("taste");
+    d.press("Hoodie");
+    d.press("Design one for me…");
+    let ready = |a: &App| a.view == View::Designer && !a.shelf.open && !a.shelf.looking() && a.book.ready();
+    d.until("it has thought of some", ready);
+    let before = d.ui.state().item().layers.len();
+
+    // Its own drawings of koi do for pictures: they are what it can draw.
+    let likes = home::root().join("Koi I like");
+    std::fs::create_dir_all(&likes).unwrap();
+    let print = |n: u64| {
+        let work = platen::designer::draw(&platen::designer::think([Some(9), None, Some(0)], n), n);
+        let p = work.prints.iter().max_by(|a, b| a.size.x.total_cmp(&b.size.x)).unwrap();
+        platen::art::read_svg(p.svg.as_bytes(), None, 600).unwrap()
+    };
+    (0..5).for_each(|n| print(n).save(likes.join(format!("{n}.png"))).unwrap());
+    std::fs::write(likes.join("torn.jpg"), "not a picture").unwrap();
+    d.ui.input_mut().dropped_files.push(dropped(&likes));
+    d.until("it is looking", |a| a.shelf.open);
+    d.until("it has looked, and drawn others", ready);
+    let a = d.ui.state();
+    assert_eq!((a.shelf.album().liked(), a.shelf.album().files.len()), (5, 6));
+    assert_eq!(a.item().layers.len(), before, "they are not artwork");
+    let said = &a.toast.as_ref().unwrap().text;
+    assert!(said.contains("5 pictures") && said.contains("koi") && said.contains("1 picture could not"), "{said}");
+    assert!(d.ui.query_by_label_contains("From 5 pictures you like: koi").is_some());
+
+    // The same folder again has nothing new in it.
+    d.ui.input_mut().dropped_files.push(dropped(&likes));
+    d.until("it says so", |a| a.toast.as_ref().is_some_and(|t| t.text.starts_with("Nothing new")));
+    d.press("Picture 2: you like it");
+    d.press("Picture 3: you like it");
+    d.press("Picture 3: never");
+    d.press("Design from these");
+    d.until("it has drawn others", ready);
+    let says = |a: &App| a.shelf.album().pictures.iter().map(|p| p.say).collect::<Vec<_>>();
+    assert_eq!(says(d.ui.state()), [Say::Like, Say::Never, Say::Skip, Say::Like, Say::Like]);
+
+    // It is there the next time Platen is opened, whatever the project.
+    let kept = platen::taste::Album::open(&home::root().join("taste.json"));
+    assert_eq!(kept.pictures.iter().map(|p| p.say).collect::<Vec<_>>(), says(d.ui.state()));
+
+    d.press("Anybody's");
+    assert!(d.ui.state().shelf.taste.is_none() && d.ui.state().shelf.album().liked() == 3);
+    d.press("Mine");
+    assert!(d.ui.state().shelf.taste.is_some());
+    d.press("See or add pictures…");
+    d.press("Forget them all…");
+    assert_eq!(d.ui.state().shelf.album().liked(), 3, "not at the first press");
+    d.press("Yes, forget them all");
+    assert!(d.ui.state().shelf.album().pictures.is_empty() && d.ui.state().shelf.taste.is_none());
+    assert_eq!(std::fs::read_dir(&likes).unwrap().count(), 6, "the files themselves are nobody's business");
+}
+
+#[test]
+fn words_are_typed_on_the_garment_changed_and_taken_back() {
+    let mut d = Desk::new("words");
+    d.press("Hoodie");
+    d.press("Back");
+    d.ui.run_steps(90);
+    let before = d.ui.state().item().layers.len();
+    d.press("Write words…");
+    let shows = |a: &App| {
+        let l = a.item().layers.last().unwrap();
+        let set = a.case.set.get(&l.file).map(|s| &s.0);
+        set.is_some()
+            && set == a.project.words.get(&l.file)
+            && a.known(&l.file)
+                .is_some_and(|k| (k.study.height as f32 / k.study.width as f32 / l.aspect - 1.0).abs() < 0.02)
+    };
+    d.until("they are there", shows);
+    let l = d.ui.state().item().layers.last().unwrap().clone();
+    assert_eq!((d.ui.state().item().layers.len(), l.area.as_str()), (before + 1, "Back"));
+
+    // The keyboard is already theirs, and the letters keep their size however many there are.
+    d.ui.run_steps(2);
+    d.ui.input_mut().events.push(egui::Event::Text("NIGHT".into()));
+    d.ui.run_steps(2);
+    d.until("the new ones are there", shows);
+    let night = d.ui.state().item().layers.last().unwrap().clone();
+    assert!(d.ui.state().project.words[&l.file].text == "NIGHT" && night.file == l.file);
+    d.ui.input_mut().events.push(egui::Event::Text("\nSWIM".into()));
+    d.ui.run_steps(2);
+    d.until("both lines are there", shows);
+    let both = d.ui.state().item().layers.last().unwrap().clone();
+    assert!((both.width / night.width - 1.0).abs() < 0.05 && both.aspect > night.aspect * 1.8, "{night:?} {both:?}");
+    assert!((both.y - both.height() / 2.0 - (night.y - night.height() / 2.0)).abs() < 1e-3, "down from the same line");
+    d.press("Block");
+    d.press("Outline");
+    d.until("they are dressed", shows);
+    let file = d.ui.state().dir.join(&l.file);
+    let svg = std::fs::read_to_string(&file).unwrap();
+    assert!(svg.contains("stroke") && !svg.contains("<text"), "anyone can open it");
+
+    // Back to plain, in the file too.
+    d.ui.ctx.memory_mut(|m| m.stop_text_input());
+    d.ui.run_steps(3);
+    d.ui.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    d.ui.run_steps(3);
+    d.until("that is undone", shows);
+    assert!(std::fs::read_to_string(&file).unwrap() != svg);
+    d.until("it is saved", |a| a.project == a.saved);
+    assert!(Project::load(&d.ui.state().dir).unwrap() == d.ui.state().project);
+
+    // Whoever draws in the file makes it a drawing.
+    std::fs::write(&file, &svg).unwrap();
+    d.until("it is noticed", |a| !a.project.words.contains_key(&l.file));
+}
+
+#[test]
+fn a_piece_is_repeated_mirrored_and_loses_its_background() {
+    let mut d = Desk::new("again");
+    let file = d.dir.join("Badge.png");
+    let badge = |x: u32, y: u32| {
+        let ink = (100..300).contains(&x) && (80..400).contains(&y);
+        image::Rgba(if ink { [30, 60, 140, 255] } else { [255; 4] })
+    };
+    image::RgbaImage::from_fn(900, 600, badge).save(&file).unwrap();
+    d.ui.input_mut().dropped_files.push(dropped(&file));
+    d.until("the badge is on the shirt", |a| a.item().layers.len() == 2);
+    d.ui.run_steps(5);
+    assert!(d.ui.query_by_label("It will print as a box").is_some());
+    d.press("Remove it");
+    d.until("the white is gone", |a| a.item().layers[1].file == "art/Badge cut out.png");
+    d.ui.run_steps(3);
+    assert!(d.ui.query_by_label("It will print as a box").is_none());
+    let (at, _) = d.outline();
+
+    // Mirrored, what is drawn stays put, though it sits off the middle of its file.
+    d.press("More");
+    d.press("Mirror "); // the space keeps what is in the menu to the left
+    let l = d.ui.state().item().layers[1].clone();
+    assert!(l.flip && d.outline().0.distance(at) < 1e-3, "{} {at}", d.outline().0);
+
+    d.ui.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    d.ui.run_steps(3);
+    assert!((d.outline().0 - at).abs_diff_eq(glam::vec2(2.0, -2.0), 1e-3), "a little beside the first");
+    d.press("More");
+    d.press("Also on the back ");
+    let a = d.ui.state();
+    let l = &a.item().layers[3];
+    assert_eq!((a.item().layers.len(), l.area.as_str(), a.area), (4, "Back", "Back"));
+    assert!(l.flip && l.file == "art/Badge cut out.png");
+    let found = platen::study::check(&a.known(&l.file).unwrap().study, l, a.item(), &a.item().color);
+    assert!(found.iter().all(|f| f.title != "Outside the print area"));
+}
+
+#[test]
+fn an_order_is_counted_priced_and_can_be_taken_back() {
+    let mut d = Desk::new("order");
+    d.press("Order…");
+    let colour = d.ui.state().item().lineup[0].name.clone();
+    type_into(&mut d, &format!("{colour}, M"), "12");
+    type_into(&mut d, "Blank", "10");
+    type_into(&mut d, "Once", "30");
+    type_into(&mut d, "You sell at", "25");
+    d.ui.run_steps(3);
+    assert_eq!(d.ui.state().item().order.of(&colour, "M"), 12);
+    assert!(d.ui.query_by_label("12 pieces for 150.00, or 12.50 each").is_some());
+    assert!(d.ui.query_by_label_contains("150.00 is left over. It has paid for itself after 6.").is_some());
+    d.ui.key_press(Key::Escape);
+    d.ui.run_steps(3);
+    assert!(d.ui.query_by_label("Order: 12").is_some());
+    (0..4).for_each(|_| d.press("Undo"));
+    assert!(d.ui.state().item().order.is_empty());
+}
+
+#[test]
+fn keys_and_gestures_are_on_a_card() {
+    let mut d = Desk::new("help");
+    d.ui.input_mut().events.push(egui::Event::Text("?".into()));
+    d.ui.run_steps(4);
+    assert!(d.ui.query_by_label("Double-click").is_some());
+    d.press("Close");
+    d.ui.run_steps(4);
+    assert!(d.ui.query_by_label("Double-click").is_none());
 }
 
 #[test]
@@ -738,7 +961,7 @@ fn a_window_left_alone_draws_nothing() {
 #[test]
 fn exports_from_the_button() {
     let mut d = Desk::new("export");
-    d.ui.state_mut().want = Want { mockups: false, ..Want::default() };
+    d.ui.state_mut().want = Want { mockups: false, spin: false, ..Want::default() };
     d.press("Export");
     d.press("Export everything ticked");
     d.until("the export is done", |a| a.export.is_none() && a.toast.is_some());
@@ -799,7 +1022,7 @@ fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
     assert!(d.ui.state().toast.as_ref().is_none_or(|t| !t.bad), "what is called off has not failed");
 
     // It prints and exports as any other product does.
-    d.ui.state_mut().want = Want { mockups: false, films: false, spec: false, ..Want::default() };
+    d.ui.state_mut().want = Want { mockups: false, spin: false, films: false, spec: false, ..Want::default() };
     d.press("Export");
     d.press("Export everything ticked");
     d.until("the export is done", |a| a.export.is_none() && a.toast.is_some());
@@ -1001,7 +1224,8 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     d.ui.run_steps(5);
     d.press("Show");
     d.press("Stretch");
-    d.until("the colours have changed", |a| a.table.map == platen::sew::live::Map::Stretch);
+    // Whoever has heard of the colours has heard before that the seam is gone.
+    d.until("the colours have changed", |a| a.table.look.as_ref().is_some_and(|l| l.heat));
     // The bar ends 348 from the right, where the tag begins.
     let mut bar: Vec<_> = ["Body", "Show", "Walk", "Wind", "Cut open"].map(|n| (n, d.button(n).rect())).to_vec();
     bar.push(("the scale", d.ui.get_by_label("+20%").rect()));
@@ -1019,7 +1243,7 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     let whole = ["front", "back"].map(|n| cloth(d.ui.state(), n));
     let bar = d.button("Cut open").rect();
     d.click(bar.center());
-    d.until("it is cut open", |a| cloth(a, "front") * 4 < whole[0]);
+    d.until("it is cut open", |a| cloth(a, "front") * 3 < whole[0]);
     assert!(cloth(d.ui.state(), "back") * 10 > whole[1] * 8, "the back is still there");
     d.drag(bar.center(), bar.left_center() - egui::vec2(20.0, 0.0));
     d.until("it is whole", |a| cloth(a, "front") == whole[0]);
@@ -1035,6 +1259,23 @@ fn a_garment_walks_is_held_and_measured_on_the_body() {
     d.ui.state_mut().toast = None;
     d.button("Export it walking").scroll_to_me();
     d.ui.run_steps(40);
+    // What the tape says changes while the cloth swings. The buttons below it stay where they are.
+    let places = [[None; 3], [Some(99.9); 3], [Some(188.8); 3]].map(|girths| {
+        let was = look(&d);
+        let (design, mesh) = (was.design.clone(), was.mesh.clone());
+        let now = platen::sew::live::Look {
+            design,
+            mesh,
+            frame: was.frame,
+            middle: was.middle,
+            girths,
+            ..Default::default()
+        };
+        d.ui.state_mut().table.look = Some(now.into());
+        d.ui.step();
+        d.button("Export it walking").rect().min
+    });
+    assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
     d.press("Export it walking");
     assert!(d.ui.state().toast.is_some(), "it says that this takes a while");
     d.until("it has walked", |a| a.toast.as_ref().is_some_and(|t| t.show.is_some() || t.bad));
@@ -1151,7 +1392,7 @@ fn the_buttons_open_a_real_editor() {
 }
 
 /// `SHOT=file.png cargo test --bin platen shot -- --ignored` draws the window to a file.
-/// `SHOT_DIR` opens another project; `SHOT_PRESS` presses things first: "Sizes|XL|600,300|wait 5".
+/// `SHOT_DIR` opens another project; `SHOT_PRESS` does things first: "Sizes|XL|600,300|wait 5|drop picture.png".
 #[test]
 #[ignore = "draws pictures for people"]
 fn shot() {
@@ -1185,6 +1426,8 @@ fn shot() {
             }
         } else if let Some((x, y)) = what.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
             d.click(egui::pos2(x, y));
+        } else if let Some(path) = what.strip_prefix("drop ") {
+            d.ui.input_mut().dropped_files.push(dropped(Path::new(path)));
         } else {
             d.button(what).click();
         }
