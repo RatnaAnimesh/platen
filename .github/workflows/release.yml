@@ -28,7 +28,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-latest, run: packaging/macos.sh }
+          - { os: macos-26-intel, run: packaging/macos.sh } # builds for both chips, see ci.yml
           # The oldest supported image, so that the program runs on older systems too.
           - { os: ubuntu-22.04, run: packaging/linux.sh }
           - { os: ubuntu-22.04-arm, run: packaging/linux.sh }

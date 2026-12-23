@@ -9,10 +9,15 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   test:
+    name: test (${{ matrix.name || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
+        include:
+          # GitHub has had too few Macs with Apple chips since November 2026: jobs wait 15 minutes and are cancelled.
+          # The name is the one that main asks for.
+          - { os: macos-26-intel, name: macos-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45 # a test that hangs says nothing until the run ends
     steps:

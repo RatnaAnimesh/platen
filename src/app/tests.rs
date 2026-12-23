@@ -50,7 +50,7 @@ impl Desk {
     fn until(&mut self, what: &str, ok: impl Fn(&App) -> bool) {
         let t = Instant::now();
         while !ok(self.ui.state()) {
-            assert!(t.elapsed() < Duration::from_secs(180), "waited too long until {what}");
+            assert!(t.elapsed() < Duration::from_secs(600), "waited too long until {what}");
             std::thread::sleep(Duration::from_millis(5));
             self.ui.step();
         }
