@@ -239,7 +239,7 @@ const FRAMES: &[Swatch] =
 
 const VINYL: &[Swatch] = &[dye("White edge", 0xFAFAF8), dye("Black edge", 0x161617), dye("Holo grey", 0xC9CCD6)];
 
-const CLOTH: &[Method] = &[Method::Dtg, Method::Dtf, Method::Screen, Method::Embroidery, Method::AllOver];
+pub const CLOTH: &[Method] = &[Method::Dtg, Method::Dtf, Method::Screen, Method::Embroidery, Method::AllOver];
 const FULL: &[[f32; 2]] = &[inches(12.0, 16.0), inches(15.0, 18.0)];
 const SLEEVE: &[[f32; 2]] = &[inches(3.5, 3.5)];
 const LONG_SLEEVE: &[[f32; 2]] = &[inches(3.0, 14.0)];
@@ -427,6 +427,14 @@ impl Product {
 
     pub fn size_index(&self, name: &str) -> usize {
         self.sizes.iter().position(|s| s.name == name).unwrap_or(self.base)
+    }
+
+    /// The colour of a panel that does not come in the product's.
+    pub fn tint(&self, panel: &str) -> Option<[u8; 3]> {
+        match self.shape {
+            Shape::Own(own) => own.tint(panel),
+            Shape::Shipped(_) => (!self.dyed.is_empty() && !self.dyed.contains(&panel)).then_some(self.fixed),
+        }
     }
 
     /// Width and height of a size relative to the size the pattern was cut in.

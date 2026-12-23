@@ -55,7 +55,7 @@ impl Art {
     pub fn key(&self, layer: &Layer, ground: [u8; 3]) -> u64 {
         let prep = layer.prep_for(&self.study);
         let mut h = DefaultHasher::new();
-        self.stamp.hash(&mut h);
+        (self.stamp, layer.flip).hash(&mut h);
         if !prep.is_plain() {
             format!("{prep:?}").hash(&mut h);
             let dots = prep.blend || prep.edges == prep::Edges::Halftone;
@@ -69,10 +69,14 @@ impl Art {
     pub fn texture(&self, layer: &Layer, ground: [u8; 3]) -> Texture {
         let prep = layer.prep_for(&self.study);
         if prep.is_plain() {
-            return art::texture(&self.image);
+            return if layer.flip {
+                art::texture(&layer.facing(self.image.clone()))
+            } else {
+                art::texture(&self.image)
+            };
         }
         let px = self.image.width() as f32 / layer.width;
-        art::texture(&prep::apply(self.image.clone(), &prep, &self.palette(layer), ground, px))
+        art::texture(&prep::apply(layer.facing(self.image.clone()), &prep, &self.palette(layer), ground, px))
     }
 }
 
@@ -122,5 +126,5 @@ impl Shelf {
 
 /// A layer by what decides its looks, so that moving it does not lose its picture.
 pub fn id(l: &Layer) -> String {
-    format!("{}|{}|{:?}|{:?}", l.file, l.area, l.method, l.prep)
+    format!("{}|{}|{:?}|{:?}|{}", l.file, l.area, l.method, l.prep, l.flip)
 }

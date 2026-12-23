@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+html{height:100%;background:{back};color:{ink};font:18px/1.4 system-ui,sans-serif}
+body{min-height:100%;margin:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+h1{font-size:1.4rem;font-weight:600;margin:16px 16px 0;text-align:center}
+canvas{width:min(100vw,78vh);touch-action:pan-y;cursor:grab;border-radius:8px}
+canvas:active{cursor:grabbing}
+:focus-visible{outline:3px solid;outline-offset:3px}
+#colours{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:0 16px}
+button{width:44px;height:44px;border-radius:10px;border:3px solid {back};box-shadow:0 0 0 1px;padding:0;cursor:pointer}
+button[aria-pressed=true]{box-shadow:0 0 0 3px}
+p{margin:10px 16px 20px;text-align:center}
+</style>
+<h1>{title}</h1>
+<canvas id="view" width="{side}" height="{side}" tabindex="0" role="img" aria-label="{title}. Drag it, or use the arrow keys, to turn it."></canvas>
+<noscript><img alt="{title}" src="data:image/jpeg;base64,{still}"></noscript>
+<div id="colours"></div>
+<p id="says">Drag to turn it</p>
+<script>
+const COLOURS = {colours};
+const view = document.getElementById("view"), says = document.getElementById("says"), brush = view.getContext("2d");
+let colour = 0, turn = 0, held = null, idle = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Pictures are unpacked the first time their colour is asked for.
+const shots = COLOURS.map(() => null);
+function draw() {
+  const all = shots[colour] ??= COLOURS[colour].shots.map(s => {
+    const i = new Image();
+    i.onload = draw;
+    i.src = "data:image/jpeg;base64," + s;
+    return i;
+  });
+  const n = all.length, shot = all[((Math.round(turn) % n) + n) % n];
+  if (shot.complete && shot.naturalWidth) brush.drawImage(shot, 0, 0);
+}
+view.addEventListener("pointerdown", e => { idle = false; held = [e.clientX, turn]; view.setPointerCapture(e.pointerId); });
+view.addEventListener("pointermove", e => {
+  if (!held) return;
+  turn = held[1] - (e.clientX - held[0]) / view.clientWidth * COLOURS[colour].shots.length * 0.8;
+  draw();
+});
+for (const end of ["pointerup", "pointercancel"]) view.addEventListener(end, () => held = null);
+view.addEventListener("keydown", e => {
+  const step = { ArrowLeft: 1, ArrowRight: -1 }[e.key];
+  if (step) { idle = false; turn += step; draw(); e.preventDefault(); }
+});
+if (COLOURS.length > 1) COLOURS.forEach((c, i) => {
+  const b = document.createElement("button");
+  b.style.background = c.rgb;
+  b.title = c.name;
+  b.setAttribute("aria-label", c.name);
+  b.setAttribute("aria-pressed", i == 0);
+  b.onclick = () => {
+    colour = i;
+    document.querySelectorAll("button").forEach((o, n) => o.setAttribute("aria-pressed", n == i));
+    says.textContent = c.name;
+    draw();
+  };
+  document.getElementById("colours").append(b);
+});
+// Once round by itself, to show that it can.
+let last = 0, gone = 0;
+requestAnimationFrame(function step(now) {
+  const n = COLOURS[colour].shots.length, by = last ? Math.min(now - last, 50) / 5000 * n : 0;
+  last = now;
+  if (!idle || gone >= n) return;
+  gone += by;
+  turn = Math.min(gone, n);
+  draw();
+  requestAnimationFrame(step);
+});
+draw();
+</script>
+</html>

@@ -2,17 +2,18 @@
 
 use super::bars::{TAG, panel};
 use super::look::{self, Look, chip, choose, mark, small, solid, strong, tick, word};
+use super::pattern::Start;
 use super::{App, LinkState, View, wheel};
 use eframe::egui::{
     self, Align, Button, Color32, CornerRadius, DragValue, FontId, Layout, Rect, RectAlign, RichText, Sense, Shape,
     Stroke, Ui, UiBuilder, pos2, vec2,
 };
-use platen::export;
 use platen::link::{self, Editor, ILLUSTRATOR, PHOTO, PHOTOSHOP, SITE, VECTOR};
 use platen::prep::Edges;
 use platen::products::Method;
 use platen::project::{Layer, WIDEST, presets};
 use platen::study::{self, Level};
+use platen::{designer, export};
 use std::path::Path;
 
 /// Cut corners and an eyelet, like the tag on a new shirt.
@@ -57,6 +58,9 @@ impl App {
             let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(TAG - 42.0);
                 match self.selected.filter(|i| *i < self.item().layers.len()) {
+                    _ if self.view == View::Pattern => self.pattern_tag(ui),
+                    _ if self.view == View::Designer && self.shelf.open => self.album_tag(ui),
+                    _ if self.view == View::Designer => self.designer_tag(ui),
                     Some(n) => self.artwork(ui, n),
                     None if self.setup && self.item().own.is_some() => self.set_up(ui),
                     None => self.place_tag(ui),
@@ -91,7 +95,7 @@ impl App {
         for n in &here {
             let layer = self.item().layers[*n].clone();
             let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-            let name = stem(&layer.file);
+            let name = self.called(&layer.file);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, format!("Edit {name}")));
             let hot = r.hovered() || r.has_focus();
             ui.painter().rect_filled(rect, CornerRadius::same(6), if hot { look.line } else { look.wash });
@@ -111,8 +115,27 @@ impl App {
         if solid(ui, &look, "Add artwork…").clicked() {
             self.pick("Add artwork", self.spot());
         }
-        if self.item().own.is_some() && ui.button("Size and print areas…").clicked() {
-            self.enter_setup();
+        if ui.button("Write words…").clicked() {
+            self.write();
+        }
+        if designer::suits(self.item()) && ui.button("Design one for me…").clicked() {
+            self.open_designer();
+        }
+        if self.design().is_some() {
+            if ui.button("Change its pattern…").clicked() {
+                self.open_pattern();
+            }
+        } else if self.item().own.is_some() {
+            if ui.button("Size and print areas…").clicked() {
+                self.enter_setup();
+            }
+        } else if let Some(name) = platen::sew::blocks::of(self.product().id)
+            && self.bringing == 0
+        {
+            let r = ui.button("Change its pattern…");
+            if r.on_hover_text("Adds a copy that is yours, with the artwork that is on this one").clicked() {
+                self.tailor(Start::Block(name));
+            }
         }
         ui.add_space(6.0);
         ui.label(RichText::new("Draw something new").font(strong(15.0)));
@@ -120,13 +143,13 @@ impl App {
         for (what, free, adobe) in
             [("Shapes and lettering", &VECTOR, &ILLUSTRATOR), ("Painting and photos", &PHOTO, &PHOTOSHOP)]
         {
-            for e in [free, adobe].into_iter().filter(|e| self.has(e)).collect::<Vec<_>>() {
+            for e in [free, adobe].into_iter().filter(|e| self.offers(e)).collect::<Vec<_>>() {
                 let button = Button::new(format!("{what} in {}", e.name));
                 if ui.add(button.min_size(vec2(ui.available_width(), 32.0))).clicked() {
                     self.create(e);
                 }
             }
-            if !self.has(free) && !self.has(adobe) {
+            if !self.offers(free) && !self.offers(adobe) {
                 self.missing(ui, free);
             }
         }
@@ -150,8 +173,11 @@ impl App {
         else {
             return;
         };
-        let uv = Rect::from_min_max(pos2(seen[0], seen[1]), pos2(seen[2], seen[3]));
+        let mut uv = Rect::from_min_max(pos2(seen[0], seen[1]), pos2(seen[2], seen[3]));
         let size = t.resolution_vec2() * uv.size();
+        if l.flip {
+            (uv.min.x, uv.max.x) = (uv.max.x, uv.min.x);
+        }
         let fit = rect.shrink(rect.height() * 0.07);
         let k = (fit.width() / size.x).min(fit.height() / size.y);
         p.image(t.id(), Rect::from_center_size(rect.center(), size * k), uv, Color32::WHITE);
@@ -162,7 +188,7 @@ impl App {
         let layer = self.item().layers[n].clone();
         let area = self.area();
         let path = Path::new(&layer.file);
-        let editors: Vec<_> = link::editors_for(path).filter(|e| self.has(e)).collect();
+        let editors: Vec<_> = link::editors_for(path).filter(|e| self.offers(e)).collect();
         ui.horizontal(|ui| {
             ui.set_height(28.0);
             if word(ui, &look, area.name, FontId::proportional(14.5), false)
@@ -177,9 +203,33 @@ impl App {
                     let wide = |t: &str| {
                         Button::new(t.to_string()).frame_when_inactive(false).min_size(vec2(190.0, 28.0)).right_text("")
                     };
+                    if self.project.words.contains_key(&layer.file) {
+                        let r = ui.add(wide("Turn into a drawing"));
+                        if r.on_hover_text("To change its letters one by one. They can no longer be typed").clicked() {
+                            self.project.words.remove(&layer.file);
+                            ui.close();
+                        }
+                    }
                     if ui.add(wide("Replace file…")).clicked() {
                         let spot = super::Spot { replace: Some(n), ..self.spot() };
                         self.pick("Replace artwork", spot);
+                        ui.close();
+                    }
+                    if ui.add(wide("Duplicate")).clicked() {
+                        self.again(n, area);
+                        ui.close();
+                    }
+                    if !self.item().all_over(&layer) {
+                        for a in self.product().areas.iter().filter(|a| a.name != area.name) {
+                            if ui.add(wide(&format!("Also on the {}", a.name.to_lowercase()))).clicked() {
+                                self.again(n, a);
+                                ui.close();
+                            }
+                        }
+                    }
+                    if ui.add(wide("Mirror")).clicked() {
+                        let seen = self.seen(&layer);
+                        self.project.item_mut().layers[n].mirror(seen);
                         ui.close();
                     }
                     if ui.add(wide(if layer.hidden { "Show" } else { "Hide" })).clicked() {
@@ -204,15 +254,72 @@ impl App {
             return; // just removed or moved
         }
 
+        let words = self.project.words.contains_key(&layer.file);
+        if words {
+            self.lettering(ui, &layer.file);
+        } else {
+            self.source(ui, &layer, &editors);
+        }
+        let layer = self.item().layers[n].clone(); // typing changes how wide it is
+        if let Some(e) = self.art.get(&layer.file).and_then(|s| s.error.clone()) {
+            ui.horizontal_top(|ui| {
+                mark(ui, &look, Level::Stop);
+                ui.add(egui::Label::new(e).wrap());
+            });
+        }
+        let Some(known) = self.known(&layer.file).cloned() else {
+            if self.art.get(&layer.file).is_some_and(|s| s.loading) {
+                ui.label(small(&look, "Opening the artwork…"));
+            }
+            return;
+        };
+
+        if known.study.plain.is_some() && !self.item().all_over(&layer) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                mark(ui, &look, Level::Warn);
+                ui.vertical(|ui| {
+                    ui.label("It will print as a box");
+                    ui.add(egui::Label::new(small(&look, "The plain background is part of the picture.")).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        let one = ui.button("Remove it").on_hover_text("Up to the edge of the drawing");
+                        let all = ui.button("Holes too").on_hover_text("Also inside it, as in the middle of an O");
+                        if one.clicked() || all.clicked() {
+                            self.cut_out(&layer.file, all.clicked());
+                        }
+                    });
+                });
+            });
+        }
+        let mut l = layer.clone();
+        ui.add_space(5.0);
+        self.checks(ui, &mut l, &known.study);
+        ui.add_space(8.0);
+        let wrap = self.placing(ui, &mut l, known.study.visible);
+        ui.add_space(8.0);
+        self.printing(ui, &mut l);
+        if l != layer {
+            self.project.item_mut().layers[n] = l;
+        }
+        if wrap {
+            self.project.item_mut().wrap(n, known.study.visible);
+            self.looks.clear(); // it may have gained a layer, and they are known by their number
+        }
+    }
+
+    /// What a drawing is and where it can be changed.
+    fn source(&mut self, ui: &mut Ui, layer: &Layer, editors: &[&'static Editor]) {
+        let look = self.look.on_tag();
+        let path = Path::new(&layer.file);
         let state = editors.iter().find_map(|e| self.links.get(e.name)).map(|l| l.1);
         let draft = self.art.get(&layer.file).is_some_and(|s| s.draft.is_some());
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
-            self.thumb(ui, &layer, rect);
+            self.thumb(ui, layer, rect);
             ui.vertical(|ui| {
                 ui.add_space(3.0);
                 ui.add(egui::Label::new(RichText::new(stem(&layer.file)).font(strong(17.0))).truncate());
-                for e in &editors {
+                for e in editors {
                     if ui.button(format!("Edit in {}", e.name)).clicked() {
                         self.edit(e, &layer.file);
                     }
@@ -232,33 +339,11 @@ impl App {
         if let Some(t) = note {
             ui.label(small(&look, t));
         }
-        if let Some(e) = self.art.get(&layer.file).and_then(|s| s.error.clone()) {
-            ui.horizontal_top(|ui| {
-                mark(ui, &look, Level::Stop);
-                ui.add(egui::Label::new(e).wrap());
-            });
-        }
-        let Some(known) = self.known(&layer.file).cloned() else {
-            if self.art.get(&layer.file).is_some_and(|s| s.loading) {
-                ui.label(small(&look, "Opening the artwork…"));
-            }
-            return;
-        };
+    }
 
-        let mut l = layer.clone();
-        ui.add_space(5.0);
-        self.checks(ui, &mut l, &known.study);
-        ui.add_space(8.0);
-        let wrap = self.placing(ui, &mut l, known.study.visible);
-        ui.add_space(8.0);
-        self.printing(ui, &mut l);
-        if l != layer {
-            self.project.item_mut().layers[n] = l;
-        }
-        if wrap {
-            self.project.item_mut().wrap(n, known.study.visible);
-            self.looks.clear(); // it may have gained a layer, and they are known by their number
-        }
+    /// Words go by what they say, and everything else by the name of its file.
+    fn called(&self, file: &str) -> String {
+        self.project.words.get(file).map_or_else(|| stem(file), |w| w.title().into())
     }
 
     /// Returns whether to print it over the whole garment, which takes more than this layer.
@@ -454,7 +539,7 @@ impl App {
             .lineup
             .iter()
             .filter(|d| **d != item.color && item.product().is_cloth())
-            .filter(|d| !seen.histogram.bins.is_empty() && seen.histogram.shows_on(item.ground(d)) < 0.35)
+            .filter(|d| !seen.histogram.bins.is_empty() && study::shows(seen, l, &item, d) < 0.35)
             .map(|d| d.name.as_str())
             .collect();
         if !others.is_empty() {

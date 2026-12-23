@@ -19,6 +19,7 @@ fn scene(id: &str) -> Scene {
         backdrop: Some([226, 224, 219]),
         guides: None,
         cut: None,
+        live: None,
         window: platen::render::FULL,
     }
 }
@@ -216,7 +217,7 @@ fn an_all_over_garment_exports_piece_by_piece() {
     let mut item = Item::new(tee);
     item.lineup = tee.colors[..3].iter().map(Into::into).collect();
     item.layers.push(item.place("art/a.png", 1.0, [0.0, 0.0, 1.0, 1.0], &tee.areas[0]));
-    let want = Want { mockups: false, spec: false, films: true, ..Default::default() };
+    let want = Want { mockups: false, spin: false, spec: false, films: true, ..Default::default() };
     let names = |item: Item, out: &str| {
         let mut p = Project::blank("t");
         p.items = vec![item];
@@ -233,5 +234,43 @@ fn an_all_over_garment_exports_piece_by_piece() {
     let full = names(item, "full");
     assert_eq!(full.len(), 5, "no cloth shows, so one set does for all: {full:?}");
     assert!(full.contains(&"T-shirt L - left sleeve piece.png".to_string()), "{full:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_garment_to_turn_round_is_shared_in_every_colour_and_mockups_come_in_other_shapes() {
+    use platen::export::{Want, run};
+    use platen::project::{Item, Project};
+    let dir = std::env::temp_dir().join(format!("platen-spin-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    RgbaImage::from_pixel(64, 64, Rgba([200, 30, 30, 255])).save(dir.join("art/a.png")).unwrap();
+    let tee = find("tee").unwrap();
+    let mut item = Item::new(tee);
+    item.lineup = tee.colors[..2].iter().map(Into::into).collect();
+    item.color = item.lineup[1].clone();
+    item.layers.push(item.place("art/a.png", 1.0, [0.0, 0.0, 1.0, 1.0], &tee.areas[0]));
+    let mut p = Project::blank("t");
+    p.items = vec![item];
+    let want =
+        Want { spin: true, prints: false, films: false, spec: false, size: 400, tall: 1.25, ..Default::default() };
+    let mut shelf = platen::shelf::Shelf::new(&dir);
+    let mut last = 0.0;
+    let mut step = |done: f32, _: &str| {
+        assert!((last..=1.0).contains(&done), "{done} after {last}");
+        last = done;
+        true
+    };
+    let files = run(&p, &mut shelf, &mut Renderer::headless().unwrap(), want, &dir.join("out"), &mut step).unwrap();
+    let find = |name: &str| files.iter().find(|f| f.ends_with(name)).unwrap_or_else(|| panic!("{name} in {files:?}"));
+    let page = std::fs::read_to_string(find("To share/T-shirt.html")).unwrap();
+    assert_eq!(page.matches("\"shots\"").count(), 2);
+    assert_eq!(
+        page.matches("/9j/").count(),
+        2 * platen::spin::STEPS + 1,
+        "every picture, and one for a page without scripts"
+    );
+    assert!(std::fs::metadata(find("To share/T-shirt.gif")).unwrap().len() > 50_000);
+    let mockup = files.iter().find(|f| f.to_string_lossy().contains("Mockups")).unwrap();
+    assert_eq!(image::image_dimensions(mockup).unwrap(), (400, 500));
     let _ = std::fs::remove_dir_all(dir);
 }

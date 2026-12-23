@@ -1,0 +1,3 @@
+eye-1.bin is the seeing half of Marqo-FashionSigLIP (https://huggingface.co/Marqo/marqo-fashionSigLIP) by Marqo,
+licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). It was changed for Platen: the half that reads was
+left out, and the weights were rounded and packed by training/shrink.py.

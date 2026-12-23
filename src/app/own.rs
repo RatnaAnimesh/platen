@@ -2,6 +2,7 @@
 
 use super::home::Length;
 use super::look::{self, Look, choose, small, solid, strong, word};
+use super::pattern::Start;
 use super::{App, Msg, View, home};
 use eframe::egui::{self, Align, Button, DragValue, FontId, Layout, RichText, TextEdit, Ui, vec2};
 use platen::own::{self, HEIGHTS, SIDES, STRETCHED, Side, Spot, Surface, Up};
@@ -11,7 +12,7 @@ use platen::study::Level;
 use std::path::PathBuf;
 
 /// Working a product out again takes a moment, so a number only counts once you let go of it.
-fn measure(ui: &mut Ui, look: &Look, name: &str, unit: Length, cm: f32, (least, most): (f32, f32)) -> Option<f32> {
+pub fn measure(ui: &mut Ui, look: &Look, name: &str, unit: Length, cm: f32, (least, most): (f32, f32)) -> Option<f32> {
     let id = ui.scope_id().with(name);
     let mut v = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(cm / unit.per);
     let r = ui
@@ -32,7 +33,7 @@ fn measure(ui: &mut Ui, look: &Look, name: &str, unit: Length, cm: f32, (least, 
 }
 
 /// Text that counts once you are done typing it.
-fn naming(ui: &mut Ui, label: &str, now: &str, width: f32) -> Option<String> {
+pub fn naming(ui: &mut Ui, label: &str, now: &str, width: f32) -> Option<String> {
     let id = ui.scope_id().with(label);
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| now.into());
     let r = ui.add(TextEdit::singleline(&mut text).char_limit(60).desired_width(width).margin(vec2(8.0, 6.0)));
@@ -71,6 +72,16 @@ impl App {
         });
     }
 
+    fn pick_pattern(&self) {
+        let (post, spot) = (self.post.clone(), self.spot());
+        std::thread::spawn(move || {
+            let d = rfd::FileDialog::new().set_title("Choose a pattern").add_filter("Pattern", &["dxf"]);
+            if let Some(path) = d.pick_file() {
+                post.send(Msg::Picked { paths: vec![path], spot });
+            }
+        });
+    }
+
     /// Make a product of a 3D model. Shading it takes a few seconds.
     pub fn bring(&mut self, path: PathBuf, project: PathBuf) {
         if sculta::readable(&path) {
@@ -91,8 +102,9 @@ impl App {
                 let art = &self.art;
                 let seen =
                     |f: &str| art.get(f).and_then(|s| s.art.as_ref()).map_or([0.0, 0.0, 1.0, 1.0], |a| a.study.visible);
+                let sewn = own.design.is_some();
                 self.project.add(Item::own(own), seen);
-                self.enter_setup();
+                if sewn { self.open_pattern() } else { self.enter_setup() }
             }
             Ok(_) => {} // the person has moved on to another project
         }
@@ -234,9 +246,38 @@ impl App {
         if std::mem::take(&mut self.recipes.reopen) {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
         }
-        super::bars::panel(&r, egui::RectAlign::RIGHT_START, 270.0, |ui| {
+        super::bars::panel(&r, egui::RectAlign::RIGHT_START, 290.0, |ui| {
             let look = self.look.on_tag();
-            ui.label(RichText::new("Add your own product").font(strong(16.0)));
+            ui.label(RichText::new("Sew a garment").font(strong(16.0)));
+            ui.label("Start from a pattern and change anything: every piece, seam, cloth and size.");
+            let mut start = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.spacing_mut().button_padding.x = 8.0;
+                for name in platen::sew::blocks::ALL {
+                    if ui.add(Button::new(RichText::new(*name).size(14.0))).clicked() {
+                        start = Some(Start::Block(name));
+                    }
+                }
+                if ui.add(Button::new(RichText::new("Empty table").size(14.0))).clicked() {
+                    start = Some(Start::Blank);
+                }
+            });
+            if ui.button("Open a pattern file…").clicked() {
+                self.pick_pattern();
+                ui.close();
+            }
+            ui.label(small(
+                &look,
+                "A DXF (AAMA or ASTM), which pattern programs can save. You can also drop it on the window.",
+            ));
+            if let Some(start) = start {
+                self.tailor(start);
+                ui.close();
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.label(RichText::new("Or add a solid product").font(strong(16.0)));
             ui.label("A bottle, a phone case, a box: anything solid, from a 3D model of it.");
             if solid(ui, &look, "Choose a 3D model…").clicked() {
                 self.pick_model();

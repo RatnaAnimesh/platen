@@ -259,6 +259,16 @@ fn stitches(d: f32, along: f32, first: f32, gap: f32, vis: f32) -> vec2f {
     return vec2f(line * dash, smoothstep(0.16, 0.02, near)) * vis;
 }
 
+// A number as a colour. Light to dark as well, so that it reads without telling the hues apart.
+fn heat(v: f32) -> vec3f {
+    let at = clamp(v, 0.0, 1.0) * 4.0;
+    var stops = array<vec3f, 5>(
+        vec3f(0.80, 0.85, 0.86), vec3f(0.42, 0.72, 0.62), vec3f(0.91, 0.62, 0.10), vec3f(0.80, 0.17, 0.04), vec3f(0.24, 0.01, 0.05)
+    );
+    let i = min(u32(at), 3u);
+    return mix(stops[i], stops[i + 1u], at - f32(i));
+}
+
 @fragment
 fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     // Cloth ends where its piece does. The surface of a solid goes on, so it is trimmed to a label.
@@ -294,6 +304,7 @@ fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4
         ao *= 1.0 - 0.38 * seam;
         if !front { albedo *= 0.94; }
     }
+    if piece.stitch == 5u { albedo = heat(s.edge.x); }
     if off && g.fold.x > 0.0 { discard; }
     if m == 6u {
         let grain = smooth_noise(vec2f(s.uv.x * 0.5, s.uv.y * 9.0)) * 0.6 + smooth_noise(vec2f(s.uv.x * 1.5, s.uv.y * 30.0)) * 0.4;

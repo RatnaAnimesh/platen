@@ -1,16 +1,22 @@
 //! A project is a folder: `project.json` beside an `art` folder, and a `products` folder when it has
 //! products of its own. Everything else is derived.
 
+use crate::order::Order;
 use crate::own::{self, Own};
 use crate::prep::{Edges, Prep};
 use crate::products::{self, Area, Method, Product, Swatch};
 use crate::render::{Camera, Decal, Scene};
 use crate::seams::{self, Piece};
+use crate::sew::design::Design;
 use crate::study::Study;
+use crate::words::Words;
 use glam::{Vec2, vec2};
+use image::RgbaImage;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const FILE: &str = "project.json";
 const VERSION: u32 = 2;
@@ -46,6 +52,9 @@ pub struct Layer {
     pub aspect: f32,
     #[serde(default)]
     pub angle: f32,
+    /// Seen in a mirror.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
     pub method: Method,
     #[serde(default)]
     pub hidden: bool,
@@ -65,6 +74,9 @@ pub struct Item {
     #[serde(default)]
     pub large: bool,
     pub layers: Vec<Layer>,
+    /// How many are to be made.
+    #[serde(default, skip_serializing_if = "Order::is_empty")]
+    pub order: Order,
     /// A product added to this project. `product` is then the file its solid is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<Own>,
@@ -77,6 +89,9 @@ pub struct Project {
     pub items: Vec<Item>,
     pub current: usize,
     pub backdrop: [u8; 3],
+    /// Artwork that is words, by its file. The file has them as outlines, so nobody else needs the font.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub words: BTreeMap<String, Words>,
 }
 
 /// Art that ships inside the app, for the first project.
@@ -92,6 +107,7 @@ impl Item {
             color,
             large: false,
             layers: vec![],
+            order: Order::default(),
             own: None,
         }
     }
@@ -121,6 +137,23 @@ impl Item {
             self.product = p.id.into();
             self.alter(|o| o.reshape(new));
         }
+    }
+
+    /// Change the pattern of a garment of one's own. The product follows once [`Self::alter`] is called.
+    pub fn redesign(&mut self, change: impl FnOnce(&mut Design)) {
+        if let Some(d) = self.own.as_mut().and_then(|o| o.design.as_mut()) {
+            change(Arc::make_mut(d));
+        }
+    }
+
+    /// The garment has been sewn again. Whether that is still the one wanted.
+    pub fn sewn(&mut self, id: &str, new: &Own) -> bool {
+        let fits = self.own.as_mut().is_some_and(|o| o.take_mesh(new));
+        if fits {
+            self.product = id.into();
+            self.alter(|_| ());
+        }
+        fits
     }
 
     /// Make a product of one's own larger or smaller, with everything on it.
@@ -166,7 +199,7 @@ impl Item {
     /// What the ink lands on: the product's colour, except where only its frame is coloured.
     pub fn ground(&self, dye: &Dye) -> [u8; 3] {
         let p = self.product();
-        if p.dyed.is_empty() { dye.rgb } else { p.fixed }
+        p.tint(p.areas[0].panel).unwrap_or(dye.rgb)
     }
 
     pub fn scale(&self) -> Vec2 {
@@ -250,6 +283,7 @@ impl Item {
             width,
             aspect,
             angle: 0.0,
+            flip: false,
             method: product.methods[0],
             hidden: false,
             prep: Prep::default(),
@@ -308,9 +342,23 @@ impl Layer {
         self.width * self.aspect
     }
 
+    /// Show it in a mirror, with what is drawn staying where it is.
+    pub fn mirror(&mut self, v: [f32; 4]) {
+        let before = self.inner(v);
+        self.flip = !self.flip;
+        let after = self.inner(v);
+        (self.x, self.y) = (self.x + before.x - after.x, self.y + before.y - after.y);
+    }
+
+    /// The file's picture the way round it is printed.
+    pub fn facing(&self, img: RgbaImage) -> RgbaImage {
+        if self.flip { image::imageops::flip_horizontal(&img) } else { img }
+    }
+
     /// Centre of the drawn part, relative to the centre of the file, y down.
     fn inner(&self, v: [f32; 4]) -> Vec2 {
-        let off = vec2((v[0] + v[2]) / 2.0 - 0.5, (v[1] + v[3]) / 2.0 - 0.5) * vec2(self.width, self.height());
+        let side = if self.flip { -self.width } else { self.width };
+        let off = vec2((v[0] + v[2]) / 2.0 - 0.5, (v[1] + v[3]) / 2.0 - 0.5) * vec2(side, self.height());
         Vec2::from_angle(self.angle.to_radians()).rotate(off)
     }
 
@@ -361,7 +409,14 @@ impl Project {
             method: Method::Dtf,
             ..item.place(SAMPLE.0, 1400.0 / 1200.0, [0.13, 0.08, 0.87, 0.93], area)
         });
-        Self { version: VERSION, name: "High Tide".into(), items: vec![item], current: 0, backdrop: [0xC3, 0xD1, 0xD2] }
+        Self {
+            version: VERSION,
+            name: "High Tide".into(),
+            items: vec![item],
+            current: 0,
+            backdrop: [0xC3, 0xD1, 0xD2],
+            words: BTreeMap::new(),
+        }
     }
 
     pub fn blank(name: &str) -> Self {
@@ -375,6 +430,24 @@ impl Project {
 
     pub fn item_mut(&mut self) -> &mut Item {
         &mut self.items[self.current]
+    }
+
+    /// Change what some words say or how they look. Wherever they are printed, the letters stay as large as they were
+    /// and the first line where it was, unless they would no longer fit.
+    pub fn reword(&mut self, file: &str, new: Words) {
+        let old = self.words.insert(file.into(), new.clone());
+        let (Some(a), Some(b)) = (old.and_then(|o| o.set()), new.set()) else { return };
+        for item in &mut self.items {
+            let (product, large) = (item.product(), item.large);
+            for l in item.layers.iter_mut().filter(|l| l.file == file) {
+                let room = product.area(&l.area).map_or(WIDEST, |a| a.size(large).x);
+                let most = if l.width > room { WIDEST } else { room };
+                let before = l.height();
+                (l.width, l.aspect) = ((l.width * b.width / a.width).min(most), b.height / b.width);
+                let down = Vec2::from_angle(l.angle.to_radians()).rotate(vec2(0.0, (l.height() - before) / 2.0));
+                (l.x, l.y) = (l.x + down.x, l.y + down.y);
+            }
+        }
     }
 
     /// Switch product, carrying the main artwork over the first time a product is opened.
@@ -496,10 +569,12 @@ impl History {
     /// Looking at another product, size or colour is not a change to the work.
     fn same_work(a: &Project, b: &Project) -> bool {
         let same = |a: &Item, b: &Item| {
-            (&a.product, &a.own, &a.lineup, a.large, &a.layers) == (&b.product, &b.own, &b.lineup, b.large, &b.layers)
+            (&a.product, &a.own, &a.lineup, a.large, &a.layers, &a.order)
+                == (&b.product, &b.own, &b.lineup, b.large, &b.layers, &b.order)
         };
         a.name == b.name
             && a.backdrop == b.backdrop
+            && a.words == b.words
             && a.items.len() == b.items.len()
             && a.items.iter().zip(&b.items).all(|(a, b)| same(a, b))
     }
@@ -516,6 +591,11 @@ impl History {
                 self.past.remove(0);
             }
         }
+    }
+
+    /// What follows from the last change by itself belongs to it, and is no step of its own.
+    pub fn amend(&mut self, now: &Project) {
+        self.last = now.clone();
     }
 
     pub fn can(&self) -> (bool, bool) {
@@ -594,6 +674,7 @@ pub fn scene(item: &Item, camera: Camera, look: impl Fn(&Layer) -> Option<u64>) 
         guides: None,
         cut: None,
         window: crate::render::FULL,
+        live: None,
     }
 }
 

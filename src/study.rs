@@ -1,5 +1,6 @@
 //! Looking at artwork once, closely, so that every question about printing it is then instant.
 
+use crate::cutout;
 use crate::own::STRETCHED;
 use crate::prep::{Edges, Histogram, distance_to};
 use crate::products::{INCH, Method, Product};
@@ -17,6 +18,8 @@ pub struct Study {
     pub visible: [f32; 4],
     pub histogram: Histogram,
     pub inks_needed: usize,
+    /// The colour of a plain background that would print as a box.
+    pub plain: Option<[u8; 3]>,
     /// Fonts the file asks for that this computer lacks.
     pub missing_fonts: Vec<String>,
     /// Share of the drawn area that is see-through, not counting smoothed outlines.
@@ -66,6 +69,7 @@ impl Study {
             height,
             vector,
             missing_fonts: vec![],
+            plain: if vector { None } else { cutout::ground(img) },
             visible,
             inks_needed: histogram.inks_needed(8),
             histogram,
@@ -174,6 +178,13 @@ fn percent(v: f32) -> String {
     if v < 0.01 { "under 1%".into() } else { format!("{:.0}%", v * 100.0) }
 }
 
+/// How well a layer can be told from the cloth, from 0 to 1. An all-over print brings its own ground, which is often the
+/// colour of the cloth: there it is enough that a twentieth shows, as much as a drawing in line.
+pub fn shows(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> f32 {
+    let share = study.histogram.shows_on(item.ground(dye));
+    if item.all_over(layer) { (share * 7.0).min(1.0) } else { share }
+}
+
 /// Everything worth saying about printing one layer, worst first.
 pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Finding> {
     let product: &Product = item.product();
@@ -243,10 +254,9 @@ pub fn check(study: &Study, layer: &Layer, item: &Item, dye: &Dye) -> Vec<Findin
     }
 
     if product.is_cloth() {
-        let shows = study.histogram.shows_on(item.ground(dye));
-        let lost = 1.0 - shows;
+        let lost = 1.0 - study.histogram.shows_on(item.ground(dye));
         let on = &dye.name;
-        if shows < 0.35 {
+        if shows(study, layer, item, dye) < 0.35 {
             say(
                 Level::Stop,
                 format!("Hard to see on {on}"),

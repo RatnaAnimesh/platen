@@ -28,8 +28,49 @@ fn handles(p: &egui::Painter, frame: &[Pos2]) {
     }
 }
 
+/// Pictures side by side, as large as there is room for, with a caption under each.
+pub struct Rack {
+    n: usize,
+    across: usize,
+    down: usize,
+    /// How large each picture is.
+    pub side: f32,
+    cell: egui::Vec2,
+    start: Pos2,
+}
+
+impl Rack {
+    pub fn new(room: Rect, n: usize) -> Self {
+        const CAPTION: f32 = 42.0;
+        let room = room.expand2(vec2(10.0, 18.0));
+        // As many across as makes the tiles largest.
+        let tile = |across: usize| {
+            let down = n.div_ceil(across);
+            (room.width() / across as f32).min(room.height() / down as f32 - CAPTION)
+        };
+        let across = (1..=n).max_by(|a, b| tile(*a).total_cmp(&tile(*b))).unwrap_or(1);
+        let side = tile(across).clamp(40.0, 460.0);
+        let down = n.div_ceil(across);
+        let cell = vec2((room.width() / across as f32).min(side * 1.15), side + CAPTION);
+        Self { n, across, down, side, cell, start: room.center() - cell * vec2(across as f32, down as f32) / 2.0 }
+    }
+
+    fn rect(&self, i: usize) -> Rect {
+        let (row, column) = (i / self.across, i % self.across);
+        // The last row sits in the middle.
+        let short = if row == self.down - 1 { (self.down * self.across - self.n) as f32 / 2.0 } else { 0.0 };
+        Rect::from_min_size(self.start + self.cell * vec2(column as f32 + short, row as f32), self.cell)
+    }
+
+    pub fn press(&self, ui: &Ui, i: usize, name: &str) -> Response {
+        let r = ui.interact(self.rect(i), ui.scope_id().with(("tile", i)), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, name));
+        r.on_hover_cursor(CursorIcon::PointingHand)
+    }
+}
+
 /// Where a point of the screen falls in the picture, 0..1.
-fn within(full: Rect, p: Pos2) -> Vec2 {
+pub fn within(full: Rect, p: Pos2) -> Vec2 {
     let q = (p - full.min) / full.size();
     Vec2::new(q.x, q.y)
 }
@@ -42,7 +83,12 @@ impl App {
         self.moving(ui);
         match self.view {
             View::Colours | View::Sizes => self.grid(ui, full, room),
-            View::Worn | View::Flat => {
+            View::Designer if self.shelf.open => {
+                ui.painter().rect_filled(full, 0.0, self.look.paper);
+                self.album(ui, room);
+            }
+            View::Designer => self.sketches(ui, full, room),
+            _ => {
                 let window = {
                     let (a, b) = (within(full, room.min), within(full, room.max));
                     [a.x, a.y, b.x, b.y]
@@ -85,6 +131,10 @@ impl App {
                 if let Some(frame) = frame {
                     handles(&ui.painter().with_clip_rect(full), &frame);
                 }
+                if self.rough() {
+                    let (at, font) = (pos2(room.center().x, room.min.y + 6.0), FontId::proportional(14.0));
+                    ui.painter().text(at, Align2::CENTER_TOP, "Sewing it finely…", font, self.look.soft);
+                }
                 if dropping {
                     let text = format!("Drop to print on the {}", self.area().name.to_lowercase());
                     ui.painter().text(
@@ -101,7 +151,7 @@ impl App {
     }
 
     /// Ease the turntable, and unfold or fold the garment.
-    fn moving(&mut self, ui: &Ui) {
+    pub fn moving(&mut self, ui: &Ui) {
         let dt = ui.input(|i| i.stable_dt).min(0.05);
         if let Some(g) = self.goal {
             let k = 1.0 - (-dt * 11.0).exp();
@@ -194,15 +244,7 @@ impl App {
                 _ => CursorIcon::Grab,
             };
             ui.ctx().set_cursor_icon(icon);
-            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let k = pinch * (scroll * 0.0035).exp();
-            if k != 1.0 {
-                self.goal = None;
-                self.camera.zoom = (self.camera.zoom * k).clamp(0.5, 14.0);
-                if self.camera.zoom <= 1.0 {
-                    self.camera.pan *= 0.8;
-                }
-            }
+            self.zoom(ui);
         }
 
         if r.drag_started()
@@ -263,7 +305,20 @@ impl App {
         }
     }
 
-    fn dragging(&mut self, ui: &Ui, full: Rect, r: &Response, s: &Scene, p: Pos2) {
+    /// Closer or farther, by the wheel or with two fingers.
+    pub fn zoom(&mut self, ui: &Ui) {
+        let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        let k = pinch * (scroll * 0.0035).exp();
+        if k != 1.0 {
+            self.goal = None;
+            self.camera.zoom = (self.camera.zoom * k).clamp(0.5, 14.0);
+            if self.camera.zoom <= 1.0 {
+                self.camera.pan *= 0.8;
+            }
+        }
+    }
+
+    pub fn dragging(&mut self, ui: &Ui, full: Rect, r: &Response, s: &Scene, p: Pos2) {
         let d = r.drag_delta();
         let free = ui.input(|i| i.modifiers.alt);
         let selected = self.selected;
@@ -337,10 +392,15 @@ impl App {
         if files.is_empty() {
             return;
         }
+        let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
+        // The Designer has nowhere to put a picture, but can learn from it.
+        if self.view == View::Designer {
+            return self.show_pictures(paths);
+        }
         let mut spot = self.spot();
         // Where it lands says where it goes, when the system tells us where that was.
         let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| room.contains(*p));
-        if let (View::Worn | View::Flat, Some(p)) = (self.view, at)
+        if let (false, Some(p)) = (matches!(self.view, View::Colours | View::Sizes), at)
             && let Some(s) = self.stage.as_ref().and_then(|s| s.drawn.as_ref())
             && let Some(h) = self.hit(full, s, p)
             && let Some(a) = self.product().areas.iter().find(|a| a.panel == h.panel && a.inside == h.inside)
@@ -352,7 +412,6 @@ impl App {
                 spot.at = Some(Vec2::new(h.at.x - top.x, top.y - h.at.y));
             }
         }
-        let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
         self.post.send(Msg::Picked { paths, spot });
     }
 
@@ -390,43 +449,43 @@ impl App {
         s.id
     }
 
-    fn paint(&mut self, ui: &Ui, full: Rect, scene: Scene) {
+    pub fn paint(&mut self, ui: &Ui, full: Rect, scene: Scene) {
         let ppp = ui.ctx().pixels_per_point();
         let px = |v: f32| (v * ppp).round().max(1.0) as u32;
         let id = self.refresh(usize::MAX, px(full.width()), px(full.height()), scene);
         ui.painter().image(id, full, FULL_UV, Color32::WHITE);
     }
 
+    /// A picture in the rack, and what it is.
+    pub fn tile(&mut self, ui: &Ui, rack: &Rack, i: usize, r: &Response, scene: Scene, name: (&str, FontId)) -> Pos2 {
+        // The tiles of another view would only sit in memory.
+        for t in self.tiles.drain(rack.n.min(self.tiles.len())..) {
+            self.gpu.renderer.write().free_texture(&t.id);
+        }
+        let (rect, side) = (rack.rect(i), rack.side);
+        let px = (side * ui.ctx().pixels_per_point()).round() as u32;
+        let id = self.refresh(i, px, px, scene);
+        let picture = Rect::from_center_size(pos2(rect.center().x, rect.min.y + side / 2.0), vec2(side, side));
+        let picture = picture.expand(if r.hovered() || r.has_focus() { side * 0.02 } else { 0.0 });
+        ui.painter().image(id, picture, FULL_UV, Color32::WHITE);
+        let mid = pos2(rect.center().x, rect.min.y + side + 2.0);
+        ui.painter().text(mid, Align2::CENTER_TOP, name.0, name.1, self.look.ink);
+        mid + vec2(0.0, 18.0)
+    }
+
     /// Every colour it is sold in, or every size, side by side.
     fn grid(&mut self, ui: &mut Ui, full: Rect, room: Rect) {
         let look = self.look;
         ui.painter().rect_filled(full, 0.0, look.paper);
-        let room = room.expand2(vec2(10.0, 18.0));
         let item = self.item().clone();
         let product = item.product();
         let sizes = self.view == View::Sizes;
         let n = if sizes { product.sizes.len() } else { item.lineup.len() };
-        const CAPTION: f32 = 42.0;
-        // As many across as makes the tiles largest.
-        let tile = |across: usize| {
-            let down = n.div_ceil(across);
-            (room.width() / across as f32).min(room.height() / down as f32 - CAPTION)
-        };
-        let across = (1..=n).max_by(|a, b| tile(*a).total_cmp(&tile(*b))).unwrap_or(1);
-        let side = tile(across).clamp(40.0, 460.0);
-        let down = n.div_ceil(across);
-        let cell = vec2((room.width() / across as f32).min(side * 1.15), side + CAPTION);
-        let start = room.center() - cell * vec2(across as f32, down as f32) / 2.0;
+        let rack = Rack::new(room, n);
         let a = self.area();
         let camera = self.goal.unwrap_or(Camera { pan: Vec2::ZERO, zoom: 1.0, ..self.camera });
         let camera =
             Camera { yaw: if self.drag == Drag::None && self.goal.is_none() { a.yaw } else { camera.yaw }, ..camera };
-        // The tiles of the other view would only sit in memory.
-        for t in self.tiles.drain(n.min(self.tiles.len())..) {
-            self.gpu.renderer.write().free_texture(&t.id);
-        }
-        let ppp = ui.ctx().pixels_per_point();
-        let px = (side * ppp).round() as u32;
         let far = |size: &str| {
             let i = Item { size: size.into(), ..item.clone() };
             Renderer::distance(&platen::project::scene(&i, camera, |_| None), 1.0)
@@ -441,30 +500,13 @@ impl App {
             // All sizes from the same distance, so that bigger looks bigger.
             let zoom = if sizes { far(&one.size) / furthest } else { 1.0 };
             let scene = self.scene(&one, &dye, Camera { zoom: zoom * 1.13, ..camera });
-            let id = self.refresh(i, px, px, scene);
-            // The last row sits in the middle.
-            let short = if i / across == down - 1 { (down * across - n) as f32 * cell.x / 2.0 } else { 0.0 };
-            let at = start + vec2((i % across) as f32 * cell.x + short, (i / across) as f32 * cell.y);
-            let rect = Rect::from_min_size(at, cell);
-            let r = ui
-                .interact(rect, ui.scope_id().with(("tile", i)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
             let name = if sizes { one.size.clone() } else { dye.name.clone() };
-            r.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &name));
-            let picture = Rect::from_center_size(pos2(rect.center().x, rect.min.y + side / 2.0), vec2(side, side));
-            let picture = picture.expand(if r.hovered() || r.has_focus() { side * 0.02 } else { 0.0 });
-            ui.painter().image(id, picture, FULL_UV, Color32::WHITE);
-            let (note, tone) = if sizes { (self.size_note(&one, i), look.soft) } else { self.colour_note(&one, &dye) };
-            let mid = pos2(rect.center().x, rect.min.y + side + 2.0);
             let on = if sizes { one.size == item.size } else { dye == item.color };
-            ui.painter().text(
-                mid,
-                Align2::CENTER_TOP,
-                &name,
-                if on { strong(15.0) } else { FontId::proportional(15.0) },
-                look.ink,
-            );
-            ui.painter().text(mid + vec2(0.0, 18.0), Align2::CENTER_TOP, note, FontId::proportional(13.0), tone);
+            let r = rack.press(ui, i, &name);
+            let font = if on { strong(15.0) } else { FontId::proportional(15.0) };
+            let under = self.tile(ui, &rack, i, &r, scene, (&name, font));
+            let (note, tone) = if sizes { (self.size_note(&one, i), look.soft) } else { self.colour_note(&one, &dye) };
+            ui.painter().text(under, Align2::CENTER_TOP, note, FontId::proportional(13.0), tone);
             if r.clicked() {
                 let current = self.project.item_mut();
                 (current.size, current.color) = (one.size, dye);
@@ -472,7 +514,7 @@ impl App {
             }
         }
         if n < 2 && !sizes {
-            let at = pos2(room.center().x, room.max.y - 4.0);
+            let at = pos2(room.center().x, room.max.y + 14.0);
             ui.painter().text(
                 at,
                 Align2::CENTER_BOTTOM,
@@ -498,9 +540,9 @@ impl App {
             .layers
             .iter()
             .filter(|l| !l.hidden)
-            .filter_map(|l| self.known(&l.file))
-            .filter(|a| !a.study.histogram.bins.is_empty())
-            .map(|a| a.study.histogram.shows_on(item.ground(dye)))
+            .filter_map(|l| Some((l, self.known(&l.file)?)))
+            .filter(|(_, a)| !a.study.histogram.bins.is_empty())
+            .map(|(l, a)| platen::study::shows(&a.study, l, item, dye))
             .fold(f32::MAX, f32::min);
         match worst {
             f32::MAX => (String::new(), self.look.soft),

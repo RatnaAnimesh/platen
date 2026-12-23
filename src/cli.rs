@@ -16,9 +16,10 @@ Platen: design merch, see it on real cloth, send it to print.
 
   platen [PROJECT]                         open the app
   platen check PROJECT                     list print problems; exits 1 if any would ruin a print
-  platen export PROJECT [--out DIR]        mockups, print files, films and spec sheet
-       [--mockups] [--prints] [--films] [--spec]   only these
-       [--size PX] [--clear]               mockup size, and a transparent background
+  platen export PROJECT [--out DIR]        mockups, print files, films, spec sheet, patterns,
+                                           and a page and a moving picture of each product turning round
+       [--mockups] [--prints] [--films] [--spec] [--spin] [--patterns]   only these
+       [--size PX] [--tall 1.25] [--clear] mockup width, height for that width, and a transparent background
   platen mockup ART --out FILE.png         one picture of artwork on a product
        [--product ID] [--color NAME|#RRGGBB] [--area NAME] [--all-over] [--size PX] [--clear]
   platen psd MOCKUP.psd ART --out FILE.png [--layer NAME]
@@ -136,16 +137,28 @@ fn check(args: &[String]) -> Result<i32, String> {
 }
 
 fn export(args: &[String]) -> Result<i32, String> {
-    let a = Args::parse(args, &["out", "size"], &["mockups", "prints", "films", "spec", "clear"])?;
+    let a = Args::parse(
+        args,
+        &["out", "size", "tall"],
+        &["mockups", "prints", "films", "spec", "spin", "patterns", "clear"],
+    )?;
     let dir = project_dir(a.take(0, "PROJECT")?);
     let project = Project::load(&dir)?;
-    let all = !["mockups", "prints", "films", "spec"].iter().any(|f| a.has(f));
+    let all = !["mockups", "prints", "films", "spec", "spin", "patterns"].iter().any(|f| a.has(f));
     let want = Want {
         mockups: all || a.has("mockups"),
         prints: all || a.has("prints"),
         films: all || a.has("films"),
         spec: all || a.has("spec"),
+        spin: all || a.has("spin"),
+        patterns: all || a.has("patterns"),
         size: a.size(2000)?,
+        tall: match a.value("tall") {
+            None => 1.0,
+            Some(t) => {
+                t.parse().ok().filter(|t| (0.5..=2.0).contains(t)).ok_or("--tall takes a number from 0.5 to 2")?
+            }
+        },
         clear: a.has("clear"),
     };
     let out = a.value("out").map_or_else(|| dir.join("Exports"), PathBuf::from);

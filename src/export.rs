@@ -1,33 +1,58 @@
 //! Everything that leaves Platen: mockups, print files, films and the spec sheet.
 
 use crate::art;
+use crate::dxf;
+use crate::mesh::Panel;
+use crate::model;
+use crate::order;
+use crate::paper;
 use crate::pdf::{Page, Pdf};
 use crate::prep;
 use crate::print::{self, hex};
 use crate::products::{Area, INCH, Method, Product};
 use crate::project::{Dye, Item, Layer, Project, scene};
 use crate::render::{Camera, Renderer, Scene};
+use crate::sew::body::Form;
+use crate::sew::live;
 use crate::shelf::{Art, Shelf, id};
+use crate::spin;
 use glam::vec2;
 use image::{RgbImage, RgbaImage};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Want {
     pub mockups: bool,
     pub prints: bool,
     pub films: bool,
     pub spec: bool,
+    /// Every product to turn round, for people without Platen.
+    pub spin: bool,
+    /// What it takes to cut and sew the garments that have a pattern.
+    pub patterns: bool,
     /// Pixels a side for mockups.
     pub size: u32,
+    /// How tall mockups are for their width: 1 is square, 1.25 suits a post and 16/9 a phone.
+    pub tall: f32,
     /// Mockups on transparency instead of the backdrop.
     pub clear: bool,
 }
 
 impl Default for Want {
     fn default() -> Self {
-        Self { mockups: true, prints: true, films: true, spec: true, size: 2000, clear: false }
+        Self {
+            mockups: true,
+            prints: true,
+            films: true,
+            spec: true,
+            spin: true,
+            patterns: true,
+            size: 2000,
+            tall: 1.0,
+            clear: false,
+        }
     }
 }
 
@@ -63,7 +88,7 @@ pub fn sticker_cut(item: &Item, art: impl Fn(&Layer) -> Option<std::sync::Arc<Ar
         let w = ((l.width * PX).round() as u32).clamp(1, 4096);
         let img = art::resize(&known.image, w, ((w as f32 * l.aspect).round() as u32).clamp(1, 4096));
         let moved = Layer { y: l.y + SIDE / 2.0 - area.top.y, ..l.clone() };
-        print::over(&mut sheet, &print::stamp(&img, &moved, (1024, 1024), PX));
+        print::over(&mut sheet, &print::stamp(&l.facing(img), &moved, (1024, 1024), PX));
     }
     prep::die_cut(&sheet, 0.25 * PX)
 }
@@ -95,13 +120,17 @@ pub fn run(
     step: &mut dyn FnMut(f32, &str) -> bool,
 ) -> Result<Vec<PathBuf>, String> {
     let items: Vec<&Item> = project.items.iter().filter(|i| i.layers.iter().any(|l| !l.hidden)).collect();
-    if items.is_empty() {
+    let cut = |i: &&Item| want.patterns && i.own.as_ref().is_some_and(|o| o.design.is_some());
+    let sewn: Vec<&Item> = project.items.iter().filter(cut).collect();
+    if items.is_empty() && sewn.is_empty() {
         return Err("There is no artwork to export yet".into());
     }
-    let mut total = usize::from(want.spec);
+    let sheet = want.spec && !items.is_empty();
+    let mut total = usize::from(sheet) + sewn.len();
     for i in &items {
         let areas = i.product().areas.iter().filter(|a| print::layers(i, a).next().is_some()).count();
         total += i.lineup.len() * shots(i).len() * usize::from(want.mockups);
+        total += (i.lineup.len() + 1) * usize::from(want.spin);
         total += areas * (usize::from(want.prints) + usize::from(want.films));
         total += i.lineup.len() * usize::from(want.prints && print::all_over(i).next().is_some());
     }
@@ -133,7 +162,7 @@ pub fn run(
                     let mut s = dressed(r, shelf, item, dye, camera)?;
                     s.backdrop = (!want.clear).then_some(project.backdrop);
                     let path = dir.join(file_name(&title, "png"));
-                    drawn.push((path.clone(), r.image(&s, want.size, want.size)?));
+                    drawn.push((path.clone(), r.image(&s, want.size, (want.size as f32 * want.tall).round() as u32)?));
                     files.push(path);
                     if drawn.len() >= 8 {
                         write(&mut drawn)?;
@@ -148,6 +177,25 @@ pub fn run(
             files.push(path);
         }
         write(&mut drawn)?;
+        if want.spin {
+            let mut colours = vec![];
+            for dye in &item.lineup {
+                tick(&format!("{} in {}, all the way round", product.name, dye.name))?;
+                r.keep_art(|_| false);
+                colours.push((dye, spin::round(r, shelf, item, dye, project.backdrop)?));
+            }
+            tick(&format!("{} to turn round", product.name))?;
+            let dir = folder("To share")?;
+            let what = product.name.to_lowercase();
+            let said = project.name.to_lowercase().contains(&what);
+            let title = if said { project.name.clone() } else { format!("{}, {what}", project.name) };
+            let page = spin::page(&title, project.backdrop, &colours);
+            files.push(write_file(&dir.join(file_name(product.name, "html")), page.into_bytes())?);
+            let shown = colours.iter().find(|c| *c.0 == item.color).or(colours.first());
+            if let Some((_, shots)) = shown {
+                files.push(write_file(&dir.join(file_name(product.name, "gif")), spin::moving(shots)?)?);
+            }
+        }
         if want.prints && print::all_over(item).next().is_some() {
             let dir = folder("Print files")?;
             let title = format!("{} {}", product.name, item.size);
@@ -200,7 +248,11 @@ pub fn run(
             }
         }
     }
-    if want.spec {
+    for item in sewn {
+        tick(&format!("{} pattern", item.product().name))?;
+        files.extend(pattern(item, &out.join("Patterns"))?);
+    }
+    if sheet {
         tick("Spec sheet")?;
         std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
         let path = out.join("Spec sheet.pdf");
@@ -238,6 +290,52 @@ pub fn file_name(title: &str, ext: &str) -> String {
         title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
     format!("{}.{ext}", safe.trim_matches([' ', '.']))
 }
+
+/// The pattern of a garment of one's own: for a cutting machine, for a printer at home, laid out on cloth, and in 3D.
+pub fn pattern(item: &Item, out: &Path) -> Result<Vec<PathBuf>, String> {
+    let design = item.own.as_ref().and_then(|o| o.design.as_ref()).ok_or("This product has no pattern")?;
+    let (product, size) = (item.product(), item.product().size_index(&item.size));
+    let sizes: Vec<usize> = (0..design.sizes.len()).collect();
+    let (name, of) = (product.name, &design.sizes[size.min(sizes.len() - 1)]);
+    let (mesh, tint) = (product.mesh(), |p: &Panel| product.tint(p.name).unwrap_or(item.color.rgb));
+    let (obj, mtl) = model::obj(&mesh, tint, &file_name(name, "mtl"));
+    let mut files = vec![
+        (name.to_string(), "dxf", dxf::write(design, &sizes, name).into_bytes()),
+        (format!("{name} to print at home in {of}"), "pdf", paper::sheets(design, size, name)),
+        (name.to_string(), "glb", model::glb(&mesh, tint, None)),
+        (name.to_string(), "usda", model::usd(&mesh, tint, name).into_bytes()),
+        (name.to_string(), "obj", obj.into_bytes()),
+        (name.to_string(), "mtl", mtl.into_bytes()),
+    ];
+    for cut in paper::lay(design, &[size], paper::BOLT) {
+        let stem = format!("{name} cut from {} in {of}", design.fabrics[cut.fabric].name);
+        files.push((stem, "svg", paper::svg(design, &cut).into_bytes()));
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
+    files.into_iter().map(|(stem, ext, data)| write_file(&out.join(file_name(&stem, ext)), data)).collect()
+}
+
+fn write_file(path: &Path, data: Vec<u8>) -> Result<PathBuf, String> {
+    std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path.into())
+}
+
+/// The garment on somebody who walks, as a .glb that goes round and round. It has to be sewn and worn for it first.
+pub fn walk(item: &Item, out: &Path) -> Result<PathBuf, String> {
+    let design = item.own.as_ref().and_then(|o| o.design.as_ref()).ok_or("This product has no pattern")?;
+    if design.body.form != Form::Person {
+        return Err("Nobody wears it, so it cannot walk".into());
+    }
+    let product = item.product();
+    let sized = Arc::new(design.sized(product.size_index(&item.size).min(design.sizes.len() - 1)));
+    let walk = live::walk(&sized, STRIDE.0, STRIDE.1)?;
+    let mesh = model::glb(&walk.mesh, |p| product.tint(p.name).unwrap_or(item.color.rgb), Some(&walk));
+    std::fs::create_dir_all(out).map_err(|e| format!("Could not create {}: {e}", out.display()))?;
+    write_file(&out.join(file_name(&format!("{} walking", product.name), "glb")), mesh)
+}
+
+/// How finely a walk is sewn, cm, and how many shapes one round of it takes.
+const STRIDE: (f32, usize) = (1.6, 24);
 
 fn cm(v: f32) -> String {
     format!("{v:.1}")
@@ -363,6 +461,9 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
             page.text(columns[2].0, mid, 9.0, false, INK, &format!("{} × {} cm", cm(size.x), cm(size.y)));
             page.text(columns[2].0, mid + 0.45, 8.0, false, GREY, &format!("{} × {} in", inch(size.x), inch(size.y)));
             page.text(columns[3].0, mid, 9.0, false, INK, &position(item, l, seen));
+            if l.flip {
+                page.text(columns[1].0, mid + 0.45, 8.0, false, GREY, "mirrored");
+            }
             if l.angle.abs() > 0.05 {
                 page.text(columns[3].0, mid + 0.45, 8.0, false, GREY, &format!("turned {:.1}°", l.angle));
             }
@@ -390,6 +491,36 @@ pub fn spec(project: &Project, shelf: &mut Shelf, r: &mut Renderer) -> Result<Ve
             page.line((L, y - 0.12), (R, y - 0.12), 0.3, RULE);
         }
         pdf.page(page);
+        if order::pieces(item) > 0 {
+            let mut page = Page::new(29.7, 21.0);
+            head(&mut page, ", how many");
+            let sizes = product.sizes;
+            // Sizes first, then the sum of each colour.
+            let at = |n: usize| 8.0 + n as f32 * (19.0 / (sizes.len() + 1) as f32).min(2.6);
+            let row = |p: &mut Page, y: f32, name: &str, bold: bool, cell: &dyn Fn(usize) -> String| {
+                p.text(L, y, 9.0, bold, INK, name);
+                (0..=sizes.len()).for_each(|n| p.text(at(n), y, 9.0, bold, INK, &cell(n)));
+                p.line((L, y + 0.2), (R, y + 0.2), 0.3, RULE);
+            };
+            row(&mut page, 3.8, "Garment colour", true, &|n| sizes.get(n).map_or("Total", |s| s.name).into());
+            let ordered = |d: &Dye, n: usize| match sizes.get(n) {
+                Some(s) => item.order.of(&d.name, s.name),
+                None => sizes.iter().map(|s| item.order.of(&d.name, s.name)).sum(),
+            };
+            let mut y = 4.5;
+            let wanted: Vec<&Dye> = item.lineup.iter().filter(|d| ordered(d, sizes.len()) > 0).collect();
+            for d in &wanted {
+                if y > 18.8 {
+                    pdf.page(std::mem::replace(&mut page, Page::new(29.7, 21.0)));
+                    head(&mut page, ", how many, continued");
+                    y = 3.8;
+                }
+                row(&mut page, y, &d.name, false, &|n| ordered(d, n).to_string());
+                y += 0.6;
+            }
+            row(&mut page, y + 0.1, "Total", true, &|n| wanted.iter().map(|d| ordered(d, n)).sum::<u32>().to_string());
+            pdf.page(page);
+        }
     }
     Ok(pdf.finish())
 }

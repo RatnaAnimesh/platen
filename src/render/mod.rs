@@ -2,6 +2,8 @@
 
 use crate::mesh::{Material, Mesh, Vertex};
 use crate::products::{Method, Product};
+use crate::sew::live::{Look, SKIN};
+use crate::sew::trim::owner;
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view::look_to_mat4};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec3, vec4};
@@ -113,12 +115,33 @@ pub struct Scene {
     /// The part of the picture to centre the product in: left, top, right, bottom, 0..1.
     /// The backdrop always fills the whole picture.
     pub window: [f32; 4],
+    /// A garment whose pattern is being changed, as it hangs now. It is shown instead of the product.
+    pub live: Option<Arc<Look>>,
 }
 
 impl Scene {
     /// Whether some of the artwork is printed over the whole garment rather than in a box.
     fn all_over(&self) -> bool {
         self.decals.iter().any(|d| d.method == Method::AllOver)
+    }
+
+    fn mesh(&self) -> Arc<Mesh> {
+        self.live.as_ref().map_or_else(|| self.product.mesh(), |l| l.mesh.clone())
+    }
+
+    /// The space the product takes up.
+    fn bounds(&self, mesh: &Mesh) -> (Vec3, Vec3) {
+        self.live.as_ref().map_or_else(|| mesh.bounds(), |l| l.frame)
+    }
+
+    /// What is being sewn is cut in the size it is shown in.
+    fn scale(&self) -> Vec2 {
+        if self.live.is_some() { Vec2::ONE } else { self.product.scale(self.size) }
+    }
+
+    /// The colour of a panel that does not come in the product's.
+    fn tint(&self, n: usize, panel: &str) -> Option<[u8; 3]> {
+        self.live.as_ref().map_or_else(|| self.product.tint(panel), |l| l.tints.get(n).copied().flatten())
     }
 }
 
@@ -143,6 +166,7 @@ impl PartialEq for Scene {
             && (self.size, self.color, self.heather, self.focus, self.backdrop, self.cut)
                 == (o.size, o.color, o.heather, o.focus, o.backdrop, o.cut)
             && (self.camera, self.unfold, self.window) == (o.camera, o.unfold, o.window)
+            && self.live.as_ref().map(Arc::as_ptr) == o.live.as_ref().map(Arc::as_ptr)
             && self.decals == o.decals
             && self.guides == o.guides
     }
@@ -476,12 +500,19 @@ impl Renderer {
         Canvas { width, height, texture, msaa, depth }
     }
 
-    fn load(&mut self, product: &'static Product) {
-        if self.models.get(product.id).is_some_and(|m| std::ptr::eq(m.product, product)) {
-            return;
+    /// Put what the scene shows on the graphics card, and say what it is called there.
+    fn load(&mut self, scene: &Scene) -> &'static str {
+        let product = scene.product;
+        let id = if scene.live.is_some() { "on the body" } else { product.id };
+        let same = |m: &Model| match &scene.live {
+            Some(l) => Arc::ptr_eq(&m.mesh, &l.mesh),
+            None => std::ptr::eq(m.product, product),
+        };
+        if self.models.get(id).is_some_and(same) {
+            return id;
         }
-        let mesh = product.mesh();
-        let (low, high) = mesh.bounds();
+        let mesh = scene.mesh();
+        let (low, high) = scene.bounds(&mesh);
         let buffer = |contents, usage| {
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
         };
@@ -493,12 +524,13 @@ impl Renderer {
             low,
             high,
         };
-        self.models.insert(product.id, model);
+        self.models.insert(id, model);
+        id
     }
 
     pub fn draw(&mut self, canvas: &Canvas, scene: &Scene) {
-        self.load(scene.product);
-        let model = &self.models[scene.product.id];
+        let id = self.load(scene);
+        let model = &self.models[id];
         let panels = &model.mesh.panels;
         let view = View::new(scene, panels, (model.low, model.high), canvas.width as f32 / canvas.height as f32);
         let globals = view.globals(scene);
@@ -523,14 +555,15 @@ impl Renderer {
             offset
         };
         let all = scene.all_over();
-        let size = scene.product.scale(scene.size);
-        let plain = |p: &crate::mesh::Panel| {
-            let fixed = !scene.product.dyed.is_empty() && !scene.product.dyed.contains(&p.name);
+        let size = scene.scale();
+        let heat = scene.live.as_ref().is_some_and(|l| l.heat);
+        let plain = |n: usize, p: &crate::mesh::Panel| {
+            let tint = scene.tint(n, p.name);
             Piece {
                 offset: p.flat,
                 material: p.material as u32,
-                stitch: stitch(p.name, p.material),
-                tint: to_linear(scene.product.fixed).extend(if fixed { 1.0 } else { 0.0 }),
+                stitch: if heat && p.name != SKIN { 5 } else { stitch(p.name, p.material) },
+                tint: to_linear(tint.unwrap_or_default()).extend(if tint.is_some() { 1.0 } else { 0.0 }),
                 // Laid flat, one piece is worked on and its neighbours step back.
                 accent: Vec4::new(0.0, 0.0, 0.0, if all || p.name == scene.focus { 0.0 } else { scene.unfold * 0.8 }),
                 area: Vec4::new(p.uv_min.x * size.x, p.uv_min.y * size.y, p.uv_max.x * size.x, p.uv_max.y * size.y),
@@ -538,10 +571,10 @@ impl Renderer {
             }
         };
         let bases: Vec<(u32, std::ops::Range<u32>)> =
-            panels.iter().map(|p| (add(plain(p)), p.indices.clone())).collect();
+            panels.iter().enumerate().map(|(n, p)| (add(plain(n, p)), p.indices.clone())).collect();
         let mut inks = vec![];
         for d in &scene.decals {
-            let Some(p) = panels.iter().find(|p| p.name == d.panel) else {
+            let Some((n, p)) = panels.iter().enumerate().find(|p| p.1.name == d.panel).filter(|_| !heat) else {
                 continue;
             };
             let Some(art) = self.art.get(&d.art) else {
@@ -560,12 +593,12 @@ impl Renderer {
                 },
                 inside: d.inside.into(),
                 area: Vec4::new(d.area.0.x, d.area.0.y, d.area.1.x, d.area.1.y),
-                ..plain(p)
+                ..plain(n, p)
             });
             inks.push((offset, p.indices.clone(), art));
         }
         let guides = scene.guides.as_ref().and_then(|g| {
-            let p = panels.iter().find(|p| p.name == g.panel)?;
+            let (n, p) = panels.iter().enumerate().find(|p| p.1.name == g.panel)?;
             let (centre, half, angle) = g.selected.unwrap_or_default();
             let accent = to_linear(g.accent).extend(if g.selected.is_none() {
                 0.0
@@ -581,7 +614,7 @@ impl Renderer {
                 inside: g.inside.into(),
                 area: Vec4::new(g.area.0.x, g.area.0.y, g.area.1.x, g.area.1.y),
                 accent,
-                ..plain(p)
+                ..plain(n, p)
             });
             Some((offset, p.indices.clone()))
         });
@@ -725,10 +758,10 @@ impl Renderer {
 
     /// What lies under a point of the picture (0..1 from its top left).
     pub fn pick(&self, scene: &Scene, aspect: f32, at: Vec2) -> Option<Hit> {
-        let mesh = scene.product.mesh();
-        let view = View::new(scene, &mesh.panels, mesh.bounds(), aspect);
+        let mesh = scene.mesh();
+        let view = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
         let (origin, dir) = view.ray(at);
-        let scale = scene.product.scale(scene.size);
+        let scale = scene.scale();
         let back = view.model.inverse();
         let (o, d) = (back.transform_point3(origin), back.transform_vector3(dir));
         if scene.unfold > 0.5 {
@@ -737,7 +770,7 @@ impl Renderer {
             return mesh.panels.iter().find_map(|panel| {
                 let uv = p / scale - panel.flat;
                 (uv.cmpge(panel.uv_min).all() && uv.cmple(panel.uv_max).all()).then(|| Hit {
-                    panel: panel.name,
+                    panel: owner(panel.name),
                     at: uv * scale,
                     inside: false,
                     pos: mesh.at(panel, uv).unwrap_or_default().0,
@@ -747,21 +780,39 @@ impl Renderer {
         let s = vec3(scale.x, scale.y, scale.x);
         let (i, uv, t) = mesh.raycast(o / s, d / s)?;
         let inside = mesh.at(&mesh.panels[i], uv).is_some_and(|(_, n)| n.dot(d) > 0.0);
-        Some(Hit { panel: mesh.panels[i].name, at: uv * scale, inside, pos: (o + d * t) / s })
+        Some(Hit { panel: owner(mesh.panels[i].name), at: uv * scale, inside, pos: (o + d * t) / s })
     }
 
     /// How far back the camera stands at zoom 1, cm. Equalise it to show sizes at one scale.
     pub fn distance(scene: &Scene, aspect: f32) -> f32 {
-        let mesh = scene.product.mesh();
-        let v = View::new(scene, &mesh.panels, mesh.bounds(), aspect);
+        let mesh = scene.mesh();
+        let v = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
         v.eye.distance(v.axes[0] * scene.camera.pan.x + v.axes[1] * scene.camera.pan.y) * scene.camera.zoom
+    }
+
+    /// Where a point of the product gets to when it is pulled to another place in the picture, no nearer and no farther.
+    pub fn pull(&self, scene: &Scene, aspect: f32, from: Vec3, at: Vec2) -> Vec3 {
+        let mesh = scene.mesh();
+        let view = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
+        let (origin, dir) = view.ray(at);
+        let far = (view.model.transform_point3(from) - origin).dot(view.axes[2]) / dir.dot(view.axes[2]);
+        view.model.inverse().transform_point3(origin + dir * far)
+    }
+
+    /// Where a point of the product's own space appears in the picture, hidden or not.
+    pub fn project(&self, scene: &Scene, aspect: f32, pos: Vec3) -> Vec2 {
+        let mesh = scene.mesh();
+        let view = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
+        let scale = scene.scale();
+        let ndc = (view.view_proj * view.model).project_point3(pos * vec3(scale.x, scale.y, scale.x));
+        vec2((ndc.x + 1.0) / 2.0, (1.0 - ndc.y) / 2.0)
     }
 
     /// The reverse of `pick`: where a point of a panel appears in the picture, if it faces us.
     pub fn locate(&self, scene: &Scene, aspect: f32, panel: &str, at: Vec2) -> Option<Vec2> {
-        let mesh = scene.product.mesh();
-        let view = View::new(scene, &mesh.panels, mesh.bounds(), aspect);
-        let scale = scene.product.scale(scene.size);
+        let mesh = scene.mesh();
+        let view = View::new(scene, &mesh.panels, scene.bounds(&mesh), aspect);
+        let scale = scene.scale();
         let p = mesh.panel(panel)?;
         let world = if scene.unfold > 0.5 {
             (at + p.flat * scale - view.flat_centre).extend(0.0)
@@ -855,7 +906,7 @@ impl View {
         let [x0, y0, x1, y1] = scene.window;
         let (part, off) = (Vec2::new(x1 - x0, y1 - y0), Vec2::new(x0 + x1 - 1.0, 1.0 - y0 - y1));
         let aspect = aspect * part.x / part.y;
-        let s = scene.product.scale(scene.size);
+        let s = scene.scale();
         let (low, high) = (low * vec3(s.x, s.y, s.x), high * vec3(s.x, s.y, s.x));
         let t = scene.unfold;
         let focus = panels.iter().find(|p| p.name == scene.focus).unwrap_or(&panels[0]);
@@ -903,10 +954,15 @@ impl View {
 
     fn globals(&self, scene: &Scene) -> Globals {
         let light = vec3(-0.50, 0.80, 0.95).normalize();
-        let r = self.radius * 1.05;
+        // Whoever wears it is larger than it, and has a shadow too.
+        let reach = scene.live.as_ref().map_or(0.0, |l| {
+            let (low, high) = l.mesh.bounds();
+            low.abs().max(high.abs()).length()
+        });
+        let r = self.radius.max(reach) * 1.05;
         let light_view = look_to_mat4(light * r * 2.0, -light, Vec3::Y);
         let light_proj = proj::orthographic(-r, r, -r, r, 0.0, r * 4.0) * light_view;
-        let s = scene.product.scale(scene.size);
+        let s = scene.scale();
         Globals {
             view_proj: self.view_proj,
             light_proj,

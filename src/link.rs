@@ -168,6 +168,11 @@ pub(crate) fn quiet(program: &Path) -> Command {
 }
 
 impl Editor {
+    /// Whether it can work on this file.
+    pub fn can(&self, path: &Path) -> bool {
+        editors_for(path).any(|e| std::ptr::eq(e, self))
+    }
+
     /// Use the copy at this path from now on.
     pub fn set_home(&self, app: &Path) {
         let inside = app.join("Contents/MacOS");
@@ -429,8 +434,7 @@ pub struct Live {
 }
 
 impl Live {
-    /// Connected to nothing, for tests of the window.
-    #[doc(hidden)]
+    /// Connected to nothing: for an editor that is followed in another way, as `desk` does.
     pub fn idle(editor: &'static Editor) -> Self {
         Self { editor, open: mpsc::channel().0 }
     }

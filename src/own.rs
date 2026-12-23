@@ -6,9 +6,11 @@
 
 use crate::mesh::{EDGE_MAX, Material, Mesh, Panel, Vertex};
 use crate::model::{self, LONGEST, Raw};
-use crate::products::{Area, CERAMIC, COTTON, Method, Product, Shape, Size, Swatch};
+use crate::products::{Area, CERAMIC, CLOTH, COTTON, Method, Product, Shape, Size, Swatch};
 use crate::project::{art_path, free_name};
 use crate::sculta::Sculta;
+use crate::sew::design::Design;
+use crate::sew::{live, trim};
 use glam::{Quat, Vec2, Vec3, vec2};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -159,14 +161,25 @@ pub struct Own {
     /// Names and heights in cm, smallest first.
     pub sizes: Vec<(String, f32)>,
     pub areas: Vec<Spot>,
+    /// The pattern of a garment. It has no model: its sizes, its cloth and where it is printed are all in here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<Arc<Design>>,
+    /// Which state of the pattern the mesh was sewn from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sewn: Option<u64>,
     #[serde(skip)]
     kept: Kept,
 }
 
 /// What an [`Own`] stands for once its solid is read. It follows from the rest, so it is never compared.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Kept {
     solid: Option<&'static Solid>,
+    /// A garment as it was sewn. shortcut: it stays in memory for good, about a megabyte each time one is finished;
+    /// count references when people finish hundreds in one sitting.
+    garment: Option<Arc<Mesh>>,
+    /// Which state of the pattern the product was made from.
+    stamp: u64,
     product: Option<&'static Product>,
 }
 
@@ -304,17 +317,51 @@ fn beside(dir: &Path, id: &str) -> Option<PathBuf> {
     art_path(dir, id).map(|p| p.with_extension("sculta"))
 }
 
-fn keep(dir: &Path, stem: &str, raw: Raw, exact: bool) -> Result<Own, String> {
-    let (mesh, longest) = model::solid(raw)?;
+/// Write a mesh into the project, and give its path and what the project calls it.
+fn store(dir: &Path, stem: &str, mesh: &Mesh) -> Result<(PathBuf, String), String> {
     let folder = dir.join(FOLDER);
-    let write = |_| {
+    let write = || {
         std::fs::create_dir_all(&folder)?;
         let path = free_name(&folder, stem, "mesh");
         std::fs::write(&path, mesh.to_bytes())?;
         Ok::<PathBuf, std::io::Error>(path)
     };
-    let path = write(()).map_err(|e| format!("Could not save to {}: {e}", folder.display()))?;
+    let path = write().map_err(|e| format!("Could not save to {}: {e}", folder.display()))?;
     let id = format!("{FOLDER}/{}", path.file_name().unwrap_or_default().to_string_lossy());
+    Ok((path, id))
+}
+
+/// Add a garment to the project in `dir`. It is sewn coarsely, as it is about to be worked on.
+pub fn tailor(dir: &Path, name: &str, design: Design) -> Result<Own, String> {
+    let design = Arc::new(design.tidied());
+    let mesh = live::finish(&design, live::COARSE)?;
+    let (_, id) = store(dir, name, &mesh)?;
+    let mut own = Own {
+        name: name.into(),
+        up: Up::Y,
+        surface: Surface::Fabric,
+        sizes: vec![],
+        areas: vec![],
+        design: Some(design),
+        sewn: None,
+        kept: Kept { garment: Some(Arc::new(mesh)), ..Kept::default() },
+    };
+    own.make(&id);
+    Ok(own)
+}
+
+/// Give a garment whose pattern was changed the mesh that was sewn from it.
+// shortcut: earlier meshes stay in the products folder, as undo needs them; sweep it when folders grow.
+pub fn resew(dir: &Path, own: &Own, mesh: Mesh) -> Result<(String, Own), String> {
+    let design = own.design.clone().ok_or("It has no pattern")?;
+    let (_, id) = store(dir, &own.name, &mesh)?;
+    let kept = Kept { garment: Some(Arc::new(mesh)), ..Kept::default() };
+    Ok((id, Own { sewn: Some(design.stamp()), kept, ..own.clone() }))
+}
+
+fn keep(dir: &Path, stem: &str, raw: Raw, exact: bool) -> Result<Own, String> {
+    let (mesh, longest) = model::solid(raw)?;
+    let (path, id) = store(dir, stem, &mesh)?;
     let solid = Solid::open(&path)?;
     // The standard says metres, and some keep to it. Generators make everything one or two long, so
     // start those from something that fits in a hand.
@@ -325,7 +372,9 @@ fn keep(dir: &Path, stem: &str, raw: Raw, exact: bool) -> Result<Own, String> {
         surface: Surface::default(),
         sizes: vec![(ONE_SIZE.into(), real * solid.extent(Up::Y).y / LONGEST)],
         areas: vec![],
-        kept: Kept { solid: Some(solid), product: None },
+        design: None,
+        sewn: None,
+        kept: Kept { solid: Some(solid), ..Kept::default() },
     };
     own.areas.push(own.suggest(Side::Front).ok_or("There is nowhere to print on this model")?);
     own.make(&id);
@@ -338,6 +387,21 @@ impl Own {
     /// Read what the project says about a product. Anything may have been done to the file by hand.
     pub fn open(&mut self, dir: &Path, id: &str) -> Result<(), String> {
         let path = art_path(dir, id).ok_or_else(|| format!("{} is kept outside its project", self.name))?;
+        if let Some(d) = self.design.take() {
+            let design = Arc::new(Arc::unwrap_or_clone(d).tidied());
+            let mesh = std::fs::read(&path).ok().and_then(|b| Mesh::from_bytes(&b)).filter(|m| !m.panels.is_empty());
+            let mesh = match mesh {
+                Some(m) => m,
+                // It can always be sewn again.
+                None => {
+                    self.sewn = None;
+                    live::finish(&design, live::COARSE).map_err(|e| format!("{} cannot be sewn. {e}", self.name))?
+                }
+            };
+            (self.design, self.kept.garment) = (Some(design), Some(Arc::new(mesh)));
+            self.make(id);
+            return Ok(());
+        }
         self.kept.solid = Some(Solid::open(&path).map_err(|e| format!("{} cannot be opened. {e}", self.name))?);
         self.sizes.retain(|s| s.1.is_finite());
         for (_, h) in &mut self.sizes {
@@ -380,8 +444,92 @@ impl Own {
         self.sizes[0].1 / self.solid().extent(self.up).y.max(1e-3)
     }
 
+    /// Whether the pattern the product was made from has changed since the garment was sewn.
+    pub fn stale(&self) -> bool {
+        self.design.is_some() && self.sewn != Some(self.kept.stamp)
+    }
+
+    /// Whether the product is still the one this described before its pattern was changed.
+    pub fn behind(&self) -> bool {
+        let Some(Shape::Own(made)) = self.kept.product.map(|p| &p.shape) else { return false };
+        match (&self.design, &made.design) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && a != b,
+            _ => false,
+        }
+    }
+
+    /// Take over the mesh of the same garment, sewn again, unless the pattern has changed since.
+    pub fn take_mesh(&mut self, new: &Self) -> bool {
+        let same = self.design.as_ref().is_some_and(|d| new.sewn == Some(d.stamp()));
+        if same {
+            (self.sewn, self.kept.garment) = (new.sewn, new.kept.garment.clone());
+        }
+        same
+    }
+
+    /// The colour of a panel that does not come in the product's.
+    pub fn tint(&self, panel: &str) -> Option<[u8; 3]> {
+        let d = self.design.as_ref()?;
+        match d.pieces.iter().find(|p| p.name == panel) {
+            Some(p) => d.fabrics[p.fabric].rgb,
+            None => trim::tint(panel),
+        }
+    }
+
+    /// The product a pattern makes.
+    fn make_garment(&mut self, id: &str, design: &Arc<Design>) {
+        let mut mesh = self.kept.garment.clone().expect("a garment is sewn before it is used");
+        self.kept.stamp = design.stamp();
+        // Where pieces lie on the table is all that can change without sewing it again.
+        let table = |name: &str| design.pieces.iter().find(|p| p.name == trim::owner(name)).map(|p| p.at);
+        if mesh.panels.iter().any(|p| table(p.name).is_some_and(|at| at != p.flat)) {
+            for p in &mut Arc::make_mut(&mut mesh).panels {
+                p.flat = table(p.name).unwrap_or(p.flat);
+            }
+            self.kept.garment = Some(mesh);
+        }
+        let made: &'static Own = leak(Own { kept: Kept { product: None, ..self.kept.clone() }, ..self.clone() });
+        let areas = design.prints().into_iter().map(|(piece, p)| Area {
+            name: p.name.leak(),
+            panel: crate::mesh::name(&piece.name),
+            top: p.top,
+            sizes: std::slice::from_ref(leak(p.size.to_array())),
+            inside: p.inside,
+            yaw: if p.inside { 0.0 } else { piece.spot.yaw() },
+            pitch: if p.inside { 0.5 } else { 0.04 },
+            stretch: 0.0,
+            cover: 1.0,
+        });
+        let areas: Vec<Area> = areas.collect();
+        let sizes = design.sizes.iter().enumerate().map(|(n, name)| {
+            let m = design.sized(n).measure();
+            Size { name: name.clone().leak(), width: m.x, length: m.y }
+        });
+        let sizes: Vec<Size> = sizes.collect();
+        // Printing all over follows the seams out from the front and the back.
+        let whole = crate::seams::BODY.iter().any(|b| design.pieces.iter().any(|p| p.name == *b));
+        let product: &'static Product = leak(Product {
+            id: id.to_owned().leak(),
+            name: &made.name,
+            blank: "Sewn from your own pattern",
+            shape: Shape::Own(made),
+            areas: areas.leak(),
+            sizes: sizes.leak(),
+            base: design.base,
+            colors: COTTON,
+            methods: if whole { CLOTH } else { &CLOTH[..4] },
+            dyed: &[],
+            fixed: [255; 3],
+        });
+        self.kept.product = Some(product);
+    }
+
     /// Real width, height and depth of the smallest size, cm.
     pub fn measures(&self) -> Vec3 {
+        if let Some(m) = &self.kept.garment {
+            let (lo, hi) = m.bounds();
+            return hi - lo;
+        }
         self.solid().extent(self.up) * self.unit()
     }
 
@@ -508,8 +656,11 @@ impl Own {
 
     /// Work out the product again after a change.
     pub fn make(&mut self, id: &str) {
+        if let Some(d) = self.design.clone() {
+            return self.make_garment(id, &d);
+        }
         self.sizes.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let made: &'static Own = leak(Own { kept: Kept { product: None, ..self.kept }, ..self.clone() });
+        let made: &'static Own = leak(Own { kept: Kept { product: None, ..self.kept.clone() }, ..self.clone() });
         let (mesh, notes) = made.build();
         let areas: Vec<Area> = made
             .areas
@@ -550,6 +701,9 @@ impl Own {
 
     /// The mesh, from memory when it was used lately.
     pub fn mesh(&'static self) -> Arc<Mesh> {
+        if let Some(m) = &self.kept.garment {
+            return m.clone();
+        }
         let known = LATEST.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|m| m.0 == key(self)).cloned();
         known.map_or_else(|| remember(self, self.build().0), |m| m.1)
     }
@@ -1035,6 +1189,57 @@ pub mod tests {
     use crate::model::tests::{block, bottle, glb, lathe};
     use crate::project::{Item, Project};
     use glam::Mat4;
+
+    #[test]
+    fn a_pattern_becomes_a_garment_that_is_sewn_again_when_it_changes() {
+        use crate::project::History;
+        use crate::sew::blocks;
+        let dir = folder("garment");
+        let mut p = Project::blank("Garments");
+        p.add(Item::own(tailor(&dir, "Tank", blocks::start("Tank top").unwrap()).unwrap()), |_| [0.0, 0.0, 1.0, 1.0]);
+        let product = p.item().product();
+        assert_eq!((product.sizes.len(), product.sizes[product.base].name), (7, "L"));
+        assert!(product.areas.iter().any(|a| a.name == "Front" && a.panel == "front"));
+        assert!((product.sizes[product.base].width - 53.0).abs() < 0.1, "{}", product.sizes[product.base].width);
+        assert!(p.item().own.as_ref().unwrap().stale(), "it was only sewn coarsely");
+
+        let mut history = History::new(&p);
+        p.item_mut().redesign(|d| d.fabrics[1].rgb = Some([200, 30, 30]));
+        assert!(p.item().own.as_ref().unwrap().behind());
+        p.item_mut().alter(|_| ());
+        assert_eq!(p.item().product().tint("collar"), Some([200, 30, 30]));
+        assert_eq!(p.item().product().tint("front"), None);
+        history.note(&p);
+
+        let own = p.item().own.clone().unwrap();
+        let fine = live::finish(own.design.as_ref().unwrap(), live::FINE).unwrap();
+        let (id, new) = resew(&dir, &own, fine).unwrap();
+        assert!(p.item_mut().sewn(&id, &new) && !p.item().own.as_ref().unwrap().stale());
+        history.amend(&p);
+        history.note(&p);
+        p.save(&dir).unwrap();
+        let loaded = Project::load(&dir).unwrap();
+        assert_eq!(loaded, p);
+        assert_eq!(loaded.item().product().mesh().panels.len(), new.design.as_ref().unwrap().pieces.len());
+
+        // With no artwork yet, its pattern can be exported all the same, and the model is as large as the garment.
+        let files = crate::export::pattern(loaded.item(), &dir.join("out")).unwrap();
+        let glb = files.iter().find(|f| model::readable(f)).unwrap();
+        let (_, longest) = model::solid(model::read(glb).unwrap()).unwrap();
+        let (lo, hi) = loaded.item().product().mesh().bounds();
+        assert!((longest * 100.0 - (hi - lo).max_element()).abs() < 0.1, "{longest} m");
+
+        // One step back is the colour, not the sewing.
+        history.undo(&mut p);
+        assert_eq!(p.item().own.as_ref().unwrap().design.as_ref().unwrap().fabrics[1].rgb, None);
+        assert!(!history.can().0);
+
+        // Without its mesh it is simply sewn again.
+        std::fs::remove_dir_all(dir.join(FOLDER)).unwrap();
+        let again = Project::load(&dir).unwrap();
+        assert!(again.item().own.as_ref().unwrap().stale());
+        assert!(!again.item().product().mesh().vertices.is_empty());
+    }
 
     /// An empty folder for a project.
     pub fn folder(name: &str) -> PathBuf {
