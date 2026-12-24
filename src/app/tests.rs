@@ -722,6 +722,36 @@ fn an_editor_works_inside_the_window() {
 }
 
 #[test]
+fn an_editor_that_cannot_start_says_so_and_its_app_takes_over() {
+    use platen::desk::Said;
+    let mut d = Desk::new("stuck");
+    if !craft::HERE {
+        return;
+    }
+    let home = home::tools().join("vectorcraft-web-0.26.0");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("index.html"), "").unwrap();
+    d.ui.state_mut().installed = vec![];
+    d.press("VectorCraft");
+    d.ui.run_steps(3);
+    assert!(d.ui.query_by_label_contains("cannot run in here").is_none());
+    d.ui.state().post.send(Msg::Desk(&link::VECTOR, Said::Failed("no web graphics".into())));
+    d.ui.run_steps(3);
+    d.ui.get_by_label("VectorCraft cannot run in here");
+    d.ui.get_by_label_contains("no web graphics");
+    d.ui.get_by_label_contains("Get VectorCraft, it is free");
+
+    // From here on it is the app that is asked for, also in the next project.
+    assert!(!d.ui.state().offers(&link::VECTOR) && d.ui.state().offers(&link::PHOTO));
+    d.ui.state_mut().rooms.clear();
+    d.ui.state_mut().installed = vec!["VectorCraft"];
+    d.ui.run_steps(3);
+    d.ui.get_by_label("VectorCraft cannot run in here");
+    assert!(d.ui.query_by_label_contains("Get VectorCraft, it is free").is_none());
+    assert!(d.ui.state().offers(&link::VECTOR) && d.ui.state().inside(&link::VECTOR).is_none());
+}
+
+#[test]
 fn unsaved_work_in_an_editor_shows_until_it_is_saved_or_dropped() {
     let mut d = Desk::new("draft");
     let name = link::VECTOR.name;

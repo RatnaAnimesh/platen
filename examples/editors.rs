@@ -1,7 +1,8 @@
 //! The real editors, the way they run inside Platen's window: each opens a blank page, draws on it and saves it.
-//! The window is clear and lets every click through, so nobody sees it.
+//! The window is clear and lets every click through, so nobody sees it. Before them comes one that falls over as it starts.
 //!
 //!     cargo run --example editors -- FOLDER        (they are fetched into FOLDER/tools)
+//!     cargo run --example editors -- FOLDER may-fail   (one that cannot run on this computer has to say so)
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {}
@@ -41,9 +42,18 @@ mod real {
         })()"#,
     ];
 
+    /// The two ways an editor has of not starting: it falls over with its sign still up, or it writes on the sign.
+    const BROKEN: [&str; 2] = [
+        "<canvas></canvas><p id=a_loading>Loading…</p><script type=module>throw new Error('It failed to start')</script>",
+        "<canvas></canvas><p id=a_loading>It failed to start: no graphics</p>",
+    ];
+
     struct Try {
         dir: PathBuf,
         which: usize,
+        /// How many of `BROKEN` are still to come.
+        broken: usize,
+        may_fail: bool,
         window: Option<Window>,
         desk: Option<Desk>,
         tell: mpsc::Sender<Said>,
@@ -86,8 +96,14 @@ mod real {
             let tell = self.tell.clone();
             let tell = move |s| _ = tell.send(s);
             let (window, at) = (self.window.as_ref().unwrap(), [0.0, 0.0, 1200.0, 800.0]);
-            let desk = Desk::new(window, build, &self.dir.join("tools"), &self.dir.join("art"), at, tell);
+            let tools = self.dir.join(if self.broken > 0 { format!("broken{}", self.broken) } else { "tools".into() });
+            let desk = Desk::new(window, build, &tools, &self.dir.join("art"), at, tell);
             self.desk = Some(desk.unwrap());
+        }
+
+        fn next(&mut self, e: &ActiveEventLoop) {
+            self.which += 1;
+            if self.which == BUILDS.len() { e.exit() } else { self.start() }
         }
 
         fn hear(&mut self, said: Said, e: &ActiveEventLoop) {
@@ -96,6 +112,17 @@ mod real {
             let file = format!("blank.{}", craft::kind(build.editor));
             let ms = self.since.elapsed().as_millis();
             match said {
+                Said::Failed(why) if self.broken > 0 => {
+                    println!("one that cannot start: {why:?}, after {ms} ms");
+                    assert!(why.contains("It failed to start"));
+                    self.broken -= 1;
+                    self.start();
+                }
+                _ if self.broken > 0 => panic!("it cannot start, and says {said:?}"),
+                Said::Failed(why) if self.may_fail => {
+                    println!("{name}: {why:?}, after {ms} ms");
+                    self.next(e);
+                }
                 Said::Ready { live } => {
                     println!("{name}: ready after {ms} ms");
                     assert_eq!(live, self.which == 0);
@@ -124,8 +151,7 @@ mod real {
                     assert!(drawn > 500 && clear > drawn, "what was drawn is there, on a clear page");
                     assert!(self.unsaved, "it said there was unsaved work");
                     assert!(self.drafts > 0 || self.which == 1);
-                    self.which += 1;
-                    if self.which == BUILDS.len() { e.exit() } else { self.start() }
+                    self.next(e);
                 }
                 Said::Settled { .. } | Said::Key(_) | Said::Link(_) => {}
                 Said::Failed(why) => panic!("{name}: {why}"),
@@ -143,7 +169,10 @@ mod real {
             let window: *mut AnyObject = msg_send![h.ns_view.as_ptr().cast::<AnyObject>(), window];
             let _: () = msg_send![window, setAlphaValue: 0.0f64];
             let _: () = msg_send![window, setIgnoresMouseEvents: true];
-            let _: () = msg_send![window, orderFrontRegardless]; // a covered page gets no frames
+            // A covered page gets no frames, so stand above everything, on every space.
+            let _: () = msg_send![window, setLevel: 101isize];
+            let _: () = msg_send![window, setCollectionBehavior: 0x111usize];
+            let _: () = msg_send![window, orderFrontRegardless];
         }
     }
 
@@ -155,6 +184,12 @@ mod real {
         for b in &BUILDS {
             if b.find(&dir.join("tools")).is_none() {
                 b.get(&dir.join("tools")).unwrap();
+            }
+            for (n, page) in BROKEN.iter().enumerate() {
+                let name = b.find(&dir.join("tools")).unwrap();
+                let home = dir.join(format!("broken{}", n + 1)).join(name.file_name().unwrap());
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(home.join("index.html"), page).unwrap();
             }
             let page = craft::blank(b.editor, glam::vec2(20.0, 12.0));
             std::fs::write(dir.join("art").join(format!("blank.{}", craft::kind(b.editor))), page).unwrap();
@@ -169,6 +204,8 @@ mod real {
         let mut t = Try {
             dir,
             which: 0,
+            broken: BROKEN.len(),
+            may_fail: std::env::args().nth(2).is_some_and(|a| a == "may-fail"),
             window: None,
             desk: None,
             tell,
@@ -178,6 +215,6 @@ mod real {
             unsaved: false,
         };
         events.build().unwrap().run_app(&mut t).unwrap();
-        println!("Both work.");
+        println!("Both work{}.", if t.may_fail { ", or say that they cannot" } else { "" });
     }
 }

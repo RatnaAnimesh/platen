@@ -36,12 +36,12 @@ impl View {
     }
 }
 
-/// Whether an editor opens inside the window on this computer.
-pub fn inside(e: &Editor) -> Option<&'static Build> {
-    craft::build(e).filter(|_| craft::HERE)
-}
-
 impl App {
+    /// Whether an editor opens inside the window on this computer.
+    pub fn inside(&self, e: &Editor) -> Option<&'static Build> {
+        craft::build(e).filter(|_| craft::HERE && !self.cannot.contains_key(e.name))
+    }
+
     /// The editor with work in it that would be lost, if there is one.
     pub fn unsaved(&self) -> Option<&'static str> {
         self.rooms.iter().find(|r| r.1.unsaved).map(|r| *r.0)
@@ -86,7 +86,11 @@ impl App {
             Said::Save { name, data } => self.keep(editor, &name, &data),
             Said::Key(what) => room.with(|d| d.key(&what)),
             Said::Link(url) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
-            Said::Failed(why) => self.fail(format!("{}: {why}", editor.name)),
+            Said::Failed(why) if room.ready => self.fail(format!("{}: {why}", editor.name)),
+            Said::Failed(why) => {
+                room.desk = None;
+                self.cannot.insert(editor.name, why);
+            }
         }
     }
 
@@ -146,6 +150,10 @@ impl App {
         self.column(ui, full, editor);
         if build.find(&super::home::tools()).is_none() {
             return self.invite(ui, desk, build);
+        }
+        if let Some(why) = self.cannot.get(editor.name) {
+            let why = why.chars().take(160).collect();
+            return self.excuse(ui, desk, editor, why);
         }
         if !self.rooms.get(editor.name).is_some_and(|r| r.at.is_some()) {
             self.furnish(build, desk, frame);
@@ -214,6 +222,28 @@ impl App {
         });
     }
 
+    /// The editor does not run in here. Its makers' own app asks less of a computer.
+    fn excuse(&mut self, ui: &mut Ui, desk: Rect, editor: &'static Editor, why: String) {
+        let look = self.look.on_tag();
+        let card = Rect::from_center_size(desk.center(), vec2(400.0, 230.0));
+        ui.painter().rect_filled(card, 8.0, look.paper);
+        ui.scope_builder(UiBuilder::new().max_rect(card.shrink(26.0)), |ui| {
+            ui.label(RichText::new(format!("{} cannot run in here", editor.name)).font(strong(24.0)).color(look.ink));
+            let old = cfg!(target_os = "macos") && std::ptr::eq(editor, &VECTOR);
+            let needs = if old { "It needs macOS 13.3 or later, and" } else { "It needs" };
+            ui.label(format!("{needs} graphics that a web page can use."));
+            ui.label("Its own app may still work, and changes from there show on the garment too.");
+            ui.add_space(4.0);
+            if self.has(editor) {
+                ui.label("You have it: what you open on the right opens there.");
+            } else {
+                self.missing(ui, editor);
+            }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(small(&look, why)).truncate());
+        });
+    }
+
     pub fn got_editor(&mut self, editor: &'static Editor, done: Result<(), String>) {
         self.getting.remove(editor.name);
         if let Err(e) = done {
@@ -248,7 +278,7 @@ impl App {
                 for file in here {
                     let name = Path::new(&file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     if ui.add(wide(format!("Open {name}"), ui.available_width())).clicked() {
-                        self.open_inside(editor, &file);
+                        self.edit(editor, &file);
                     }
                 }
                 let new = format!("New page for {}", area.name.to_lowercase());
@@ -262,7 +292,7 @@ impl App {
                     _ => "",
                 };
                 ui.label(small(&look, note));
-                if self.has(editor) {
+                if self.has(editor) && self.inside(editor).is_some() {
                     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                         let file = self.rooms.get(editor.name).and_then(|r| r.open.iter().next().cloned());
                         let file = file.map(|f| format!("art/{f}"));
