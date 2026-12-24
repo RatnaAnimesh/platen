@@ -33,7 +33,8 @@ unsaved drawing is already on the shirt. And if no blank is quite right, cut and
 - **Prints the whole garment.** One button takes a design past the print area and over everything: sleeves, cuffs,
   hood, pocket and back, carrying on across the seams. It exports every piece of cloth, ready to cut.
 - **Has room for an editor.** On macOS and Windows, VectorCraft (drawing) and PhotoCraft (photos and painting) open as tabs
-  of Platen’s own window, with the garment beside them. Photoshop and Illustrator stay in windows of their own.
+  of Platen’s own window, with the garment beside them (VectorCraft from macOS 13.3 on). Photoshop and Illustrator stay in
+  windows of their own.
 - **Follows your editor live.** Press “Edit in Illustrator” or “Edit in Photoshop” and what you change there appears on
   the garment, before you save. The same goes for the VectorCraft and PhotoCraft apps.
 - **Tells you what would go wrong.** Low resolution, lines too thin to print, faint edges that would turn into

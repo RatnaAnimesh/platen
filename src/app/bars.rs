@@ -374,7 +374,7 @@ impl App {
         });
         for e in EDITORS {
             // Adobe makes nothing for Linux.
-            if !self.has(e) && super::desk::inside(e).is_none() && !(e.adobe && cfg!(target_os = "linux")) {
+            if !self.has(e) && self.inside(e).is_none() && !(e.adobe && cfg!(target_os = "linux")) {
                 ui.horizontal(|ui| {
                     ui.label(small(&look, format!("{} not found.", e.name)));
                     if !e.adobe {

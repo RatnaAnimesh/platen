@@ -304,6 +304,8 @@ pub struct App {
     links: HashMap<&'static str, (Live, LinkState)>,
     /// The editors open inside the window.
     rooms: HashMap<&'static str, desk::Room>,
+    /// The editors that turned out not to run in this window, and what they said.
+    cannot: HashMap<&'static str, String>,
     /// Those being fetched.
     getting: HashSet<&'static str>,
     /// Asked to close while an editor has unsaved work: whether the person has been told, and said to close anyway.
@@ -372,6 +374,7 @@ impl App {
             case: lettering::Case::default(),
             links: HashMap::new(),
             rooms: HashMap::new(),
+            cannot: HashMap::new(),
             getting: HashSet::new(),
             closing: None,
             installed: vec![],
@@ -832,11 +835,11 @@ impl App {
 
     /// Whether it can be opened here, inside the window or out of it.
     fn offers(&self, e: &Editor) -> bool {
-        desk::inside(e).is_some() || self.has(e)
+        self.inside(e).is_some() || self.has(e)
     }
 
     fn edit(&mut self, editor: &'static Editor, file: &str) {
-        match desk::inside(editor) {
+        match self.inside(editor) {
             Some(_) => self.open_inside(editor, file),
             None => self.edit_outside(editor, file),
         }
@@ -872,7 +875,7 @@ impl App {
         if editor.adobe {
             self.say(format!("Opening {}…", editor.name), None); // it can take half a minute to start
         }
-        let inside = desk::inside(editor).is_some();
+        let inside = self.inside(editor).is_some();
         self.post.later(move || {
             let kind = if inside { craft::kind(editor) } else { editor.native };
             let path = free_name(&spot.project.join("art"), &name, kind);

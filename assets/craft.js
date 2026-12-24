@@ -67,7 +67,16 @@
   };
   (async () => {
     const nap = ms => new Promise(r => setTimeout(r, ms));
-    while (!document.querySelector('canvas') || document.querySelector('[id$=_loading]')) await nap(50);
+    // An editor that cannot start falls over with its sign still up, or writes on the sign. Nobody else hears of it.
+    let fell = null;
+    addEventListener('error', e => fell ??= e.error && String(e.error)); // a mere notice comes without an error
+    for (;;) {
+      const sign = document.querySelector('[id$=_loading]');
+      if (!sign && document.querySelector('canvas')) break;
+      if (sign?.textContent.includes('failed to start')) fell = sign.textContent.trim();
+      if (fell) throw new Error(fell);
+      await nap(50);
+    }
     if (api()) await api().execute('prefs.set', { key: 'hostSaveInPlace', value: true });
     tell('ready', '', api() ? 'live' : '');
     for (;;) { await nap(200); await ask().catch(() => {}); if (api()) await look(); }

@@ -139,6 +139,9 @@ The garment stands beside the page. In VectorCraft, changes show on it as you ma
 puts the file into the project, next to your other artwork. If you close Platen with unsaved work in an editor, it asks first. Quitting from
 the menu of the Mac’s Dock is the one way round that question, so save before you do.
 
+VectorCraft needs macOS 13.3 or later for this. If an editor cannot run inside Platen on your computer, its tab says so, and
+Platen uses the editor’s own app instead, if you have it.
+
 On Linux the editors open in windows of their own, as described next.
 
 ### In a window of its own

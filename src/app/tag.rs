@@ -155,7 +155,7 @@ impl App {
         }
     }
 
-    fn missing(&mut self, ui: &mut Ui, e: &'static Editor) {
+    pub fn missing(&mut self, ui: &mut Ui, e: &'static Editor) {
         ui.horizontal_wrapped(|ui| {
             ui.hyperlink_to(RichText::new(format!("Get {}, it is free", e.name)).underline(), SITE);
             if ui.link(RichText::new("or locate it").underline()).clicked() {
