@@ -269,6 +269,12 @@ struct Room {
     age: f32,
     /// How long it has hardly moved.
     still: f32,
+    /// Seconds since the pattern changed. How it hangs then still comes from how it hung before: folded under
+    /// somewhere, or caught on a shoulder. So it is put on afresh once nobody is changing it, elsewhere and out of
+    /// sight, and eased into that.
+    changed: Option<f32>,
+    fresh: Option<mpsc::Receiver<Result<Work, String>>>,
+    next: Option<Work>,
     trouble: Option<String>,
 }
 
@@ -324,7 +330,12 @@ impl Room {
                         Some(old) if old.design.seams.len() != new.design.seams.len() => 0.3,
                         Some(_) => self.age.clamp(0.0, GATHERED),
                     };
-                    (self.on, self.trouble, self.pull) = (Some(new), None, None);
+                    let other = |old: &Work| old.design.stamp() != new.design.stamp();
+                    // What is held as it hangs would not hang like that any more.
+                    if self.on.as_ref().is_some_and(|old| other(old) || self.unsettled()) && self.frozen.is_empty() {
+                        self.changed = Some(0.0);
+                    }
+                    (self.on, self.trouble, self.pull, self.next) = (Some(new), None, None, None);
                     self.breathe();
                 }
                 Err(e) => {
@@ -333,7 +344,7 @@ impl Room {
                 }
             },
             Order::Finish(design, off, done) => {
-                let there = self.age > 2.5 && self.stand == Some(design.body);
+                let there = self.age > 2.5 && self.stand == Some(design.body) && !self.unsettled();
                 let worn = self.on.as_ref().filter(|_| there);
                 let new = worn.map(|w| Work::new(design.clone(), FINE, Some(w)));
                 std::thread::spawn(move || {
@@ -344,7 +355,7 @@ impl Room {
             }
             Order::Again => {
                 let Some(old) = self.on.take() else { return false };
-                self.stand = None;
+                (self.stand, self.changed) = (None, None);
                 return self.take(Order::Sew(old.design));
             }
             Order::Map(m) => {
@@ -366,6 +377,7 @@ impl Room {
             }
             Order::Freeze(ids) => {
                 let old = std::mem::replace(&mut self.frozen, ids);
+                (self.changed, self.next) = (None, None);
                 // Letting go of some means finding out again what else is held.
                 if old.iter().any(|i| !self.frozen.contains(i)) {
                     let Some(design) = self.on.as_ref().map(|w| w.design.clone()) else { return false };
@@ -377,6 +389,9 @@ impl Room {
             }
             Order::Grab(p) => {
                 let Some(w) = &mut self.on else { return false };
+                if let Some(new) = self.next.take() {
+                    w.cloth = new.cloth;
+                }
                 let start = || w.design.index(p.piece).and_then(|i| w.cloth.nearest(i, p.at));
                 self.pull = self.pull.or_else(start);
                 if let Some(i) = self.pull {
@@ -404,9 +419,57 @@ impl Room {
         }
     }
 
+    /// Whether it does not hang yet as its pattern alone says.
+    fn unsettled(&self) -> bool {
+        self.changed.is_some() || self.next.is_some()
+    }
+
+    /// Have it put on afresh, `dt` later than last time, unless it is being changed still.
+    fn renew(&mut self, dt: f32) {
+        let (Some(w), Some(t)) = (&self.on, &mut self.changed) else { return };
+        *t += dt;
+        match self.fresh.as_ref().map(|rx| rx.try_recv()) {
+            None if *t > 0.4 => {
+                let (tx, rx) = mpsc::channel();
+                let d = w.design.clone();
+                std::thread::spawn(move || {
+                    let body = d.body;
+                    _ = tx.send(Work::dressed(d, &body, COARSE));
+                });
+                self.fresh = Some(rx);
+            }
+            None | Some(Err(mpsc::TryRecvError::Empty)) => {}
+            Some(done) => {
+                self.fresh = None;
+                // One that was changed meanwhile is put on once more.
+                match done {
+                    Ok(Ok(new)) if new.design.stamp() == w.design.stamp() => {
+                        (self.next, self.changed) = (Some(new), None)
+                    }
+                    Ok(Ok(_)) => {}
+                    _ => self.changed = None,
+                }
+            }
+        }
+    }
+
     /// Whether it goes on moving.
     fn step(&mut self, dt: f32) -> bool {
+        let stands = self.on.as_ref().is_some_and(|w| self.stand == Some(w.design.body));
+        if stands && self.walk.is_none() && self.pull.is_none() {
+            self.renew(dt);
+        }
         let Some(w) = &mut self.on else { return false };
+        if let Some(new) = self.next.take() {
+            if w.cloth.ease(&new.cloth) < 0.1 {
+                w.cloth = new.cloth;
+                self.breathe();
+            } else {
+                self.next = Some(new);
+            }
+            (self.age, self.still) = (2.6, 0.0);
+            return true;
+        }
         let mut goal = w.design.body;
         if let Some(t) = &mut self.walk {
             *t += dt;
@@ -438,7 +501,7 @@ impl Room {
         }
         self.still = if w.cloth.unrest() < 1.2 { self.still + dt } else { 0.0 };
         // Knit creeps for ever. Nobody needs to watch that.
-        (self.still < 0.3 && self.age < 9.0) || self.pull.is_some() || self.age < GATHERED
+        (self.still < 0.3 && self.age < 9.0) || self.pull.is_some() || self.age < GATHERED || self.changed.is_some()
     }
 
     fn look(&mut self, moving: bool) -> Option<Look> {
@@ -651,6 +714,23 @@ mod tests {
         assert!(all > 3000 && under * 100 < all, "of {all} places {under} show what is underneath");
         // A tape goes round the outside of it all.
         assert!(w.girth(CHEST).unwrap() > 105.0);
+    }
+
+    #[test]
+    fn how_it_hangs_comes_from_its_pattern_alone() {
+        let (tx, rx) = mpsc::channel();
+        let t = Tailor::start(move |l| _ = tx.send(l));
+        t.tell(Order::Sew(Arc::new(blocks::start("T-shirt").unwrap())));
+        until(&rx, |l| !l.moving);
+        // Followed from how the shirt hung, the hoodie would be caught below the shoulders, stretched ten times over.
+        let d = Arc::new(blocks::start("Hoodie").unwrap());
+        t.tell(Order::Sew(d.clone()));
+        let hung = until(&rx, |l| !l.moving && l.design.as_ref().is_some_and(|l| l.stamp() == d.stamp()));
+        assert!(hung.strain.1 < 1.0, "a side of the net is stretched to {:.1} times its length", hung.strain.1 + 1.0);
+        let fresh = Work::dressed(d.clone(), &d.body, COARSE).unwrap().baked().0.bounds();
+        let now = hung.mesh.bounds();
+        let (tall, was) = (now.1.y - now.0.y, fresh.1.y - fresh.0.y);
+        assert!((tall - was).abs() < 2.0, "{tall} cm tall, not {was}");
     }
 
     #[test]
