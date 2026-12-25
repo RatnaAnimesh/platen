@@ -154,10 +154,11 @@ type Sewn = Result<(String, Own), String>;
 /// What is going on at the table, none of which is saved.
 #[derive(Default)]
 pub struct Table {
-    /// Who sews, for which product of the project, and the number of their pictures.
+    /// Who sews, for which product of the project, and the number of their pictures. A product is known by its name as
+    /// well: undo may put another in the same place.
     tailor: Option<Tailor>,
-    on: usize,
-    serial: u32,
+    pub on: Option<(usize, String)>,
+    pub serial: u32,
     pub look: Option<Arc<Worn>>,
     /// The pattern and size last looked at, and what the tailor was told because of it.
     seen: Option<(Arc<Design>, usize)>,
@@ -412,17 +413,22 @@ impl App {
 
     // --- Keeping up ----------------------------------------------------------------------------
 
+    fn garment(&self, n: usize) -> Option<(usize, String)> {
+        Some((n, self.project.items[n].own.as_ref()?.name.clone()))
+    }
+
     /// Tell the tailor what changed. Called while the table is on show.
     fn consult(&mut self) {
         let Some(design) = self.design().cloned() else { return };
         let size = self.product().size_index(&self.item().size).min(design.sizes.len() - 1);
-        if self.table.tailor.is_none() || self.table.on != self.project.current {
+        let on = self.garment(self.project.current);
+        if self.table.tailor.is_none() || self.table.on != on {
             self.table.clear();
             let (post, n) = (self.post.clone(), self.table.serial);
             let t = Tailor::start(move |look| post.send(Msg::Worn(n, look)));
             t.tell(Order::Map(self.table.map));
             t.tell(Order::Body(!self.table.alone));
-            (self.table.tailor, self.table.on) = (Some(t), self.project.current);
+            (self.table.tailor, self.table.on) = (Some(t), on);
         }
         if self.table.seen.as_ref().is_some_and(|(d, s)| Arc::ptr_eq(d, &design) && *s == size) {
             return;
@@ -512,7 +518,9 @@ impl App {
         };
         match &self.table.tailor {
             // Whoever has it hanging in front of them need not start again from flat pieces.
-            Some(t) if self.table.on == n && self.table.told.is_some() => t.tell(Order::Finish(d, off, Box::new(done))),
+            Some(t) if self.table.on == self.garment(n) && self.table.told.is_some() => {
+                t.tell(Order::Finish(d, off, Box::new(done)))
+            }
             _ => _ = std::thread::spawn(move || done(live::finish_unless(&d, live::FINE, &off))),
         }
     }
