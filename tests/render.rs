@@ -261,6 +261,39 @@ fn an_all_over_garment_exports_piece_by_piece() {
 }
 
 #[test]
+fn a_garment_is_pictured_on_somebody_and_a_mug_is_not() {
+    use platen::export::{Want, run, wearable};
+    use platen::project::{Item, Project};
+    let dir = std::env::temp_dir().join(format!("platen-worn-{}", std::process::id()));
+    let mut p = Project::blank("t");
+    p.items = ["tee", "mug", "tote"].map(|id| Item::new(find(id).unwrap())).into();
+    assert!(wearable(&p.items[0]).is_some() && wearable(&p.items[1]).is_none() && wearable(&p.items[2]).is_none());
+    p.items.truncate(2);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    RgbaImage::from_pixel(64, 64, Rgba([20, 30, 200, 255])).save(dir.join("art/a.png")).unwrap();
+    for i in &mut p.items {
+        i.lineup.truncate(1);
+        i.layers.push(i.place("art/a.png", 1.0, [0.0, 0.0, 1.0, 1.0], &i.product().areas[0]));
+    }
+    let want =
+        Want { worn: true, prints: false, films: false, spec: false, size: 400, photo: false, ..Default::default() };
+    let mut last = 0.0;
+    let mut step = |done: f32, _: &str| {
+        assert!((last..=1.0).contains(&done), "{done} after {last}");
+        last = done;
+        true
+    };
+    let mut shelf = platen::shelf::Shelf::new(&dir);
+    let files = run(&p, &mut shelf, &mut Renderer::headless().unwrap(), want, &dir.join("out"), &mut step).unwrap();
+    let worn: Vec<_> = files.iter().filter(|f| f.to_string_lossy().contains("Worn")).collect();
+    assert_eq!(worn.len(), 1, "{files:?}");
+    let img = image::open(worn[0]).unwrap().to_rgba8();
+    let skin = share(&img, |c| c[0] > 120 && c[0].saturating_sub(c[1]) > 20 && c[1].saturating_sub(c[2]) > 8);
+    assert!(skin > 0.03, "nobody is in it: {skin}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_garment_to_turn_round_is_shared_in_every_colour_and_mockups_come_in_other_shapes() {
     use platen::export::{Want, run};
     use platen::project::{Item, Project};
