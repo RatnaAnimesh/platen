@@ -507,6 +507,9 @@ impl App {
                     choose(ui, &look, &mut self.want.size, &[(1200, "1200 px"), (2000, "2000 px"), (4000, "4000 px")]);
                     let shapes = [(1.0, "Square"), (1.25, "Post"), (16.0 / 9.0, "Story")];
                     choose(ui, &look, &mut self.want.tall, &shapes);
+                    tick(ui, &look, &mut self.want.photo, "Like a photo").on_hover_text(
+                        "Soft studio light, real shadows and the weave of the cloth. Takes a second or two for each picture",
+                    );
                     tick(ui, &look, &mut self.want.clear, "No background");
                 }
             });

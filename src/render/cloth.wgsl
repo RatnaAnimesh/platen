@@ -13,6 +13,9 @@ struct Globals {
     right: vec4f,    // camera axes; w = half extent of the view at distance 1
     up: vec4f,
     ahead: vec4f,
+    lamp: vec4f,     // a photograph, one lamp at a time: its light, w = 1
+    bounce: vec4f,   // rgb, what comes from there instead where cloth is in the way; w, how much its shadow blurs
+    paper: vec4f,    // light from all lamps on a wall, a slope and a floor; a number for this lamp
 };
 
 struct Piece {
@@ -122,6 +125,24 @@ fn shadow(world: vec3f, normal: vec3f, px: vec2f) -> f32 {
     return lit / 32.0;
 }
 
+fn photo() -> bool { return g.lamp.w > 0.0; }
+
+// Whether this lamp is seen from here. Many lamps make soft shadows, so one is nearly sharp.
+fn seen(world: vec3f, normal: vec3f, px: vec2f, wide: f32) -> f32 {
+    if dot(normal, g.light.xyz) < -0.4 { return 0.0; } // no bump of the cloth turns that far
+    let p = g.light_proj * vec4f(world + normal * 0.16, 1.0);
+    let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
+    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 1.0; }
+    let spin = noise(px + g.paper.w * 5.588) * 6.2832;
+    var lit = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let a = spin + f32(i) * 2.39996;
+        let r = sqrt((f32(i) + 0.5) / 4.0) * g.light.w * wide * g.bounce.w;
+        lit += textureSampleCompareLevel(shadow_map, shadow_cmp, uv + vec2f(cos(a), sin(a)) * r, p.z - 0.0004);
+    }
+    return lit / 4.0;
+}
+
 // --- Cloth structure ---------------------------------------------------------------------------
 
 fn hash(p: vec2f) -> f32 {
@@ -176,7 +197,8 @@ fn is_cloth(m: u32) -> bool { return m <= 3u || m == 8u; }
 
 // How visible structure of `freq` per cm is at this pixel: 1 near, 0 once it would alias.
 fn visible(uv: vec2f, freq: f32) -> f32 {
-    let w = max(length(dpdx(uv)), length(dpdy(uv)));
+    // A photograph is drawn hundreds of times, each a little to the side, so it can hold finer things.
+    let w = max(length(dpdx(uv)), length(dpdy(uv))) * select(1.0, 0.6, photo());
     return 1.0 - smoothstep(0.18, 0.55, w * freq);
 }
 
@@ -225,6 +247,7 @@ fn studio(d: vec3f, blur: f32) -> f32 {
 struct Finish { gloss: f32, blur: f32, fuzz: f32 };
 
 fn light(albedo: vec3f, n: vec3f, v: vec3f, ao: f32, sun: f32, f: Finish) -> vec3f {
+    if photo() { return light_photo(albedo, n, v, ao, sun, f); }
     let l = g.light.xyz;
     let key = clamp((dot(n, l) + 0.12) / 1.12, 0.0, 1.0) * 0.86 * sun;
     let sky = mix(0.22, 0.42, n.y * 0.5 + 0.5) * ao;
@@ -241,8 +264,22 @@ fn light(albedo: vec3f, n: vec3f, v: vec3f, ao: f32, sun: f32, f: Finish) -> vec
     return c;
 }
 
+// The share of one lamp.
+fn light_photo(albedo: vec3f, n: vec3f, v: vec3f, ao: f32, sun: f32, f: Finish) -> vec3f {
+    let gets = clamp((dot(n, g.light.xyz) + 0.04) / 1.04, 0.0, 1.0) * mix(g.bounce.rgb, g.lamp.rgb, sun);
+    let nv = clamp(dot(n, v), 0.0, 1.0);
+    var c = albedo * gets * ao;
+    c += (albedo * 0.5 + 0.03) * f.fuzz * pow(1.0 - nv, 3.0) * gets * ao;
+    if f.gloss > 0.0 {
+        let fresnel = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+        c += vec3f(fresnel * f.gloss * studio(reflect(-v, n), f.blur) * mix(0.4, 1.0, ao));
+    }
+    return c;
+}
+
 // Straight through for anything a print can hold; only highlights roll off.
 fn tone(c: vec3f) -> vec3f {
+    if photo() { return c; } // once it is all added up
     let over = max(c - 0.86, vec3f(0.0));
     return min(c, vec3f(0.86)) + 0.14 * (1.0 - exp(-over / 0.14));
 }
@@ -269,6 +306,11 @@ fn heat(v: f32) -> vec3f {
     return mix(stops[i], stops[i + 1u], at - f32(i));
 }
 
+fn sunlight(s: Surface, n: vec3f) -> f32 {
+    if photo() { return seen(s.world, n, s.clip.xy, 3.0); }
+    return mix(shadow(s.world, n, s.clip.xy), 1.0, g.fold.x);
+}
+
 @fragment
 fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     // Cloth ends where its piece does. The surface of a solid goes on, so it is trimmed to a label.
@@ -278,7 +320,7 @@ fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4
     let n0 = normalize(s.normal) * select(-1.0, 1.0, front);
     let r = relief(m, s.uv);
     var slope = r.slope * select(0.55, 0.9, m == 1u);
-    var ao = select(s.ao.y, s.ao.x, front);
+    var ao = select(select(s.ao.y, s.ao.x, front), 1.0, photo()); // the lamps find every fold themselves
     var albedo = mix(g.fabric.rgb, piece.tint.rgb, piece.tint.w);
 
     if is_cloth(m) {
@@ -318,12 +360,13 @@ fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4
     if m == 5u { finish = Finish(0.12, 0.5, 0.0); }
     if m == 6u { finish = Finish(0.45, 0.25, 0.0); }
     if m == 7u { finish = Finish(0.6, 0.1, 0.0); }
-    let sun = mix(shadow(s.world, n0, s.clip.xy), 1.0, g.fold.x);
+    let sun = sunlight(s, n0);
     let c = light(albedo, n, v, ao, sun, finish);
     var alpha = 1.0;
     if piece.stitch == 3u {
         let w = max(fwidth(cut), 1e-4);
         alpha = clamp((cut - 0.5) / w + 0.5, 0.0, 1.0);
+        if photo() { alpha = step(0.5, alpha); }
         if alpha <= 0.0 { discard; }
     }
     let at = g.view_proj * vec4f(s.world, 1.0);
@@ -363,8 +406,9 @@ fn fs_ink(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f 
     // From inside the garment the pattern is seen mirrored; a label must not be.
     if piece.inside == 1u { p.x = -p.x; }
     let tc = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    let dx = dpdx(tc);
-    let dy = dpdy(tc);
+    let fine = select(1.0, 0.5, photo());
+    let dx = dpdx(tc) * fine;
+    let dy = dpdy(tc) * fine;
     let ink = textureSampleGrad(art, art_sampler, tc, dx, dy);
     let size = 2.0 * piece.half;
     let step = 0.05 / size;
@@ -382,13 +426,13 @@ fn fs_ink(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f 
 
     let n0 = normalize(s.normal) * select(-1.0, 1.0, front);
     let v = normalize(g.eye.xyz - s.world);
-    let ao = select(s.ao.y, s.ao.x, front);
+    let ao = select(select(s.ao.y, s.ao.x, front), 1.0, photo());
     var colour = ink.rgb / ink.a;
     var alpha = ink.a;
     var slope = vec2f(0.0);
     var finish = Finish(0.0, 0.0, 0.0);
     var extra = vec3f(0.0);
-    let sun = mix(shadow(s.world, n0, s.clip.xy), 1.0, g.fold.x);
+    let sun = sunlight(s, n0);
     switch piece.method {
         case 0u: { // DTG: the knit still shows through
             slope = r.slope * 0.5;
@@ -412,7 +456,7 @@ fn fs_ink(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f 
             let along = normalize(dpx * t.dir.x + dpy * t.dir.y + vec3f(1e-6));
             let h = normalize(v + g.light.xyz);
             let glint = pow(max(1.0 - pow(dot(along, h), 2.0), 0.0), 24.0);
-            extra = (colour * 0.7 + 0.1) * glint * 0.22 * sun * ao;
+            extra = (colour * 0.7 + 0.1) * glint * 0.22 * sun * ao * select(vec3f(1.0), g.lamp.rgb, photo());
         }
         default: { // On a smooth blank the surface keeps its own shine
             if piece.material == 4u { finish = Finish(1.0, 0.0, 0.0); }
@@ -489,9 +533,18 @@ fn fs_wall(w: Wall) -> @location(0) vec4f {
         n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), k));
     }
     let at = eye + ray * t;
-    let lit = mix(shadow(at, n, w.clip.xy), 1.0, g.fold.x);
     // A breath of grain hides banding in the wide, smooth gradient.
     let grain = (hash(w.clip.xy) - 0.5) / 255.0;
+    if photo() {
+        if dot(n, g.light.xyz) <= 0.0 { return vec4f(vec3f(grain), 0.0); }
+        let back = mix(vec3f(dot(g.bounce.rgb, vec3f(1.0 / 3.0))), g.bounce.rgb, 0.2); // a print hides most of the cloth's colour
+        let gets = dot(n, g.light.xyz) * mix(back, vec3f(dot(g.lamp.rgb, vec3f(1.0 / 3.0))), seen(at, n, w.clip.xy, 22.0));
+        // No cloth here, so none in the alpha: paper keeps its colour when the highlights are rolled off.
+        let t = atan2(n.y, n.z) / 1.5708;
+        let all = g.paper.x * (1.0 - t) * (1.0 - 2.0 * t) + g.paper.y * 4.0 * t * (1.0 - t) + g.paper.z * t * (2.0 * t - 1.0);
+        return vec4f(g.backdrop.rgb * gets / all * falloff(w.ndc) + grain, 0.0);
+    }
+    let lit = mix(shadow(at, n, w.clip.xy), 1.0, g.fold.x);
     let c = g.backdrop.rgb * mix(0.62, 1.0, lit) * falloff(w.ndc) + grain;
     return vec4f(c, 1.0);
 }

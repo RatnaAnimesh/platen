@@ -360,7 +360,8 @@ sell them, after how many it has paid for itself. The numbers of pieces go on th
 Press **Export** and tick what you need. Everything goes to a new folder under `Exports`, so nothing is overwritten.
 
 - **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. Square,
-  or taller for a post or a story. “No background” makes transparent PNGs.
+  or taller for a post or a story. “Like a photo” lights them as a studio would, with soft shadows and the weave of the cloth, which
+  takes a second or two for each; without it they look as they do on screen. “No background” makes transparent PNGs.
 - **To share**: for each product, a page that anyone can open in a browser to turn it round and try its colours, and a moving picture for chats and
   posts. The page is one file and works without a connection. Some phones show attached pages as a still picture; there, send the
   moving one.

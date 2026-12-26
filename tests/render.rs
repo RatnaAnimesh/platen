@@ -154,6 +154,29 @@ fn transparent_export_has_clear_corners_and_a_solid_product() {
 }
 
 #[test]
+fn a_photograph_keeps_colours_paper_and_clear_backgrounds() {
+    let mut r = Renderer::headless().unwrap();
+    let near = |p: &Rgba<u8>, c: [u8; 3], by: i32| (0..3).all(|i| (i32::from(p[i]) - i32::from(c[i])).abs() <= by);
+    // White paper is white, and any other colour is that colour, wherever nothing throws a shadow on it.
+    for c in [[255, 255, 255], [214, 180, 160]] {
+        let mut s = scene("mug");
+        s.backdrop = Some(c);
+        let img = r.photo(&s, 160, 160).unwrap();
+        for at in [(40, 8), (80, 8), (20, 80)] {
+            assert!(near(img.get_pixel(at.0, at.1), c, 5), "{c:?} is {:?} at {at:?}", img.get_pixel(at.0, at.1));
+        }
+    }
+    let c = [200, 60, 40];
+    solid(&mut r, 1, [c[0], c[1], c[2], 255]);
+    let mut s = scene("poster");
+    s.backdrop = None;
+    s.decals.push(print(&s, "Print", 1, vec2(40.0, 40.0), Method::Print));
+    let img = r.photo(&s, 160, 160).unwrap();
+    assert!(near(img.get_pixel(80, 70), c, 26), "{:?}", img.get_pixel(80, 70));
+    assert_eq!((img.get_pixel(2, 2)[3], img.get_pixel(80, 70)[3]), (0, 255));
+}
+
+#[test]
 fn clicking_the_cloth_finds_the_pattern() {
     let r = Renderer::headless().unwrap();
     let mut s = scene("tee");
