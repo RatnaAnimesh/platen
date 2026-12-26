@@ -258,7 +258,46 @@ pub fn separate(img: &RgbaImage, inks: Vec<[u8; 3]>, blend: bool, px_per_cm: f32
             *o = if second { b } else { a };
         }
     });
+    if !blend && inks.len() > 2 {
+        map = unblended(img, &inks, &map);
+    }
     Separation { inks, map }
+}
+
+/// A soft edge between two inks runs through colours that can be nearest to a third, and would print as a hairline of
+/// it. Pixels that are more of a mix of the inks on either side than they are their own ink go to the closer of the two.
+fn unblended(img: &RgbaImage, inks: &[[u8; 3]], map: &[u8]) -> Vec<u8> {
+    let (w, h) = (img.width() as i64, i64::from(img.height()));
+    let inks: Vec<Vec3> = inks.iter().map(|c| Vec3::from(c.map(f32::from))).collect();
+    let mut out = map.to_vec();
+    out.par_iter_mut().zip(img.as_raw().par_chunks_exact(4)).enumerate().with_min_len(4096).for_each(|(i, (o, p))| {
+        let own = *o;
+        if own == 255 {
+            return;
+        }
+        let c = Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
+        let off = c.distance(inks[own as usize]);
+        if off < 8.0 {
+            return;
+        }
+        let (x, y) = (i as i64 % w, i as i64 / w);
+        let at = |x: i64, y: i64| {
+            if x < 0 || y < 0 || x >= w || y >= h { 255 } else { map[(y * w + x) as usize] }
+        };
+        for (n, (dx, dy)) in (1..4).flat_map(|n| [(1, 0), (0, 1), (1, 1), (1, -1)].map(|d| (n, d))) {
+            let (a, b) = (at(x - dx * n, y - dy * n), at(x + dx * n, y + dy * n));
+            if a == b || [a, b].iter().any(|k| *k == own || *k == 255) {
+                continue;
+            }
+            let (from, way) = (inks[a as usize], inks[b as usize] - inks[a as usize]);
+            let t = ((c - from).dot(way) / way.length_squared()).clamp(0.0, 1.0);
+            if c.distance(from + way * t) < off {
+                *o = if t < 0.5 { a } else { b };
+                return;
+            }
+        }
+    });
+    out
 }
 
 /// Apply a placement's preparation. `px_per_cm` is the picture's printed resolution.
@@ -441,6 +480,27 @@ pub fn die_cut(sheet: &RgbaImage, border_px: f32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soft_edge_between_two_inks_is_no_third() {
+        let [yellow, navy, teal] = [[0xF2, 0xB4, 0x41], [0x17, 0x31, 0x3E], [0x1F, 0x6F, 0x78]];
+        let mix = |t: f32| [0, 1, 2].map(|i| (f32::from(yellow[i]) * (1.0 - t) + f32::from(navy[i]) * t) as u8);
+        // Yellow fades to navy over three pixels; lower down a line of teal, two wide, runs between them.
+        let img = RgbaImage::from_fn(60, 40, |x, y| {
+            let [r, g, b] = match x {
+                0..30 => yellow,
+                30..32 if y >= 20 => teal,
+                30..33 if y < 20 => mix((x - 29) as f32 / 4.0),
+                _ => navy,
+            };
+            Rgba([r, g, b, 255])
+        });
+        let s = separate(&img, vec![yellow, navy, teal], false, 100.0);
+        let row = |y: usize| &s.map[y * 60..][..60];
+        assert!(row(10).iter().all(|i| *i != 2), "{:?}", &row(10)[27..36]);
+        assert!(row(30)[30..32].iter().all(|i| *i == 2), "a drawn line stays: {:?}", &row(30)[27..36]);
+        assert_eq!((row(10)[29], row(10)[33]), (0, 1));
+    }
 
     #[test]
     fn a_flat_tint_prints_flat() {
