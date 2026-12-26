@@ -56,6 +56,11 @@ pub fn oklab(rgb: [u8; 3]) -> Vec3 {
     )
 }
 
+/// Too close to the garment's colour to be told from it.
+fn like_cloth(c: [u8; 3], fabric: [u8; 3]) -> bool {
+    oklab(c).distance(oklab(fabric)) < 0.05
+}
+
 /// The colours in a picture by how much of it they cover.
 #[derive(Clone, Debug, Default)]
 pub struct Histogram {
@@ -259,10 +264,18 @@ pub fn separate(img: &RgbaImage, inks: Vec<[u8; 3]>, blend: bool, px_per_cm: f32
 /// Apply a placement's preparation. `px_per_cm` is the picture's printed resolution.
 pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 3], px_per_cm: f32) -> RgbaImage {
     let w = out.width() as usize;
-    if prep.knockout {
+    // Spot inks are opaque, so a separated design has no soft edges left either way.
+    let edges = if prep.inks > 0 && prep.edges == Edges::Keep { Edges::Harden } else { prep.edges };
+    if prep.knockout && prep.inks == 0 {
+        // Ink that has to be solid cannot be thinned to let some cloth through: it is there or it is not.
+        let solid = edges == Edges::Harden;
         let k = fabric.map(|v| LINEAR[v as usize]);
         out.par_chunks_mut(4096).for_each(|chunk| {
             for p in chunk.chunks_exact_mut(4).filter(|p| p[3] > 0) {
+                if solid {
+                    p[3] = if like_cloth([p[0], p[1], p[2]], fabric) { 0 } else { p[3] };
+                    continue;
+                }
                 let c = [0, 1, 2].map(|i| LINEAR[p[i] as usize]);
                 // The least ink that, over this cloth, still gives this colour.
                 let need = (0..3).fold(0.0_f32, |a, i| {
@@ -280,8 +293,6 @@ pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 
             }
         });
     }
-    // Spot inks are opaque, so a separated design has no soft edges left either way.
-    let edges = if prep.inks > 0 && prep.edges == Edges::Keep { Edges::Harden } else { prep.edges };
     if edges != Edges::Keep {
         let screen = Screen::new(px_per_cm, 45.0);
         let src: Vec<u8> = out.par_chunks_exact(4).map(|p| p[3]).collect();
@@ -302,13 +313,22 @@ pub fn apply(mut out: RgbaImage, prep: &Prep, palette: &[[u8; 3]], fabric: [u8; 
         });
     }
     if prep.inks > 0 && !palette.is_empty() {
-        let s = separate(&out, palette.to_vec(), prep.blend, px_per_cm);
-        let shown: Vec<[u8; 3]> =
-            s.inks.iter().enumerate().map(|(i, c)| *prep.swaps.get(&(i as u8)).unwrap_or(c)).collect();
+        let bare = |c: [u8; 3]| prep.knockout && like_cloth(c, fabric);
+        let mut inks = palette.to_vec();
+        // The garment is one more ink, and a free one.
+        if prep.knockout && !inks.iter().any(|c| bare(*c)) {
+            inks.push(fabric);
+        }
+        let shown: Vec<Option<[u8; 3]>> = palette
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Some(*prep.swaps.get(&(i as u8)).unwrap_or(c)).filter(|c| !bare(*c)))
+            .collect();
+        let s = separate(&out, inks, prep.blend, px_per_cm);
         for (p, ink) in out.chunks_exact_mut(4).zip(&s.map) {
             match shown.get(*ink as usize) {
-                Some(c) => p.copy_from_slice(&[c[0], c[1], c[2], 255]),
-                None => p.copy_from_slice(&[0; 4]),
+                Some(Some(c)) => p.copy_from_slice(&[c[0], c[1], c[2], 255]),
+                _ => p.copy_from_slice(&[0; 4]),
             }
         }
     }
@@ -485,6 +505,43 @@ mod tests {
         }
         let img = RgbaImage::from_pixel(1, 1, Rgba([26, 26, 28, 255]));
         assert_eq!(apply(img.clone(), &prep, &[], black, 118.0).get_pixel(0, 0)[3], 0, "black on black needs no ink");
+    }
+
+    #[test]
+    fn letting_the_garment_through_keeps_every_other_colour() {
+        // A design with colours close to the shirt's in brightness, the way art for dark shirts often is.
+        let colours = [[30, 110, 120], [120, 20, 40], [90, 90, 90], [240, 180, 60], [26, 26, 28]];
+        let img = RgbaImage::from_fn(100, 20, |x, _| {
+            let c = colours[x as usize / 20];
+            Rgba([c[0], c[1], c[2], 255])
+        });
+        let h = Histogram::new(&img);
+        for (inks, edges) in [(5, Edges::Keep), (5, Edges::Halftone), (0, Edges::Harden)] {
+            let prep = Prep { knockout: true, inks, edges, ..Default::default() };
+            let out = apply(img.clone(), &prep, &h.palette(inks as usize), [26, 26, 28], 118.0);
+            for (n, c) in colours.iter().enumerate() {
+                let got = out.get_pixel(n as u32 * 20 + 10, 10).0;
+                let kept = got == [c[0], c[1], c[2], 255];
+                assert!(if n == 4 { got[3] == 0 } else { kept }, "{c:?} with {inks} inks, {edges:?}: {got:?}");
+            }
+        }
+        // An ink that was the shirt's colour prints once it is swapped for another.
+        let inks = h.palette(5);
+        let black = inks.iter().position(|c| *c == [26, 26, 28]).unwrap() as u8;
+        let prep = Prep { knockout: true, inks: 5, swaps: [(black, [212, 175, 55])].into(), ..Default::default() };
+        assert_eq!(apply(img, &prep, &inks, [26, 26, 28], 118.0).get_pixel(90, 10).0, [212, 175, 55, 255]);
+    }
+
+    #[test]
+    fn a_fade_into_the_garment_is_dots_on_bare_cloth() {
+        // Half way from teal to the shirt, printed with teal alone.
+        let half = [0, 1, 2].map(|i| encode((LINEAR[[30, 110, 120][i]] + LINEAR[[26, 26, 28][i]]) / 2.0));
+        let img = RgbaImage::from_pixel(200, 200, Rgba([half[0], half[1], half[2], 255]));
+        let prep = Prep { knockout: true, inks: 1, blend: true, ..Default::default() };
+        let out = apply(img, &prep, &[[30, 110, 120]], [26, 26, 28], 118.0);
+        let ink = out.pixels().filter(|p| p[3] == 255).count() as f32 / 40_000.0;
+        assert!((ink - 0.5).abs() < 0.08, "{ink}");
+        assert!(out.pixels().all(|p| p[3] == 0 || p.0 == [30, 110, 120, 255]));
     }
 
     #[test]
