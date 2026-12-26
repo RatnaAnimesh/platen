@@ -1040,10 +1040,10 @@ impl View {
     }
 
     fn globals(&self, scene: &Scene, light: Vec3) -> Globals {
-        // Whoever wears it is larger than it, and has a shadow too.
-        let reach = scene.live.as_ref().map_or(0.0, |l| {
+        // Whoever wears it is larger than it, has a shadow too, and stands on the floor.
+        let (reach, floor) = scene.live.as_ref().map_or((0.0, self.low.y), |l| {
             let (low, high) = l.mesh.bounds();
-            low.abs().max(high.abs()).length()
+            (low.abs().max(high.abs()).length(), low.y.min(self.low.y))
         });
         let r = self.radius.max(reach) * 1.05;
         let light_view = look_to_mat4(light * r * 2.0, -light, light.any_orthonormal_vector());
@@ -1058,7 +1058,7 @@ impl View {
             fabric: to_linear(scene.color).extend(if scene.heather { 1.0 } else { 0.0 }),
             backdrop: to_linear(scene.backdrop.unwrap_or_default()).extend(self.radius * 0.42 + 2.0),
             scale: Vec4::new(s.x, s.y, self.flat_centre.x, self.flat_centre.y),
-            fold: Vec4::new(scene.unfold, 0.085, self.low.y - 0.05, 0.0),
+            fold: Vec4::new(scene.unfold, 0.085, floor - 0.05, 0.0),
             right: self.axes[0].extend(self.extent.x),
             up: self.axes[1].extend(self.extent.y),
             ahead: self.ahead.extend(0.0),

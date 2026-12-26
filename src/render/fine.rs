@@ -12,6 +12,11 @@ fn is_cloth(m: Material) -> bool {
     matches!(m, Material::Jersey | Material::Rib | Material::Fleece | Material::Canvas | Material::Twill)
 }
 
+/// Skin is rounded off as well, but it has no creases.
+fn is_soft(m: Material) -> bool {
+    is_cloth(m) || m == Material::Skin
+}
+
 /// Every place once: points of different pieces that are sewn together lie on exactly the same spot.
 fn places(m: &Mesh) -> (Vec<u32>, usize) {
     let mut known = HashMap::with_capacity(m.vertices.len());
@@ -39,7 +44,7 @@ fn split(m: &Mesh) -> Mesh {
     for (v, w) in m.vertices.iter().zip(&which) {
         spot[*w as usize] = v.pos;
     }
-    let cloth = |n: &usize| is_cloth(m.panels[*n].material);
+    let cloth = |n: &usize| is_soft(m.panels[*n].material);
     let faces =
         |n: usize| m.indices[m.panels[n].indices.start as usize..m.panels[n].indices.end as usize].chunks_exact(3);
     for n in (0..m.panels.len()).filter(cloth) {
@@ -135,7 +140,7 @@ fn face(m: &mut Mesh) {
         t.iter().for_each(|i| around[which[*i as usize] as usize].push(n as u32));
     }
     let mut done = vec![false; m.vertices.len()];
-    for p in m.panels.clone().iter().filter(|p| is_cloth(p.material)) {
+    for p in m.panels.clone().iter().filter(|p| is_soft(p.material)) {
         for c in p.indices.start as usize..p.indices.end as usize {
             let i = m.indices[c] as usize;
             let own = ways[c / 3].normalize_or_zero();

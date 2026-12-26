@@ -311,6 +311,70 @@ fn sunlight(s: Surface, n: vec3f) -> f32 {
     return mix(shadow(s.world, n, s.clip.xy), 1.0, g.fold.x);
 }
 
+// --- Whoever wears it --------------------------------------------------------------------------
+
+struct Skin { albedo: vec3f, finish: Finish };
+
+// How far inside the edge of the plain clothes underneath a point is, cm: leggings to the ankles and a top without
+// sleeves. It is measured from between the eyes, which are 18.6 above the base of the neck.
+fn underneath(p: vec3f) -> f32 {
+    let y = p.y + 18.6;
+    let neck = (length(vec2f(p.x / 11.5, min(y + 2.0, 0.0) / select(7.0, 11.0, p.z > -12.6))) - 1.0) * 10.0;
+    let arm = 16.0 + 4.5 * smoothstep(-10.0, -24.0, y) + 8.0 * smoothstep(-32.0, -44.0, y) - p.x;
+    return min(min(neck, arm), y + 129.0);
+}
+
+// `s.uv` and `s.edge.x` are where on a face it is, cm from between the eyes; `s.edge.y` tells an
+// eyeball; `s.ao.y` is how much hair there is.
+fn skin(s: Surface) -> Skin {
+    if s.edge.y > 1.0 {
+        let r = length(s.uv) + step(s.edge.x, 0.0) * 2.0;
+        let iris = mix(vec3f(0.10, 0.045, 0.02), vec3f(0.02, 0.01, 0.008), smoothstep(0.30, 0.37, r));
+        let c = mix(vec3f(0.004), iris, smoothstep(0.13, 0.16, r));
+        // The upper lid throws a shadow.
+        let shade = 1.0 - 0.6 * smoothstep(0.0, 0.32, s.uv.y);
+        return Skin(mix(c, vec3f(0.60, 0.54, 0.50), smoothstep(0.36, 0.41, r)) * shade, Finish(1.0, 0.0, 0.0));
+    }
+    let p = vec3f(abs(s.uv.x), s.uv.y, s.edge.x);
+    let plain = underneath(p);
+    if plain > 0.0 {
+        return Skin(vec3f(0.085, 0.087, 0.095) * (1.0 - 0.35 * smoothstep(0.25, 0.0, plain)), Finish(0.0, 0.0, 0.6));
+    }
+    let q = vec2f(s.uv.x, p.y);
+    var c = piece.tint.rgb * (0.95 + 0.10 * smooth_noise(q * 1.3 + p.z));
+    var finish = Finish(0.35, 0.6, 0.1);
+    // More blood under thin skin: cheeks, nose and ears.
+    let red = exp(-dot((p.xy - vec2f(4.2, -3.6)) / 2.2, (p.xy - vec2f(4.2, -3.6)) / 2.2)) * 0.5
+        + exp(-dot((p - vec3f(0.0, -3.9, 4.4)) / 1.5, (p - vec3f(0.0, -3.9, 4.4)) / 1.5)) * 0.4
+        + smoothstep(7.4, 8.6, p.x) * 0.4;
+    c *= mix(vec3f(1.0), vec3f(1.04, 0.84, 0.80), red);
+    if p.z > 0.0 {
+        // Lips: two bows over the line of the mouth and one under it.
+        let x = p.x / 2.7;
+        let top = -7.45 + 0.95 * (1.0 - x * x) - 0.18 * exp(-x * x * 40.0);
+        let low = -7.45 - 1.05 * sqrt(max(1.0 - x * x, 0.0));
+        let lip = smoothstep(-0.12, 0.12, min(top - p.y, p.y - low)) * smoothstep(1.02, 0.9, x);
+        c = mix(c, piece.tint.rgb * vec3f(0.88, 0.60, 0.57), lip * 0.7);
+        finish.gloss += lip * 0.25;
+    }
+    // Brows: short hairs along an arch.
+    let arch = 1.85 + 0.45 * sin(clamp((p.x - 1.4) / 4.6, 0.0, 1.0) * 2.7);
+    let wide = 0.44 * smoothstep(1.0, 1.9, p.x) * smoothstep(6.4, 3.4, p.x) + 0.01;
+    let strand = 0.55 + 0.45 * smooth_noise(vec2f(p.x * 2.0 - p.y * 3.0, p.y * 9.0 + p.x * 4.0));
+    let brow = select(0.0, smoothstep(wide, wide * 0.45, abs(p.y - arch)) * strand, p.z > -4.0 && p.x > 1.1 && p.x < 5.7);
+    let tuft = smooth_noise(vec2f(atan2(s.uv.x, p.z + 7.0) * 26.0, p.y * 2.2)) * 0.6 + smooth_noise(vec2f(q.x, p.z) * 7.0) * 0.4;
+    let hair = smoothstep(0.25, 0.75, s.ao.y + (tuft - 0.5) * 0.9 * step(0.02, s.ao.y));
+    let dark = vec3f(0.035, 0.022, 0.016);
+    c = mix(c, dark * (0.6 + 0.9 * tuft), hair);
+    c = mix(c, dark * 1.3, brow * 0.85);
+    // Lashes, as a line along the upper lid.
+    let lid = vec2f((p.x - 3.3) / 1.55, p.y / select(0.62, 0.75, p.y > 0.0));
+    let lash = smoothstep(0.34, 0.1, abs(length(lid) - 0.95)) * smoothstep(-0.25, 0.3, lid.y) * step(0.0, p.z);
+    c = mix(c, dark, lash * 0.75);
+    if hair > 0.5 { finish = Finish(0.15, 0.7, 0.5); }
+    return Skin(c, finish);
+}
+
 @fragment
 fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     // Cloth ends where its piece does. The surface of a solid goes on, so it is trimmed to a label.
@@ -356,6 +420,12 @@ fn fs_cloth(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4
     let n = bend(n0, dpdx(s.world), dpdy(s.world), dpdx(s.uv), dpdy(s.uv), slope);
     let v = normalize(g.eye.xyz - s.world);
     var finish = Finish(0.0, 0.0, 1.0);
+    if m == 10u {
+        let who = skin(s);
+        albedo = who.albedo;
+        finish = who.finish;
+        ao = s.ao.x;
+    }
     if m == 4u { finish = Finish(1.0, 0.0, 0.0); }
     if m == 5u { finish = Finish(0.12, 0.5, 0.0); }
     if m == 6u { finish = Finish(0.45, 0.25, 0.0); }

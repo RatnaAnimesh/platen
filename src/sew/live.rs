@@ -4,13 +4,15 @@
 //! rests when nothing moves.
 
 use super::bake;
-use super::body::{Body, CHEST, Form, HIPS, Pose, WAIST};
+use super::body::{Body, CHEST, Form, HIPS, Pose, Side, WAIST};
 use super::cloth::{Cloth, Fall, Garment, length};
 use super::design::Design;
+use super::person;
 use super::place::Spot;
 use super::trim::{self, Trims};
 use crate::mesh::{Material, Mesh, Vertex};
 use glam::{Vec2, Vec3, Vec3Swizzles};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -114,6 +116,8 @@ pub struct Look {
 
 /// The name of the panel that is the body.
 pub const SKIN: &str = "the body";
+/// The colour of it.
+const TAN: [u8; 3] = [0xC2, 0x98, 0x7E];
 
 pub struct Tailor {
     tx: mpsc::Sender<Order>,
@@ -188,6 +192,45 @@ impl Work {
         let mut coarse = Self::new(design.clone(), spacing.max(COARSE), None)?;
         coarse.cloth.drape(body);
         if spacing >= COARSE { Ok(coarse) } else { Self::new(design, spacing, Some(&coarse)) }
+    }
+
+    /// Nobody lets sleeves hang over their hands. They are pushed up to the wrists, and gather along the forearms.
+    fn push_up(&mut self, body: &Body) {
+        let figure = body.figure();
+        let (mut held, mut slid) = (vec![], vec![]);
+        for (n, spot) in [Spot::LeftArm, Spot::RightArm].into_iter().enumerate() {
+            let [elbow, wrist] = [1, 2].map(|k| Side::mirror(n, figure.sides[n].joints[k]) * figure.s);
+            let down = (wrist - elbow).normalize();
+            let mut on: BTreeMap<usize, bool> = BTreeMap::new();
+            for (p, cut) in self.design.pieces.iter().zip(&self.cloth.pieces).filter(|(p, _)| p.spot == spot) {
+                let rib = self.design.fabrics[p.fabric].material == Material::Rib;
+                cut.verts.clone().for_each(|i| *on.entry(self.cloth.particle[i]).or_default() |= rib);
+            }
+            let along = |i: usize| (self.cloth.pos[i] - wrist).dot(down);
+            let end = on.keys().map(|i| along(*i)).fold(f32::MIN, f32::max);
+            let up = end - 0.5;
+            if up <= 0.0 {
+                continue; // short enough
+            }
+            let holds = |i: usize, rib: bool| rib || along(i) > end - 2.0;
+            let off = |i: usize| self.cloth.pos[i] - wrist - down * along(i);
+            let round: Vec<Vec3> = on.iter().filter(|(i, rib)| holds(**i, **rib)).map(|(i, _)| off(*i)).collect();
+            let aside = round.iter().sum::<Vec3>() / round.len() as f32;
+            for (i, rib) in on {
+                let (was, t) = (self.cloth.pos[i], along(i));
+                if holds(i, rib) {
+                    let off = (off(i) - aside).clamp_length_max(if rib { 4.2 } else { 5.0 });
+                    held.push((i, was, wrist + down * (t - up) + off));
+                } else {
+                    slid.push((i, down * -up * (1.0 - (end - t - 6.0) / 38.0).clamp(0.0, 1.0)));
+                }
+            }
+        }
+        for step in 1..=20_u8 {
+            self.cloth.held.extend(held.iter().map(|(i, was, to)| (*i, was.lerp(*to, f32::from(step) / 20.0))));
+            slid.iter().for_each(|(i, by)| self.cloth.pos[*i] += *by / 20.0);
+            self.cloth.fall(body, Fall::SWAY, 0.03);
+        }
     }
 
     /// Let it come to rest where it hangs, and bake it, unless it is called off.
@@ -538,11 +581,13 @@ impl Room {
                     self.skin.insert((body, v, i))
                 }
             };
-            let (first, base) = (mesh.indices.len() as u32, mesh.vertices.len() as u32);
-            mesh.vertices.extend_from_slice(skin);
-            mesh.indices.extend(on.iter().map(|i| i + base));
-            bake::finish_panel(&mut mesh, SKIN, Material::Paper, first, Vec2::ZERO);
-            tints.push(Some([0xB9, 0xB4, 0xAE]));
+            let mut skin = skin.clone();
+            if body.is_grown() {
+                let figure = body.figure();
+                let near = mesh.around(&figure.ends());
+                person::tuck(&mut skin, &figure, false, |from, way| near.raycast(from, way).map(|hit| hit.2));
+            }
+            tints.push(Some(join(&mut mesh, &skin, on, body.is_grown())));
         }
         let girths = [CHEST, WAIST, HIPS].map(|y| w.girth(y * d.body.scale()));
         let mid = middle(frame);
@@ -585,6 +630,46 @@ impl Room {
             }
         }
     }
+}
+
+/// Add a body to the garment on it, and say what colour it is.
+fn join(mesh: &mut Mesh, skin: &[Vertex], on: &[u32], person: bool) -> [u8; 3] {
+    let (first, base) = (mesh.indices.len() as u32, mesh.vertices.len() as u32);
+    mesh.vertices.extend_from_slice(skin);
+    mesh.indices.extend(on.iter().map(|i| i + base));
+    // A mannequin is grey all over.
+    let (what, rgb) = if person { (Material::Skin, TAN) } else { (Material::Paper, [0xB9, 0xB4, 0xAE]) };
+    bake::finish_panel(mesh, SKIN, what, first, Vec2::ZERO);
+    rgb
+}
+
+/// The garment on whoever it was cut for, standing at ease, to take a picture of.
+pub fn worn(d: &Arc<Design>, spacing: f32) -> Result<Look, String> {
+    let rest = d.body.rest();
+    let ease = Body { pose: Pose::EASE, ..rest };
+    let mut w = Work::dressed(d.clone(), &rest, spacing)?;
+    let at = |i: u8| rest.toward(&ease, f32::from(i) / 20.0);
+    (0..20).for_each(|i| w.cloth.sway(&at(i), &at(i + 1), Fall::SWAY, 0.03));
+    w.push_up(&ease);
+    (0..5).for_each(|_| w.cloth.fall(&ease, Fall::SETTLE, 0.16));
+    w.cloth.smooth(2);
+    let (mut mesh, was) = w.baked();
+    let mut tints: Vec<_> = w.design.pieces.iter().map(|p| w.design.fabrics[p.fabric].rgb).collect();
+    tints.extend(mesh.panels[tints.len()..].iter().map(|p| trim::tint(p.name)));
+    // Hands are wider than the figure's, which is all the cloth knows of. What would come through it stays under it.
+    let (mut skin, on) = ease.skin();
+    person::tuck(&mut skin, &ease.figure(), true, |from, way| mesh.raycast(from - was, way).map(|hit| hit.2));
+    let mut frame = mesh.bounds();
+    if frame.1.y + was.y > CHEST {
+        frame.1.y = frame.1.y.max(31.0 * ease.scale() - was.y); // with the head
+    }
+    let shift = middle(frame);
+    let middle = shift + was;
+    mesh.vertices.iter_mut().for_each(|v| v.pos -= shift);
+    skin.iter_mut().for_each(|v| v.pos -= middle);
+    let frame = (frame.0 - shift, frame.1 - shift);
+    tints.push(Some(join(&mut mesh, &skin, &on, ease.is_grown())));
+    Ok(Look { design: Some(w.design.clone()), mesh: Arc::new(mesh), tints, frame, middle, ..Look::default() })
 }
 
 /// Cut away of a mesh what is in front of a plane.
@@ -691,6 +776,27 @@ mod tests {
             }
             assert!(began.elapsed() < Duration::from_secs(120), "that never happened");
         }
+    }
+
+    #[test]
+    fn sleeves_end_at_the_wrists_of_whoever_wears_them() {
+        let d = Arc::new(blocks::start("Hoodie").unwrap());
+        let look = worn(&d, 3.0).unwrap();
+        let (figure, scale) = (Body { pose: Pose::EASE, ..d.body.rest() }.figure(), d.body.scale());
+        let skin = look.mesh.panels.iter().find(|p| p.name == SKIN).expect("somebody wears it");
+        assert_eq!(skin.material, Material::Skin);
+        for (n, name) in ["left cuff", "right cuff"].into_iter().enumerate() {
+            let cuff = look.mesh.panels.iter().find(|p| trim::owner(p.name) == name).expect("it has cuffs");
+            let [elbow, wrist] = [1, 2].map(|k| Side::mirror(n, figure.sides[n].joints[k]) * scale);
+            let on = &look.mesh.indices[cuff.indices.start as usize..cuff.indices.end as usize];
+            let end = on
+                .iter()
+                .map(|i| (look.mesh.vertices[*i as usize].pos + look.middle - wrist).dot((wrist - elbow).normalize()))
+                .fold(f32::MIN, f32::max);
+            assert!((-1.5..3.0).contains(&end), "the {name} ends {end:.1} cm past the wrist");
+        }
+        let top = look.mesh.vertices.iter().map(|v| v.pos.y).fold(f32::MIN, f32::max);
+        assert!(top <= look.frame.1.y, "the head is cut off");
     }
 
     #[test]
