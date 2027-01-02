@@ -17,8 +17,9 @@ What was read:
 | [Marvelous Designer’s public manual](https://www.marvelousdesigner.com/manuals) and [CLO’s list of features](https://www.clo3d.com/en/clo/features) | What people expect to be able to do, and in which order |
 | [What is inside a pattern file](https://minervapatterns.com/blog/dxf-layers-and-entities-what-is-inside-a-pattern-file), [AAMA and ASTM compared](https://minervapatterns.com/blog/dxf-aama-vs-dxf-astm), [NISTIR 5969](https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5969.pdf) | DXF as the apparel industry writes it |
 | Macklin and others, *XPBD* (2016) and *Small Steps in Physics Simulation* (2019) | Moving the cloth |
+| [MakeHuman’s shapes](https://github.com/makehumancommunity/makehuman) (commit a8bc2d5): the base mesh, its rig, adult targets and the eyes, which are CC0, © 2020 Data Collection AB, Joel Palmius, Jonas Hauquier. None of its program, which is under the AGPL | What people look like |
 
-The garments, bodies, cloths, words and pictures are Platen’s own. Anyone who adds to this part should keep to the same rule, and add what they
+Besides those shapes, the garments, bodies, cloths, words and pictures are Platen’s own. Anyone who adds to this part should keep to the same rule, and add what they
 read to the table. Programs under the GPL that do similar things (Seamly, Valentina, Patro) may be used, but not copied from.
 
 ## What it covers
@@ -36,7 +37,7 @@ in Platen, in whatever way.
 | Edit 3D garment | 4 | 24 | Simulation, pulling, leaving a piece out, holding one still. Not: pressing, sculpting, lacing, knots, fraying |
 | Garment properties | 7 | 9 | Elastic, tape, layers, shrinking, air pressure, interfacing, folds |
 | Arrangement | 3 | 19 | Places on the body with an offset, starting again. Not: placing by hand in 3D, places of your own |
-| Avatar | 4 | 31 | Measurements, hiding it, poses, a walk. Not: faces, hair, shoes, motions from a file, avatars of your own |
+| Avatar | 4 | 31 | Measurements, hiding it, poses, a walk. Not: other faces and hair, shoes, motions from a file, avatars of your own |
 | Measure | 3 | 16 | The body and the garment round chest, waist and hips, and a tape between any two spots. Not: tapes that stay |
 | Graphic | 4 | 11 | Artwork is what the rest of Platen is for |
 | Select mesh, pin | 3 | 8 | Pins |

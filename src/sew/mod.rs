@@ -10,6 +10,7 @@ pub mod body;
 pub mod cloth;
 pub mod design;
 pub mod live;
+mod person;
 pub mod place;
 pub mod tools;
 pub mod trim;

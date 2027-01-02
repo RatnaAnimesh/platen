@@ -185,7 +185,8 @@ Press **Add your own…** under the list of products and choose what to start fr
 file. Or open a T-shirt, long sleeve, sweatshirt, hoodie or tote and press **Change its pattern…** in the tag.
 
 The **Pattern** tab has the cutting table on the left, the garment on a body in the middle, and the settings on the right. Whatever
-you change on the table, the cloth follows within moments.
+you change on the table, the cloth follows within moments. When you stop, the garment is put on afresh, so how it hangs depends on
+its pattern and never on what you tried before.
 
 | On the table | |
 | --- | --- |
@@ -205,7 +206,7 @@ draw where it is sewn, and the thin line outside is where it is cut.
 
 | On the body | |
 | --- | --- |
-| **Turn**, **Pull**, **Pin** | What a drag on the garment does: turn it, tug at the cloth, or hold a spot in place |
+| **Turn**, **Pull**, **Pin** | What a drag on the garment does: turn it, tug at the cloth, or hold a spot in place. A tug lasts until the pattern changes, a pin stays |
 | **Tape** | Drag from one spot to another to see how far apart they are |
 | **Show: Stretch** | How much longer the cloth is than it was cut, up to 20% |
 | **Show: Tightness** | The same, against what this cloth can take |
@@ -219,7 +220,7 @@ With nothing chosen, the tag has what concerns the whole garment:
 - **Cloth**: eleven to start from, each with its weight, thickness, stretch both ways, firmness and stiffness. A garment can use several, each with
   a colour of its own. The numbers are typical ones. For a cloth you have, set its weight and stretch from the supplier’s sheet.
 - **Sewing**: **Sew up what fits together** finds the seams of a pattern that came without them. Look them over: it goes by how long edges are and how close
-  they lie on the body. **Put on again** sews the garment afresh from flat pieces, if the cloth got caught somewhere.
+  they lie on the body. **Put on again** sews the garment afresh from flat pieces, after you pulled at it for instance.
   **Wear another garment over it…** puts a second one on top.
 - **Worn by**: ten bodies, or measurements of your own, in one of several poses or your own. Below that is how far it is round the garment,
   and how much more than the body.
@@ -361,7 +362,9 @@ Press **Export** and tick what you need. Everything goes to a new folder under `
 
 - **Mockups**: each product, colour and printed side, plus one at an angle and a sheet comparing the colours. Square,
   or taller for a post or a story. “Like a photo” lights them as a studio would, with soft shadows and the weave of the cloth, which
-  takes a second or two for each; without it they look as they do on screen. “No background” makes transparent PNGs.
+  takes a second or two for each; without it they look as they do on screen. “Worn by someone” adds a picture of
+  every garment and colour on a person of its size. The garment is sewn and put on for that, which takes a while.
+  “No background” makes transparent PNGs.
 - **To share**: for each product, a page that anyone can open in a browser to turn it round and try its colours, and a moving picture for chats and
   posts. The page is one file and works without a connection. Some phones show attached pages as a still picture; there, send the
   moving one.

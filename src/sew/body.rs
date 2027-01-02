@@ -41,6 +41,17 @@ impl Pose {
         apart: 0.0,
     };
 
+    /// As somebody stands who is having a picture taken.
+    pub const EASE: Self = Self {
+        spread: [-15.0, -13.0],
+        reach: [-9.0, -5.0],
+        elbow: [30.0, 26.0],
+        turn: [12.0; 2],
+        step: [7.0, -3.0],
+        knee: [3.0, 4.0],
+        ..Self::REST
+    };
+
     fn both(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
         let two = |a: [f32; 2], b: [f32; 2]| [f(a[0], b[0]), f(a[1], b[1])];
         Self {
@@ -229,6 +240,9 @@ fn rows(y: f32) -> (f32, f32, f32) {
 }
 
 impl Body {
+    /// How high the legs turn.
+    pub(super) const HIP: f32 = LEG[0].y;
+
     /// Size against the mannequin the rows describe.
     pub fn scale(&self) -> f32 {
         self.height / BASE.height
@@ -351,23 +365,24 @@ impl Body {
 
 pub struct Figure {
     body: Body,
-    s: f32,
+    pub(super) s: f32,
     /// Left, and right as its mirror image.
-    sides: [Side; 2],
+    pub(super) sides: [Side; 2],
     posed: bool,
-    thigh: f32,
-    thick: f32,
+    /// How much thicker than the mannequin's the legs and the arms are.
+    pub(super) thigh: f32,
+    pub(super) thick: f32,
 }
 
-struct Side {
+pub(super) struct Side {
     /// Shoulder, elbow, wrist, hip, knee and ankle.
-    joints: [Vec3; 6],
-    palm: [Vec3; 2],
-    foot: [Vec3; 2],
+    pub(super) joints: [Vec3; 6],
+    pub(super) palm: [Vec3; 2],
+    pub(super) foot: [Vec3; 2],
 }
 
 impl Side {
-    fn mirror(n: usize, p: Vec3) -> Vec3 {
+    pub(super) fn mirror(n: usize, p: Vec3) -> Vec3 {
         if n == 0 { p } else { vec3(-p.x, p.y, p.z) }
     }
 }
@@ -435,6 +450,15 @@ impl Figure {
             }
         }
         best.1 * to.s
+    }
+
+    /// Its hands and feet, and how far around their middles they reach.
+    pub(super) fn ends(&self) -> [(Vec3, f32); 4] {
+        let at = |n: usize, [a, b]: [Vec3; 2]| {
+            (Side::mirror(n, (a + b) / 2.0) * self.s, (a.distance(b) / 2.0 + 9.0) * self.s)
+        };
+        let [l, r] = &self.sides;
+        [at(0, l.palm), at(1, r.palm), at(0, l.foot), at(1, r.foot)]
     }
 
     /// How far it reaches to either side, down, up, back and forward.
@@ -505,11 +529,21 @@ impl Still {
 }
 
 impl Body {
-    /// Something to look at: the surface of the field, by the cells it runs through.
+    /// Nobody measured children for the shapes of [`super::person`].
+    pub fn is_grown(&self) -> bool {
+        self.height >= 150.0
+    }
+
+    /// Something to look at: somebody, or for a child a mannequin.
     pub fn skin(&self) -> (Vec<Vertex>, Vec<u32>) {
         if self.form != Form::Person {
             return (vec![], vec![]);
         }
+        if self.is_grown() { super::person::skin(self) } else { self.mannequin() }
+    }
+
+    /// The surface of the field, by the cells it runs through.
+    fn mannequin(&self) -> (Vec<Vertex>, Vec<u32>) {
         const CELL: f32 = 1.6;
         let figure = self.figure();
         let (lo, hi) = figure.room();
@@ -639,7 +673,7 @@ mod tests {
     #[test]
     fn the_skin_is_closed_and_faces_out() {
         let b = PEOPLE[6].1;
-        let (v, i) = b.skin();
+        let (v, i) = b.mannequin();
         let mut sides = std::collections::HashMap::new();
         for t in i.chunks_exact(3) {
             let [p, q, r] = [0, 1, 2].map(|k| v[t[k] as usize]);

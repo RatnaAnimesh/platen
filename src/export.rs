@@ -13,7 +13,8 @@ use crate::products::{Area, INCH, Method, Product};
 use crate::project::{Dye, Item, Layer, Project, scene};
 use crate::render::{Camera, Renderer, Scene};
 use crate::sew::body::Form;
-use crate::sew::live;
+use crate::sew::design::Design;
+use crate::sew::{blocks, live};
 use crate::shelf::{Art, Shelf, id};
 use crate::spin;
 use glam::vec2;
@@ -40,6 +41,8 @@ pub struct Want {
     pub clear: bool,
     /// Mockups in the light of a studio, which takes a little longer.
     pub photo: bool,
+    /// A mockup of every garment on somebody as well. It has to be sewn for that first.
+    pub worn: bool,
 }
 
 impl Default for Want {
@@ -55,6 +58,7 @@ impl Default for Want {
             tall: 1.0,
             clear: false,
             photo: true,
+            worn: false,
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn run(
     for i in &items {
         let areas = i.product().areas.iter().filter(|a| print::layers(i, a).next().is_some()).count();
         total += i.lineup.len() * shots(i).len() * usize::from(want.mockups);
+        total += i.lineup.len() * usize::from(want.mockups && want.worn && wearable(i).is_some());
         total += (i.lineup.len() + 1) * usize::from(want.spin);
         total += areas * (usize::from(want.prints) + usize::from(want.films));
         total += i.lineup.len() * usize::from(want.prints && print::all_over(i).next().is_some());
@@ -176,6 +181,31 @@ pub fn run(
                     if drawn.len() >= 8 {
                         write(&mut drawn)?;
                     }
+                }
+            }
+        }
+        if want.mockups
+            && want.worn
+            && let Some(design) = wearable(item)
+        {
+            let dir = folder("Mockups")?;
+            let mut on = None; // sewn once, for all colours
+            for dye in &item.lineup {
+                let title = format!("{} - {} - Worn", product.name, dye.name);
+                tick(&title)?;
+                let look = match &on {
+                    Some(look) => Arc::clone(look),
+                    None => on.insert(Arc::new(live::worn(&design, live::FINE)?)).clone(),
+                };
+                r.keep_art(|_| false);
+                let path = dir.join(file_name(&title, "png"));
+                let mut s = dressed(r, shelf, item, dye, shots(item)[0].1)?;
+                (s.backdrop, s.live) = ((!want.clear).then_some(project.backdrop), Some(look));
+                let tall = (want.size as f32 * want.tall).round() as u32;
+                drawn.push((path.clone(), picture(r, &s, want.size, tall, want.photo)?));
+                files.push(path);
+                if drawn.len() >= 8 {
+                    write(&mut drawn)?;
                 }
             }
         }
@@ -328,6 +358,16 @@ pub fn pattern(item: &Item, out: &Path) -> Result<Vec<PathBuf>, String> {
 fn write_file(path: &Path, data: Vec<u8>) -> Result<PathBuf, String> {
     std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path.into())
+}
+
+/// The pattern of a garment that somebody can wear, in the size on show.
+pub fn wearable(item: &Item) -> Option<Arc<Design>> {
+    let design = match &item.own {
+        Some(o) => o.design.clone()?,
+        None => Arc::new(blocks::start(blocks::of(item.product().id)?)?),
+    };
+    let size = design.sizes.iter().position(|s| *s == item.size).unwrap_or(design.base);
+    (design.body.form == Form::Person).then(|| Arc::new(design.sized(size)))
 }
 
 /// The garment on somebody who walks, as a .glb that goes round and round. It has to be sewn and worn for it first.

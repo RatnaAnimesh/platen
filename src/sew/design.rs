@@ -1386,7 +1386,8 @@ impl Design {
             (f.rgb, f.name) = (None, String::new());
         }
         let mut h = DefaultHasher::new();
-        (d.base, serde_json::to_string(&d).expect("plain data")).hash(&mut h);
+        // Garments are kept with this number. With 1 some were kept torn; one more has all of them sewn again.
+        (2, d.base, serde_json::to_string(&d).expect("plain data")).hash(&mut h);
         h.finish()
     }
 

@@ -50,7 +50,7 @@ unsaved drawing is already on the shirt. And if no blank is quite right, cut and
 
 ![One design covering a whole T-shirt, hoodie, long sleeve, tote bag and sweatshirt, running across their seams](docs/images/allover.jpg)
 
-![The Pattern tab: the flat pieces of a hoodie on the left, the hoodie on a mannequin in the middle, its cloth, wearer and sizes on the right](docs/images/pattern.jpg)
+![The Pattern tab: the flat pieces of a hoodie on the left, the hoodie on somebody in the middle, its cloth, wearer and sizes on the right](docs/images/pattern.jpg)
 
 | Every colour you sell | What to fix before printing |
 | --- | --- |
@@ -136,7 +136,8 @@ platen add bottle.glb my-project --height 24 --art logo.svg
 ## Licence
 
 [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. The typeface is
-[Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](assets/fonts/OFL.txt).
+[Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](assets/fonts/OFL.txt). The people who wear the
+garments are made from [MakeHuman](https://github.com/makehumancommunity/makehuman)’s shapes, which are in the public domain (CC0).
 
 Platen is an independent project. It is not affiliated with ArtCraft, the makers of PhotoCraft and VectorCraft, or
 with Adobe, CLO Virtual Fashion, Bella+Canvas or any printer. Garment sizes follow published size charts. Ask your printer

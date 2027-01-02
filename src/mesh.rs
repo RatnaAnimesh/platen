@@ -35,12 +35,14 @@ pub enum Material {
     Vinyl = 7,
     Twill = 8,
     Cord = 9,
+    /// Of whoever wears it: the colour is the skin's, and the shader draws the face.
+    Skin = 10,
 }
 
 impl Material {
     fn from_u8(v: u8) -> Option<Self> {
         use Material::*;
-        [Jersey, Rib, Fleece, Canvas, Ceramic, Paper, Wood, Vinyl, Twill, Cord].get(v as usize).copied()
+        [Jersey, Rib, Fleece, Canvas, Ceramic, Paper, Wood, Vinyl, Twill, Cord, Skin].get(v as usize).copied()
     }
 }
 
@@ -235,6 +237,20 @@ impl Mesh {
                 (a.pos * w + b.pos * u + c.pos * v, (a.normal * w + b.normal * u + c.normal * v).normalize_or_zero())
             })
         })
+    }
+
+    /// Only what is within some distance of any of these points.
+    pub fn around(&self, spots: &[(Vec3, f32)]) -> Self {
+        let near: Vec<bool> =
+            self.vertices.iter().map(|v| spots.iter().any(|(at, r)| v.pos.distance_squared(*at) < r * r)).collect();
+        let (mut panels, mut indices) = (vec![], vec![]);
+        for p in &self.panels {
+            let first = indices.len() as u32;
+            let of = &self.indices[p.indices.start as usize..p.indices.end as usize];
+            indices.extend(of.chunks_exact(3).filter(|t| t.iter().any(|i| near[*i as usize])).flatten());
+            panels.push(Panel { indices: first..indices.len() as u32, ..p.clone() });
+        }
+        Self { vertices: self.vertices.clone(), indices, panels }
     }
 
     /// The nearest surface point a ray meets: panel index, pattern position and distance.

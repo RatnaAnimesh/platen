@@ -776,6 +776,15 @@ impl Cloth {
         }
     }
 
+    /// Go part of the way to where the same net hangs in another one. Says how far the farthest still has to go.
+    pub fn ease(&mut self, to: &Cloth) -> f32 {
+        let all = self.pos.iter_mut().zip(&to.pos).map(|(p, q)| {
+            *p = p.lerp(*q, 0.35);
+            p.distance(*q)
+        });
+        all.fold(0.0, f32::max)
+    }
+
     /// Where a point of a piece hangs. Beyond the cloth, where it would if there were more of it.
     fn locate(&self, piece: &Cut, at: Vec2) -> Option<Vec3> {
         let tris = &self.tris[piece.tris.clone()];
@@ -950,6 +959,7 @@ impl Cloth {
             let tucked = !how.touches && body.form == Form::Person;
             let (lift, layer, top) = (&self.lift, &self.layer, self.layer.iter().max().copied().unwrap_or(0));
             let measured = self.still_body.as_ref().filter(|_| !moves);
+            let near = |p: Vec3, reach: f32| measured.map_or_else(|| figure.sample(p, reach), |m| m.sample(p, reach));
             let all = self.pos.par_iter_mut().zip(self.press.par_iter_mut()).enumerate().with_min_len(256);
             all.for_each(|(i, (p, press))| {
                 *press *= 1.0 - dt * 8.0;
@@ -963,8 +973,7 @@ impl Cloth {
                 {
                     *p -= normal * ((d - lift[i] - 1.0) * 0.05).min(90.0 * dt);
                 }
-                let near = measured.map_or_else(|| figure.sample(*p, lift[i]), |m| m.sample(*p, lift[i]));
-                let Some((d, normal)) = near else { return };
+                let Some((d, normal)) = near(*p, lift[i]) else { return };
                 let depth = lift[i] - d;
                 if depth > 0.0 {
                     *p += normal * depth;
@@ -976,6 +985,22 @@ impl Cloth {
                     *p -= side * (depth / side.length().max(1e-6)).clamp(0.35, 1.0);
                 }
             });
+            // A hand is thinner than a stretched mesh of the net is wide, and would slip through it.
+            let hit = |s: &Spring| {
+                let (a, b) = (self.pos[s.a], self.pos[s.b]);
+                let wide = (s.rest * 1.3).max(self.spacing);
+                if a.distance_squared(b) < wide * wide {
+                    return None;
+                }
+                let off = lift[s.a].min(lift[s.b]);
+                let (d, out) = near((a + b) / 2.0, off)?;
+                (d < off).then(|| (s.a, s.b, out * (off - d)))
+            };
+            let hits: Vec<_> = self.springs.par_iter().with_min_len(1024).filter_map(hit).collect();
+            for (a, b, push) in hits {
+                self.pos[a] += push * weight[a];
+                self.pos[b] += push * weight[b];
+            }
             let top = 400.0; // cm/s, so a badly placed piece cannot explode
             for i in 0..n {
                 self.vel[i] = ((self.pos[i] - prev[i]) / dt).clamp_length_max(top) * keep;
@@ -1112,6 +1137,27 @@ impl Cloth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many sides of the net run through the body, from one side of an arm to the other. Cloth that is pinched
+    /// between an arm and the trunk is no such case.
+    fn snags(c: &Cloth, body: &Body) -> usize {
+        let figure = body.figure();
+        let depth = |p: Vec3| figure.sample(p, 0.0).map_or(0.0, |s| -s.0);
+        let through = |s: &&Spring| {
+            let (a, b) = (c.pos[s.a], c.pos[s.b]);
+            depth((a + b) / 2.0) > 0.8 && depth(a) < 0.5 && depth(b) < 0.5
+        };
+        c.springs.iter().filter(through).count()
+    }
+
+    #[test]
+    fn no_arm_goes_through_a_sleeve() {
+        let mut d = super::super::blocks::start("Hoodie").unwrap();
+        d.body.pose = super::super::body::POSES.iter().find(|p| p.0 == "Arms up").unwrap().1;
+        let mut c = Cloth::sew(&mut d.cut(), 2.0).unwrap();
+        c.drape(&d.body);
+        assert_eq!(snags(&c, &d.body), 0);
+    }
 
     #[test]
     fn everything_that_touches_is_found() {

@@ -124,6 +124,7 @@ impl App {
         });
         if let Some(name) = naming(ui, "Product name", own_name, f32::INFINITY) {
             let name = self.project.free_product(&name, which);
+            self.table.on = Some((which, name.clone()));
             self.project.item_mut().alter(|o| o.name = name);
         }
 

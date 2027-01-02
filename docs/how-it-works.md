@@ -31,6 +31,7 @@ One Rust crate: a library that does the work, and a program with a window and a 
 | [`src/update.rs`](../src/update.rs) | Replacing an installed Platen with the newest release |
 | [`src/app/`](../src/app) | The window, in [egui](https://github.com/emilk/egui) |
 | [`examples/sew/`](../examples/sew) | Sews the garments Platen comes with. Not part of the program |
+| [`examples/people.rs`](../examples/people.rs) | Packs the shapes of people into `assets/people.bin`. Not part of the program |
 
 ## Garments
 
@@ -93,6 +94,17 @@ is dark because most of those lamps cannot see into it; nothing is painted on. V
 - **Colours are kept.** The light is measured so that paper of the backdrop’s colour, and cloth that faces the camera, come out as the colour that was
   picked. Only highlights roll off.
 - **Without a graphics card** it would take minutes, so mockups are then drawn as on screen. `--quick` does that anywhere.
+
+### Whoever wears it
+
+Cloth meets a figure that is plain enough to work out ([`body.rs`](../src/sew/body.rs)). What you see is a person laid over that figure
+([`person.rs`](../src/sew/person.rs)), so how a garment hangs does not depend on how anybody looks:
+
+- The head, hands and feet are shapes from [MakeHuman](garments.md#how-it-was-made), one of a man and one of a woman, and whoever is asked for lies
+  between them. The trunk, arms and legs are drawn onto the figure and never come out of it, so skin does not show through cloth.
+- Hands and feet are wider than the figure’s. For a picture, what would come through the cloth is put back under it.
+- The shader draws lips, brows, hair and the plain clothes underneath, by where on the body a point is.
+- Children wear their clothes on a mannequin, because there are no shapes of children.
 
 ## Products people add
 

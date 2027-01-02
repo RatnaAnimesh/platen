@@ -1071,6 +1071,13 @@ fn a_garment_is_sewn_changed_at_the_table_and_printed_on() {
     let n = d.ui.state().project.items.len();
     d.until("the file is on the table", |a| a.project.items.len() > n && a.view == View::Pattern);
     assert_eq!(d.ui.state().design().unwrap().pieces.len(), 3);
+
+    // Undo may put another garment in the same place. It does not start from how this one hangs.
+    d.ui.run_steps(2);
+    let tailor = d.ui.state().table.serial;
+    d.ui.state_mut().project.item_mut().alter(|o| o.name = "Another".into());
+    d.ui.run_steps(2);
+    assert_ne!(d.ui.state().table.serial, tailor);
 }
 
 #[test]

@@ -10,7 +10,8 @@ use platen::export::Want;
 use platen::link::{EDITORS, PHOTO, PHOTOSHOP, SITE};
 use platen::print;
 use platen::products::{PRODUCTS, Product};
-use platen::project::Dye;
+use platen::project::{Dye, Item};
+use platen::sew::body::Form;
 use platen::update;
 use platen::{craft, designer};
 use std::path::Path;
@@ -510,6 +511,15 @@ impl App {
                     tick(ui, &look, &mut self.want.photo, "Like a photo").on_hover_text(
                         "Soft studio light, real shadows and the weave of the cloth. Takes a second or two for each picture",
                     );
+                    let worn = |i: &Item| match &i.own {
+                        Some(o) => o.design.as_ref().is_some_and(|d| d.body.form == Form::Person),
+                        None => matches!(i.product().id, "tee" | "long" | "crew" | "hoodie"),
+                    };
+                    if self.project.items.iter().any(worn) {
+                        tick(ui, &look, &mut self.want.worn, "Worn by someone").on_hover_text(
+                            "One more picture of every garment and colour. It is sewn and put on for that, which takes a while",
+                        );
+                    }
                     tick(ui, &look, &mut self.want.clear, "No background");
                 }
             });
