@@ -80,6 +80,20 @@ it; while both are put on, the lower one is held close to the body, so that it i
 
 [Sewing garments](garments.md) says what this covers, what it does not, and which sources it was written from.
 
+## Photographs
+
+What you turn round on screen has one lamp and has to be ready sixty times a second. A mockup has a second or two, so it is lit the way a
+studio is ([`photo.rs`](../src/render/photo.rs)): by a softbox, and by walls and a floor that throw light back. That is up to 256 lamps, one after
+the other, each with its shadows, and all of it added up. Every picture is moved by a part of a pixel, so edges come out smooth. A fold
+is dark because most of those lamps cannot see into it; nothing is painted on. Very large pictures get fewer lamps with wider shadows.
+
+- **The cloth is rounded off** first ([`fine.rs`](../src/render/fine.rs)): sixteen triangles for every one (Loop’s subdivision), while seams and
+  hems stay the lines they are. Then it gets the shallow creases of something that was folded and worn. The pattern stays as it
+  is, so prints do not move.
+- **Colours are kept.** The light is measured so that paper of the backdrop’s colour, and cloth that faces the camera, come out as the colour that was
+  picked. Only highlights roll off.
+- **Without a graphics card** it would take minutes, so mockups are then drawn as on screen. `--quick` does that anywhere.
+
 ## Products people add
 
 A 3D model from somewhere else has no sewing pattern, and its own texture coordinates say nothing about centimetres. So Platen makes

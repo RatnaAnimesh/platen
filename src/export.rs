@@ -38,6 +38,8 @@ pub struct Want {
     pub tall: f32,
     /// Mockups on transparency instead of the backdrop.
     pub clear: bool,
+    /// Mockups in the light of a studio, which takes a little longer.
+    pub photo: bool,
 }
 
 impl Default for Want {
@@ -52,6 +54,7 @@ impl Default for Want {
             size: 2000,
             tall: 1.0,
             clear: false,
+            photo: true,
         }
     }
 }
@@ -110,6 +113,11 @@ pub fn dressed(r: &mut Renderer, shelf: &mut Shelf, item: &Item, dye: &Dye, came
     Ok(s)
 }
 
+/// A photograph if one is wanted and there is a graphics card to take it with.
+pub fn picture(r: &mut Renderer, s: &Scene, width: u32, height: u32, photo: bool) -> Result<RgbaImage, String> {
+    if photo && r.is_quick() { r.photo(s, width, height) } else { r.image(s, width, height) }
+}
+
 /// Write everything asked for into `out`. `step` hears how far along it is and may stop it.
 pub fn run(
     project: &Project,
@@ -162,7 +170,8 @@ pub fn run(
                     let mut s = dressed(r, shelf, item, dye, camera)?;
                     s.backdrop = (!want.clear).then_some(project.backdrop);
                     let path = dir.join(file_name(&title, "png"));
-                    drawn.push((path.clone(), r.image(&s, want.size, (want.size as f32 * want.tall).round() as u32)?));
+                    let tall = (want.size as f32 * want.tall).round() as u32;
+                    drawn.push((path.clone(), picture(r, &s, want.size, tall, want.photo)?));
                     files.push(path);
                     if drawn.len() >= 8 {
                         write(&mut drawn)?;
@@ -172,7 +181,8 @@ pub fn run(
         }
         if want.mockups && item.lineup.len() > 1 {
             let path = folder("Mockups")?.join(file_name(&format!("{} - Every colour", product.name), "png"));
-            let sheet = lineup_sheet(r, shelf, item, shots(item)[0].1, project.backdrop, (want.size / 2).max(200))?;
+            let side = (want.size / 2).max(200);
+            let sheet = lineup_sheet(r, shelf, item, shots(item)[0].1, project.backdrop, side, want.photo)?;
             drawn.push((path.clone(), sheet));
             files.push(path);
         }
@@ -553,23 +563,36 @@ pub fn lineup_sheet(
     camera: Camera,
     backdrop: [u8; 3],
     side: u32,
+    photo: bool,
 ) -> Result<RgbaImage, String> {
-    // Step back a little, so that no shadow is cut off at the edge of its tile.
+    // Step back a little, so that nothing but shadow comes near the edge of its tile.
     let camera = Camera { zoom: camera.zoom * 0.86, ..camera };
     let n = item.lineup.len() as u32;
     let across = (n as f32).sqrt().ceil() as u32;
     let mut out = RgbaImage::new(across * side, n.div_ceil(across) * side);
-    out.pixels_mut().for_each(|p| p.0 = [backdrop[0], backdrop[1], backdrop[2], 255]);
     for (i, d) in item.lineup.iter().enumerate() {
         let mut s = dressed(r, shelf, item, d, camera)?;
         s.backdrop = Some(backdrop);
-        let img = r.image(&s, side, side)?;
+        let mut img = picture(r, &s, side, side, photo)?;
+        // Its shadow reaches farther than that, so the paper evens out towards the left edge, where the next one begins.
+        let rim = side / 10;
+        for (x, y) in (0..rim).flat_map(|x| (0..side).map(move |y| (x, y))) {
+            let (left, k) = (*img.get_pixel(x, y), x as f32 / rim as f32);
+            let k = k * k * (3.0 - 2.0 * k);
+            let p = img.get_pixel_mut(side - 1 - x, y);
+            (0..3).for_each(|i| p[i] = (f32::from(left[i]) * (1.0 - k) + f32::from(p[i]) * k).round() as u8);
+        }
         image::imageops::replace(
             &mut out,
             &img,
             i64::from(i as u32 % across * side),
             i64::from(i as u32 / across * side),
         );
+    }
+    // Bare paper on where the last row ends early.
+    let (from, top) = (((n - 1) % across + 1) * side, (n - 1) / across * side);
+    for (x, y) in (from..out.width()).flat_map(|x| (top..top + side).map(move |y| (x, y))) {
+        out.put_pixel(x, y, *out.get_pixel(from - 1, y));
     }
     Ok(out)
 }

@@ -20,8 +20,9 @@ Platen: design merch, see it on real cloth, send it to print.
                                            and a page and a moving picture of each product turning round
        [--mockups] [--prints] [--films] [--spec] [--spin] [--patterns]   only these
        [--size PX] [--tall 1.25] [--clear] mockup width, height for that width, and a transparent background
+       [--quick]                           mockups as on screen rather than as photographs
   platen mockup ART --out FILE.png         one picture of artwork on a product
-       [--product ID] [--color NAME|#RRGGBB] [--area NAME] [--all-over] [--size PX] [--clear]
+       [--product ID] [--color NAME|#RRGGBB] [--area NAME] [--all-over] [--size PX] [--clear] [--quick]
   platen psd MOCKUP.psd ART --out FILE.png [--layer NAME]
                                            fill a Photoshop mockup's smart object (needs PhotoCraft or Photoshop)
   platen products                          list products, colours and print areas
@@ -140,7 +141,7 @@ fn export(args: &[String]) -> Result<i32, String> {
     let a = Args::parse(
         args,
         &["out", "size", "tall"],
-        &["mockups", "prints", "films", "spec", "spin", "patterns", "clear"],
+        &["mockups", "prints", "films", "spec", "spin", "patterns", "clear", "quick"],
     )?;
     let dir = project_dir(a.take(0, "PROJECT")?);
     let project = Project::load(&dir)?;
@@ -160,6 +161,7 @@ fn export(args: &[String]) -> Result<i32, String> {
             }
         },
         clear: a.has("clear"),
+        photo: !a.has("quick"),
     };
     let out = a.value("out").map_or_else(|| dir.join("Exports"), PathBuf::from);
     let files =
@@ -172,7 +174,7 @@ fn export(args: &[String]) -> Result<i32, String> {
 }
 
 fn mockup(args: &[String]) -> Result<i32, String> {
-    let a = Args::parse(args, &["out", "product", "color", "area", "size"], &["clear", "all-over"])?;
+    let a = Args::parse(args, &["out", "product", "color", "area", "size"], &["clear", "all-over", "quick"])?;
     let art = Path::new(a.take(0, "ART")?);
     let out = a.value("out").ok_or("Say where to save it with --out FILE.png")?;
     let id = a.value("product").unwrap_or("tee");
@@ -213,7 +215,7 @@ fn mockup(args: &[String]) -> Result<i32, String> {
     let mut s = export::dressed(&mut r, &mut shelf, &item, &item.color, camera)?;
     s.backdrop = (!a.has("clear")).then_some(Project::blank("").backdrop);
     let size = a.size(2000)?;
-    print::write_png(Path::new(out), &r.image(&s, size, size)?, 144.0)?;
+    print::write_png(Path::new(out), &export::picture(&mut r, &s, size, size, !a.has("quick"))?, 144.0)?;
     Ok(0)
 }
 
